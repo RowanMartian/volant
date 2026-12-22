@@ -30,6 +30,7 @@ mod site;
 mod survey;
 mod reftest;
 mod wpt;
+mod html5lib;
 
 use std::path::{Path, PathBuf};
 use volant_core::{hash, macho, zip};
@@ -266,6 +267,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "survey-one" => survey::one(arg(1)?),
         "wpt" => wpt::run(&args[1..])?,
         "wpt-one" => wpt::one(arg(1)?, arg(2)?),
+        "html5lib" => html5lib::run(&args[1..])?,
         "reftest" => reftest::run(&args[1..])?,
         "reftest-one" => reftest::one(arg(1)?, arg(2)?, args.get(3).map(String::as_str)),
         other => return Err(format!("unknown command {other:?}; see the top of crates/tools/src/main.rs")),

@@ -41,6 +41,8 @@ pub mod json;
 pub mod png;
 pub mod macho;
 pub mod html;
+pub mod html5;
+pub mod entities;
 pub mod http;
 pub mod httpcache;
 pub mod omnibox;
