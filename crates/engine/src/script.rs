@@ -445,6 +445,9 @@ pub struct State {
     /// Cookies when the host keeps none (tests, previews).
     cookies: volant_core::cookies::Jar,
     current_script: Option<NodeId>,
+    /// document.readyState while the page loads: 0 loading, 1 interactive,
+    /// 2 complete; 3 for a document not loaded through [`Runtime::run_scripts`].
+    ready: u8,
     /// Scripts already run (or scheduled), so moving one doesn't run it again.
     ran: std::collections::HashSet<NodeId>,
     host: Rc<dyn Host>,
@@ -2014,7 +2017,8 @@ fn inline_handler(i: &mut Interp, st: &S, node: NodeId, ty: &str) -> Option<Valu
         return Some(f.clone());
     }
     let src = format!("(function(event) {{\n{code}\n}})");
-    let f = if realm == 0 { i.run(&src) } else { i.run_in_realm(realm, &src, None) }.ok()?;
+    // Compiling it runs nothing else (no promise reactions mid-dispatch).
+    let f = i.eval_in_realm(realm, &src, None).ok()?;
     st.borrow_mut().handlers.insert((node, code), f.clone());
     Some(f)
 }
@@ -4917,14 +4921,7 @@ fn install(i: &mut Interp, st: &S) {
                     }
                     // Its own eval, which runs code with the frame's globals.
                     def(i, &win, "eval", move |i, _t, a| match arg(&a, 0) {
-                        Value::Str(code) => match i.run_in_realm(realm, &code, None) {
-                            Ok(v) => Ok(v),
-                            Err(e) => {
-                                let (name, msg) = e.split_once(": ").unwrap_or(("Error", &e));
-                                let name = if ["SyntaxError", "TypeError", "ReferenceError", "RangeError"].contains(&name) { name.to_string() } else { "Error".to_string() };
-                                i.throw(&name, msg)
-                            }
-                        },
+                        Value::Str(code) => i.eval_in_realm(realm, &code, None),
                         other => Ok(other),
                     });
                     (wn, realm)
@@ -4954,6 +4951,26 @@ fn install(i: &mut Interp, st: &S) {
             Ok(Value::Undefined)
         });
         i.realms[0].0.borrow_mut().set_own("__runFrameScript", f);
+        // __workerRealm(scope): a realm whose global object is a worker's scope.
+        let f = i.native(move |i, _t, a| match arg(&a, 0) {
+            Value::Obj(scope) => Ok(Value::Num(i.new_realm(scope) as f64)),
+            _ => Ok(Value::Undefined),
+        });
+        i.realms[0].0.borrow_mut().set_own("__workerRealm", f);
+        // __runInRealm(realm, code, url): runs a worker's script (or importScripts') with its globals.
+        let f = i.native(move |i, _t, a| {
+            let realm = i.to_number(&arg(&a, 0))? as u32;
+            let code = i.to_str(&arg(&a, 1))?.to_string();
+            let url = match arg(&a, 2) {
+                Value::Str(u) => Some(u.to_string()),
+                _ => None,
+            };
+            if realm == 0 || realm as usize >= i.realms.len() {
+                return i.throw("TypeError", "no such realm");
+            }
+            i.eval_in_realm(realm, &code, url.as_deref())
+        });
+        i.realms[0].0.borrow_mut().set_own("__runInRealm", f);
         // __fullyActive(f): whether a callback's frame is still in the page.
         let st2 = st.clone();
         let f = i.native(move |_i, _t, a| Ok(Value::Bool(st2.borrow().fully_active(Interp::realm_of(&arg(&a, 0))))));
@@ -5176,7 +5193,16 @@ fn install(i: &mut Interp, st: &S) {
         let f = i.get(&g, "getSelection")?;
         i.call(&f, g, vec![])
     });
-    accessor(i, st, &document, "readyState", |_i, st, _id| Ok(str_val(if st.borrow().current_script.is_some() { "loading" } else { "complete" })), |_i, _st, _id, _v| Ok(()));
+    accessor(i, st, &document, "readyState", |_i, st, _id| {
+        let s = st.borrow();
+        Ok(str_val(match s.ready {
+            0 => "loading",
+            1 => "interactive",
+            2 => "complete",
+            _ if s.current_script.is_some() => "loading",
+            _ => "complete",
+        }))
+    }, |_i, _st, _id, _v| Ok(()));
 
     // ---------------------------------------------------------- window
     let doc = wrap(i, st, ROOT);
@@ -6448,6 +6474,7 @@ impl Runtime {
             font_files: HashMap::new(),
             scroll_to_anchor: false,
             current_script: None,
+            ready: 3,
             ran: std::collections::HashSet::new(),
             loader: Rc::new(PageLoader { host: host.clone(), imports: RefCell::new(Vec::new()) }),
             host,
@@ -6518,6 +6545,7 @@ impl Runtime {
 
     /// Runs the page's scripts, then DOMContentLoaded and load, then what they scheduled (about a second's worth).
     pub fn run_scripts(&mut self) {
+        self.state.borrow_mut().ready = 0;
         for id in self.scripts() {
             if !self.state.borrow_mut().ran.insert(id) {
                 continue;
@@ -6525,7 +6553,11 @@ impl Runtime {
             self.interp.reset_steps(self.budget);
             execute(&mut self.interp, &self.state, id);
         }
-        self.state.borrow_mut().current_script = None;
+        {
+            let mut s = self.state.borrow_mut();
+            s.current_script = None;
+            s.ready = 1;
+        }
         self.interp.reset_steps(self.budget);
         let i = &mut self.interp;
         fire(i, &self.state, ROOT, "readystatechange", false);
@@ -6536,6 +6568,8 @@ impl Runtime {
             let _ = i.call(&f, Value::Undefined, Vec::new());
             i.run_microtasks();
         }
+        self.state.borrow_mut().ready = 2;
+        fire(i, &self.state, ROOT, "readystatechange", false);
         fire(i, &self.state, WINDOW, "load", false);
         fire(i, &self.state, WINDOW, "pageshow", false);
         self.interp.run_microtasks();

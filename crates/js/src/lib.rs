@@ -48,7 +48,7 @@ pub fn run(src: &str) -> (Vec<String>, Result<(), String>) {
         let mut i = Interp::new();
         i.max_depth = 4000;
         // A standalone script (a benchmark, a test) may run for a long time.
-        i.max_steps = 2_000_000_000;
+        i.reset_steps(2_000_000_000);
         let r = i.run(&src).map(|_| ());
         // Then the event loop: timers in order of their (virtual) due times.
         i.run_jobs(f64::INFINITY, 100_000);

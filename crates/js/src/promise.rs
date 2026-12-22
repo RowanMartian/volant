@@ -345,6 +345,13 @@ impl Interp {
         if self.timers[k].due > until {
             return false;
         }
+        // Each timer is a task of its own with its own step budget. Once the run's
+        // time is up, the rest wait for the next turn instead of failing at once.
+        if matches!(self.deadline, Some(d) if std::time::Instant::now() > d) {
+            return false;
+        }
+        self.steps = 0;
+        self.max_steps = self.task_steps;
         let t = self.timers.remove(k);
         self.now = self.now.max(t.due);
         if let Some(every) = t.every {

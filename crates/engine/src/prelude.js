@@ -264,6 +264,8 @@
   const UrlState = new WeakMap()
   const urlState = u => { const s = UrlState.get(u); if (!s) throw new TypeError('Illegal invocation'); return s }
   const syncParams = s => { s.params._p = __formParse(s.p[11]) }
+  // blob: URLs and the Blobs they stand for (fetch, XHR and workers read them).
+  const blobURLs = new Map()
   class URL {
     constructor(url, base) {
       needs(arguments.length, 1, 'URL constructor')
@@ -289,8 +291,13 @@
     toJSON() { return urlState(this).p[0] }
     static canParse(u, b) { needs(arguments.length, 1, 'URL.canParse'); return __urlParse(usv(u), b === undefined ? undefined : usv(b)) !== null }
     static parse(u, b) { needs(arguments.length, 1, 'URL.parse'); try { return new URL(u, b) } catch (_) { return null } }
-    static createObjectURL() { return 'blob:' + new URL(__url()).origin + '/' + Math.random().toString(36).slice(2) }
-    static revokeObjectURL() {}
+    static createObjectURL(obj) {
+      needs(arguments.length, 1, 'URL.createObjectURL')
+      const u = 'blob:' + new URL(__url()).origin + '/' + crypto.randomUUID()
+      if (g.Blob && obj instanceof g.Blob) blobURLs.set(u, obj)
+      return u
+    }
+    static revokeObjectURL(u) { blobURLs.delete(String(u)) }
   }
   ;['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'].forEach((k, n) => {
     const idx = n + 2
@@ -446,13 +453,6 @@
   g.localStorage = new Storage()
   g.sessionStorage = new Storage()
 
-  const t0 = Date.now()
-  g.performance = {
-    timeOrigin: t0, now: () => Date.now() - t0,
-    mark: noop, measure: noop, clearMarks: noop, clearMeasures: noop,
-    getEntries: () => [], getEntriesByType: () => [], getEntriesByName: () => [],
-    timing: { navigationStart: t0 }, navigation: { type: 0 }, memory: undefined,
-  }
 
   // ---------------------------------------------------------------- network
   class Headers {
@@ -574,6 +574,13 @@
   }
   // Volant's request: [status, contentType, text, finalUrl, headers] or null.
   const send = (method, url, headers, body, credentials, mode) => {
+    const u = String(url)
+    if (u.startsWith('blob:')) {
+      const b = blobURLs.get(u.split('#')[0])
+      if (!b || method !== 'GET') return null
+      const bytes = b._u8()
+      return [200, b.type, b._t, u, `content-type: ${b.type}\r\ncontent-length: ${bytes.length}\r\n`, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)]
+    }
     const [text, type] = encodeBody(body)
     const h = []
     headers.forEach((v, k) => h.push([k, v]))
@@ -657,8 +664,6 @@
 
   // ---------------------------------------------------------------- observers
   g.ResizeObserver = class ResizeObserver { constructor(cb) { this.cb = cb } observe() {} unobserve() {} disconnect() {} }
-  g.PerformanceObserver = class PerformanceObserver { constructor() {} observe() {} disconnect() {} takeRecords() { return [] } }
-  g.PerformanceObserver.supportedEntryTypes = []
   g.ReportingObserver = class ReportingObserver { observe() {} disconnect() {} }
   // Everything counts as on screen: lazy loaders load at once.
   class IntersectionObserverEntry {
@@ -666,16 +671,22 @@
   }
   g.IntersectionObserverEntry = IntersectionObserverEntry
   g.IntersectionObserver = class IntersectionObserver {
-    constructor(cb, opts) { this.cb = cb; this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; const t = opts && opts.threshold; this.thresholds = t === undefined ? [0] : [].concat(t); this._on = true }
+    constructor(cb, opts) { this.cb = cb; this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; const t = opts && opts.threshold; this.thresholds = t === undefined ? [0] : [].concat(t); this._on = true; this._queue = new Set() }
+    // Targets observed in one go are reported together, in one callback, as browsers do.
     observe(el) {
+      this._on = true
+      this._queue.add(el)
+      if (this._queue.size > 1) return
       setTimeout(() => {
-        if (!this._on) return
-        const r = el.getBoundingClientRect()
-        this.cb([new IntersectionObserverEntry({ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: performance.now() })], this)
+        const els = [...this._queue]
+        this._queue.clear()
+        if (!this._on || !els.length) return
+        const time = performance.now()
+        this.cb(els.map(target => { const r = target.getBoundingClientRect(); return new IntersectionObserverEntry({ target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time }) }), this)
       }, 0)
     }
-    unobserve() {}
-    disconnect() { this._on = false }
+    unobserve(el) { this._queue.delete(el) }
+    disconnect() { this._on = false; this._queue.clear() }
     takeRecords() { return [] }
   }
 
@@ -3108,6 +3119,111 @@
     close() { const l = channels[this.name] || []; const k = l.indexOf(this); if (k >= 0) l.splice(k, 1) }
   }
 
+  // ---------------------------------------------------------------- workers
+  // A dedicated worker runs in a realm of its own, on the page's thread: its
+  // global is a DedicatedWorkerGlobalScope holding the page's non-DOM globals
+  // (so `typeof document` is 'undefined' there), and messages go both ways as
+  // structured clones, delivered as tasks.
+  {
+    const HIDE = new Set(('document window parent top frames opener frameElement self globalThis localStorage sessionStorage alert confirm prompt print open ' +
+      'close stop focus blur getComputedStyle getSelection requestAnimationFrame cancelAnimationFrame customElements history screen visualViewport matchMedia ' +
+      'scroll scrollTo scrollBy moveTo moveBy resizeTo resizeBy innerWidth innerHeight outerWidth outerHeight scrollX scrollY pageXOffset pageYOffset screenX ' +
+      'screenY screenLeft screenTop devicePixelRatio external event name status closed length origin location onmessage onerror postMessage Image Audio Option ' +
+      'Worker SharedWorker NodeFilter clientInformation styleMedia menubar toolbar locationbar personalbar scrollbars statusbar speechSynthesis').split(' '))
+    const DOM = /^(HTML|SVG|MathML|CSS|Node|Element|Document|Text$|Comment$|CDATASection|Attr$|NamedNodeMap|ProcessingInstruction|ShadowRoot|CharacterData|Mutation|Intersection|Resize|TreeWalker|NodeIterator|Window|Screen|History|Storage|Selection|Range$|StaticRange|AbstractRange|DOMParser|XMLSerializer|XPath|StyleSheet|MediaQueryList|Mouse|Keyboard|Pointer|Touch|Wheel|Focus|Drag|Composition|UIEvent|InputEvent|DOMTokenList|DOMStringMap|ValidityState|Radio|Image$|Audio$|Option$)/
+    class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError('Illegal constructor') } }
+    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+    class WorkerLocation { constructor() { throw new TypeError('Illegal constructor') } }
+    for (const k of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) Object.defineProperty(WorkerLocation.prototype, k, { get() { return this._u[k] }, enumerable: true, configurable: true })
+    WorkerLocation.prototype.toString = function () { return this._u.href }
+    for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation]) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true })
+    const fetchText = (u, what) => {
+      const r = send('GET', u, new Headers(), null, 'same-origin', 'same-origin')
+      if (!r || r[0] < 200 || r[0] > 299) throw new DOMException(`${what}: couldn't load ${u}`, 'NetworkError')
+      return r[2]
+    }
+    const errorEvent = (err, filename) => new ErrorEvent('error', { message: err && err.message !== undefined ? `Uncaught ${err.name || 'Error'}: ${err.message}` : 'Uncaught ' + String(err), filename, error: err, cancelable: true })
+    class Worker extends EventTarget {
+      constructor(url, opts = {}) {
+        super()
+        if (!new.target) throw new TypeError("Worker constructor: 'new' is required")
+        if (!arguments.length) throw new TypeError('Worker constructor: 1 argument required, but only 0 present.')
+        const o = opts || {}
+        let abs
+        try { abs = new URL(String(url), document.baseURI).href } catch (e) { throw new DOMException(`Worker constructor: ${url} is not a valid URL.`, 'SyntaxError') }
+        const scheme = abs.slice(0, abs.indexOf(':'))
+        if (scheme !== 'blob' && scheme !== 'data' && __origin(abs) !== __origin(location.href)) throw new DOMException(`Worker constructor: ${abs} is not same-origin with the page.`, 'SecurityError')
+        let dead = false, started = false
+        const pending = [] // messages posted before the worker's script has run
+        const worker = this
+        this.onmessage = null; this.onerror = null; this.onmessageerror = null
+        const scope = Object.create(DedicatedWorkerGlobalScope.prototype)
+        for (const k of Object.getOwnPropertyNames(g)) {
+          if (HIDE.has(k) || k.startsWith('__') || DOM.test(k)) continue
+          const d = Object.getOwnPropertyDescriptor(g, k)
+          try { Object.defineProperty(scope, k, d) } catch (_) {}
+        }
+        const realm = __workerRealm(scope)
+        const toWorker = data => {
+          if (dead) return
+          const e = new MessageEvent('message', { data })
+          try { scope.dispatchEvent(e) } catch (err) { fail(err) }
+        }
+        const fail = err => {
+          if (dead) return
+          setTimeout(() => {
+            if (dead) return
+            const e = errorEvent(err, abs)
+            worker.dispatchEvent(e)
+            if (!e.defaultPrevented) reportError(err)
+          }, 0)
+        }
+        const lifetime = f => function (cb, ...rest) { return f(typeof cb === 'function' ? function (...a) { if (!dead) return cb.apply(this, a) } : cb, ...rest) }
+        const own = {
+          self: scope, globalThis: scope, name: o.name === undefined ? '' : String(o.name), location: Object.assign(Object.create(WorkerLocation.prototype), { _u: new URL(abs) }),
+          onmessage: null, onerror: null, onmessageerror: null,
+          WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation,
+          addEventListener: (...a) => EventTarget.prototype.addEventListener.apply(scope, a),
+          removeEventListener: (...a) => EventTarget.prototype.removeEventListener.apply(scope, a),
+          dispatchEvent: e => EventTarget.prototype.dispatchEvent.call(scope, e),
+          postMessage(data) {
+            if (!arguments.length) throw new TypeError('postMessage: 1 argument required, but only 0 present.')
+            const copy = structuredClone(data)
+            setTimeout(() => { if (!dead) worker.dispatchEvent(new MessageEvent('message', { data: copy })) }, 0)
+          },
+          close() { dead = true },
+          importScripts(...urls) {
+            for (const u of urls) {
+              const at = new URL(String(u), abs).href
+              __runInRealm(realm, fetchText(at, 'importScripts'), at)
+            }
+          },
+          setTimeout: lifetime(g.setTimeout), setInterval: lifetime(g.setInterval), queueMicrotask: lifetime(g.queueMicrotask),
+        }
+        for (const k of Object.keys(own)) Object.defineProperty(scope, k, { value: own[k], writable: true, configurable: true, enumerable: !(typeof own[k] === 'function' && /^[A-Z]/.test(k)) })
+        Object.defineProperties(this, {
+          _post: { value: data => { if (started) setTimeout(() => toWorker(data), 0); else pending.push(data) } },
+          _kill: { value: () => { dead = true } },
+        })
+        setTimeout(() => {
+          if (dead) return
+          let text
+          try { text = fetchText(abs, 'Worker') } catch (err) { worker.dispatchEvent(new Event('error', { cancelable: true })); return }
+          try { __runInRealm(realm, text, abs) } catch (err) { fail(err) }
+          started = true
+          for (const d of pending.splice(0)) setTimeout(() => toWorker(d), 0)
+        }, 0)
+      }
+      postMessage(data) {
+        if (!arguments.length) throw new TypeError('Worker.postMessage: 1 argument required, but only 0 present.')
+        this._post(structuredClone(data))
+      }
+      terminate() { this._kill() }
+    }
+    Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true })
+    g.Worker = Worker
+  }
+
   // ------------------------------------------------- CSSOM: style sheets and their rules
   // A sheet's rules are read from its <style>'s text (re-read when the text
   // changes); insertRule and deleteRule write the text back so Canard draws them.
@@ -3775,30 +3891,38 @@
       }
     }
     // `watchers`: the observed nodes at or above target (the tree works them out).
+    // Observers that see the same old value share one record (a page with an
+    // observer per component would otherwise make one per observer per change).
     const queueRecord = (type, target, watchers, name, old, added, removed, prev, next) => {
       const who = new Map()
-      for (const n of watchers) {
+      for (let w = 0; w < watchers.length; w++) {
+        const n = watchers[w]
         const regs = observed.get(n)
         if (!regs) continue
-        for (const { obs, o } of regs) {
+        for (let r = 0; r < regs.length; r++) {
+          const obs = regs[r].obs, o = regs[r].o
           if (n !== target && !o.subtree) continue
           if (type === 'attributes' && (!o.attributes || (o.attributeFilter && !o.attributeFilter.includes(name)))) continue
           if (type === 'characterData' && !o.characterData) continue
           if (type === 'childList' && !o.childList) continue
           const keep = type === 'attributes' ? o.attributeOldValue : type === 'characterData' ? o.characterDataOldValue : false
-          if (!who.has(obs) || keep) who.set(obs, keep ? old : who.get(obs) ?? null)
+          if (keep) who.set(obs, true)
+          else if (!who.has(obs)) who.set(obs, false)
         }
       }
-      for (const [obs, oldValue] of who) {
-        obs._records.push(new Rec(type, target, name, oldValue, added, removed, prev, next))
+      if (!who.size) return
+      let plain = null, withOld = null
+      for (const [obs, keep] of who) {
+        const rec = keep ? (withOld ??= new Rec(type, target, name, old, added, removed, prev, next)) : (plain ??= new Rec(type, target, name, null, added, removed, prev, next))
+        obs._records.push(rec)
         pending.add(obs)
       }
-      if (pending.size && !scheduled) { scheduled = true; queueMicrotask(notify) }
+      if (!scheduled) { scheduled = true; queueMicrotask(notify) }
     }
     class MutationObserver {
       constructor(cb) {
         if (typeof cb !== 'function') throw new TypeError("MutationObserver: parameter 1 is not of type 'MutationCallback'.")
-        Object.defineProperties(this, { _cb: { value: cb }, _records: { value: [], writable: true }, _nodes: { value: [], writable: true } })
+        Object.defineProperties(this, { _cb: { value: cb }, _records: { value: [], writable: true }, _regs: { value: new Map() } })
       }
       observe(target, opts = {}) {
         need(arguments.length, 1, 'MutationObserver.observe'); wantNode(target, 'MutationObserver.observe')
@@ -3810,21 +3934,28 @@
         if (attributeFilter !== undefined && !attributes) throw new TypeError('MutationObserver.observe: attributeFilter needs attributes')
         if (characterDataOldValue && !characterData) throw new TypeError('MutationObserver.observe: characterDataOldValue needs characterData')
         const o = { childList: !!childList, attributes: !!attributes, characterData: !!characterData, subtree: !!subtree, attributeOldValue: !!attributeOldValue, characterDataOldValue: !!characterDataOldValue, attributeFilter: attributeFilter === undefined ? null : Array.from(attributeFilter, String) }
+        // Each observer keeps its registrations by node: many observers on one
+        // node (a component each) stay linear.
+        const have = this._regs.get(target)
+        if (have) { have.o = o; return }
         let regs = observed.get(target)
         if (!regs) observed.set(target, regs = [])
-        const have = regs.find(r => r.obs === this)
-        if (have) have.o = o
-        else { regs.push({ obs: this, o }); this._nodes.push(target); __watchDom(target, 1) }
+        const reg = { obs: this, o }
+        regs.push(reg)
+        this._regs.set(target, reg)
+        __watchDom(target, 1)
       }
       disconnect() {
-        for (const n of this._nodes) {
+        for (const [n, reg] of this._regs) {
           const regs = observed.get(n)
           if (!regs) continue
-          const keep = regs.filter(r => r.obs !== this)
-          if (keep.length < regs.length) __watchDom(n, -1)
-          if (keep.length) observed.set(n, keep); else observed.delete(n)
+          const at = regs.indexOf(reg)
+          if (at < 0) continue
+          regs.splice(at, 1)
+          __watchDom(n, -1)
+          if (!regs.length) observed.delete(n)
         }
-        this._nodes = []
+        this._regs.clear()
         this._records = []
       }
       takeRecords() { const r = this._records; this._records = []; return r }
@@ -4112,6 +4243,383 @@
         Object.defineProperty(C.prototype, prop, { get: d.get, set: d.set, configurable: true, enumerable: true })
       }
     }
+  }
+
+  // ---------------------------------------------------------------- performance
+  // High Resolution Time, User Timing (marks and measures), Navigation Timing
+  // (both levels), paint entries and PerformanceObserver. The document arrives
+  // whole before scripts run, so the network phases take no time.
+  {
+    const t0 = Date.now()
+    const now = () => Date.now() - t0
+    const illegal = () => { throw new TypeError('Illegal constructor') }
+    const json = (o, keys) => { const r = {}; for (const k of keys) r[k] = o[k]; return r }
+    const ENTRY = ['name', 'entryType', 'startTime', 'duration']
+    class PerformanceEntry {
+      constructor() { illegal() }
+      get name() { return this._n } get entryType() { return this._t } get startTime() { return this._s } get duration() { return this._d }
+      toJSON() { return json(this, ENTRY) }
+    }
+    const entry = (C, name, type, start, dur, extra) => Object.assign(Object.create(C.prototype), { _n: name, _t: type, _s: start, _d: dur }, extra)
+    const entries = [] // marks and measures, in the order made
+    const observers = new Set()
+    const queueTo = (o, e) => {
+      o._queue.push(e)
+      if (!o._due) { o._due = true; setTimeout(() => { o._due = false; const q = o._queue.splice(0); if (q.length && o._on) o._cb.call(o, new PerformanceObserverEntryList(q), o) }, 0) }
+    }
+    const report = e => { for (const o of observers) if (o._types.has(e.entryType)) queueTo(o, e) }
+    const dict = (v, what) => {
+      if (v === undefined || v === null) return {}
+      if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(`${what} must be an object`)
+      return v
+    }
+    const time = (v, what) => {
+      const n = Number(v)
+      if (!Number.isFinite(n)) throw new TypeError(`${what} must be a finite number`)
+      if (n < 0) throw new TypeError(`${what} can't be negative`)
+      return n
+    }
+    class PerformanceMark extends PerformanceEntry {
+      constructor(name, opts = {}) {
+        if (!arguments.length) throw new TypeError("PerformanceMark: 1 argument required, but only 0 present.")
+        name = String(name)
+        if (name in TIMING_KEYS) throw new DOMException(`'${name}' is part of the PerformanceTiming interface, and cannot be used as a mark name.`, 'SyntaxError')
+        const o = dict(opts, 'PerformanceMark: the options')
+        const start = o.startTime === undefined ? now() : time(o.startTime, 'startTime')
+        const detail = o.detail === undefined ? null : structuredClone(o.detail)
+        return entry(new.target || PerformanceMark, name, 'mark', start, 0, { _detail: detail })
+      }
+      get detail() { return this._detail }
+    }
+    class PerformanceMeasure extends PerformanceEntry { get detail() { return this._detail } }
+    class PerformanceNavigationTiming extends PerformanceEntry {}
+    class PerformancePaintTiming extends PerformanceEntry {}
+    class PerformanceResourceTiming extends PerformanceEntry {}
+    Object.setPrototypeOf(PerformanceNavigationTiming.prototype, PerformanceResourceTiming.prototype)
+    Object.setPrototypeOf(PerformanceNavigationTiming, PerformanceResourceTiming)
+
+    // Navigation Timing: when each phase happened (0 while still to come).
+    const at = { navigationStart: t0, fetchStart: t0, domainLookupStart: t0, domainLookupEnd: t0, connectStart: t0, connectEnd: t0, secureConnectionStart: 0,
+      requestStart: t0, responseStart: t0, responseEnd: t0, domLoading: t0, domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0,
+      domComplete: 0, loadEventStart: 0, loadEventEnd: 0, unloadEventStart: 0, unloadEventEnd: 0, redirectStart: 0, redirectEnd: 0 }
+    const TIMING_KEYS = Object.setPrototypeOf(Object.fromEntries(Object.keys(at).map(k => [k, 1])), null)
+    class PerformanceTiming { constructor() { illegal() } toJSON() { return json(this, Object.keys(at)) } }
+    for (const k of Object.keys(at)) Object.defineProperty(PerformanceTiming.prototype, k, { get() { return at[k] }, enumerable: true, configurable: true })
+    class PerformanceNavigation { constructor() { illegal() } get type() { return 0 } get redirectCount() { return 0 } toJSON() { return { type: 0, redirectCount: 0 } } }
+    Object.assign(PerformanceNavigation, { TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 })
+    Object.assign(PerformanceNavigation.prototype, { TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 })
+    const timing = Object.create(PerformanceTiming.prototype), navigation = Object.create(PerformanceNavigation.prototype)
+    const rel = k => (at[k] ? at[k] - t0 : 0)
+    const NAV = ['initiatorType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
+      'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize',
+      'unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd',
+      'type', 'redirectCount']
+    const nav = entry(PerformanceNavigationTiming, String(location.href), 'navigation', 0, 0, {})
+    const fixed = { initiatorType: 'navigation', nextHopProtocol: '', workerStart: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0, type: 'navigate', redirectCount: 0,
+      renderBlockingStatus: 'non-blocking', deliveryType: '', responseStatus: 200, activationStart: 0, criticalCHRestart: 0, firstInterimResponseStart: 0 }
+    for (const k of NAV.concat(Object.keys(fixed))) {
+      if (k in fixed) Object.defineProperty(PerformanceResourceTiming.prototype, k, { get() { return fixed[k] }, configurable: true, enumerable: true })
+    }
+    for (const k of NAV) if (!(k in fixed)) Object.defineProperty(PerformanceNavigationTiming.prototype, k, { get() { return rel(k) }, configurable: true, enumerable: true })
+    Object.defineProperty(PerformanceNavigationTiming.prototype, 'duration', { get() { return rel('loadEventEnd') }, configurable: true, enumerable: true })
+    PerformanceNavigationTiming.prototype.toJSON = function () { return json(this, ENTRY.concat(NAV)) }
+    Object.defineProperty(PerformanceResourceTiming.prototype, 'serverTiming', { get() { return [] }, configurable: true, enumerable: true })
+    const paints = []
+    const mark = (k, both) => { at[k] = Date.now(); if (both) at[both] = at[k] }
+    document.addEventListener('readystatechange', () => { if (!at.domInteractive) mark('domInteractive') })
+    document.addEventListener('DOMContentLoaded', () => { mark('domContentLoadedEventStart'); setTimeout(() => mark('domContentLoadedEventEnd'), 0) })
+    g.addEventListener('load', () => {
+      mark('domComplete', 'loadEventStart')
+      if (!at.domInteractive) mark('domInteractive')
+      setTimeout(() => {
+        mark('loadEventEnd')
+        if (!at.domContentLoadedEventEnd) at.domContentLoadedEventEnd = at.loadEventEnd
+        report(nav)
+        // The page is first painted once it has loaded.
+        if (!paints.length) for (const n of ['first-paint', 'first-contentful-paint']) { const p = entry(PerformancePaintTiming, n, 'paint', at.domComplete - t0, 0, {}); paints.push(p); report(p) }
+      }, 0)
+    })
+
+    const all = () => {
+      const out = [nav, ...paints, ...entries]
+      return out.sort((a, b) => a.startTime - b.startTime)
+    }
+    const named = (name, type) => all().filter(e => (name === undefined || e.name === name) && (type === undefined || e.entryType === type))
+    const pointOf = (v, what) => {
+      if (typeof v === 'number') return time(v, what)
+      const k = String(v)
+      if (k in TIMING_KEYS) {
+        if (k === 'navigationStart') return 0
+        if (!at[k]) throw new DOMException(`'${k}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.`, 'InvalidAccessError')
+        return at[k] - t0
+      }
+      for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'mark' && entries[i].name === k) return entries[i].startTime
+      throw new DOMException(`The mark '${k}' does not exist.`, 'SyntaxError')
+    }
+    class Performance extends EventTarget {
+      constructor() { illegal() }
+      get timeOrigin() { return t0 }
+      now() { return now() }
+      get timing() { return timing }
+      get navigation() { return navigation }
+      get eventCounts() { return new Map() }
+      toJSON() { return { timeOrigin: t0, timing: timing.toJSON(), navigation: navigation.toJSON() } }
+      mark(name, opts) {
+        if (!arguments.length) throw new TypeError("Performance.mark: 1 argument required, but only 0 present.")
+        const m = new PerformanceMark(name, opts)
+        entries.push(m); report(m)
+        return m
+      }
+      measure(name, start, end) {
+        if (!arguments.length) throw new TypeError("Performance.measure: 1 argument required, but only 0 present.")
+        name = String(name)
+        let s, e, detail = null, dur
+        if (start === null) start = {}
+        if (typeof start === 'object' && ['start', 'end', 'duration', 'detail'].every(k => start[k] === undefined)) start = undefined
+        if (start !== undefined && typeof start === 'object') {
+          const o = start
+          if (end !== undefined) throw new TypeError("Performance.measure: an options object can't be followed by an end mark")
+          if (o.start === undefined && o.end === undefined && (o.duration !== undefined || o.detail !== undefined)) throw new TypeError("Performance.measure: the options need a start or an end")
+          if (o.start !== undefined && o.end !== undefined && o.duration !== undefined) throw new TypeError("Performance.measure: start, end and duration can't all be given")
+          if (o.duration !== undefined) dur = time(o.duration, 'duration')
+          e = o.end !== undefined ? pointOf(o.end, 'end') : o.start !== undefined && dur !== undefined ? pointOf(o.start, 'start') + dur : now()
+          s = o.start !== undefined ? pointOf(o.start, 'start') : dur !== undefined ? e - dur : 0
+          detail = o.detail === undefined ? null : structuredClone(o.detail)
+        } else {
+          // Marks given directly are names, even numbers ("1" is a mark's name).
+          e = end === undefined ? now() : pointOf(String(end), 'end')
+          s = start === undefined ? 0 : pointOf(String(start), 'start')
+        }
+        const m = entry(PerformanceMeasure, name, 'measure', s, e - s, { _detail: detail })
+        entries.push(m); report(m)
+        return m
+      }
+      clearMarks(name) { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'mark' && (name === undefined || entries[i].name === String(name))) entries.splice(i, 1) }
+      clearMeasures(name) { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'measure' && (name === undefined || entries[i].name === String(name))) entries.splice(i, 1) }
+      clearResourceTimings() {}
+      setResourceTimingBufferSize() {}
+      getEntries() { return all() }
+      getEntriesByType(type) { return named(undefined, String(type)) }
+      getEntriesByName(name, type) { return named(String(name), type === undefined ? undefined : String(type)) }
+    }
+    class PerformanceObserverEntryList {
+      constructor(list) { if (!Array.isArray(list)) illegal(); this._l = list.slice().sort((a, b) => a.startTime - b.startTime) }
+      getEntries() { return this._l.slice() }
+      getEntriesByType(t) { return this._l.filter(e => e.entryType === String(t)) }
+      getEntriesByName(n, t) { return this._l.filter(e => e.name === String(n) && (t === undefined || e.entryType === String(t))) }
+    }
+    const SUPPORTED = ['mark', 'measure', 'navigation', 'paint', 'resource']
+    class PerformanceObserver {
+      constructor(cb) {
+        if (typeof cb !== 'function') throw new TypeError("PerformanceObserver: parameter 1 is not of type 'PerformanceObserverCallback'.")
+        Object.defineProperties(this, { _cb: { value: cb }, _types: { value: new Set() }, _queue: { value: [] }, _due: { value: false, writable: true }, _on: { value: false, writable: true }, _mode: { value: 0, writable: true } })
+      }
+      static get supportedEntryTypes() { return Object.freeze(SUPPORTED.slice()) }
+      observe(opts = {}) {
+        const o = opts || {}
+        if (o.entryTypes === undefined && o.type === undefined) throw new TypeError('PerformanceObserver.observe: entryTypes or type is needed')
+        if (o.entryTypes !== undefined && o.type !== undefined) throw new TypeError("PerformanceObserver.observe: entryTypes can't be used with type")
+        if (o.entryTypes !== undefined && (typeof o.entryTypes !== 'object' || o.entryTypes === null)) throw new TypeError('PerformanceObserver.observe: entryTypes must be a sequence')
+        const mode = o.entryTypes !== undefined ? 1 : 2
+        if (this._mode && this._mode !== mode) throw new DOMException('PerformanceObserver.observe: entryTypes and type modes cannot be mixed', 'InvalidModificationError')
+        this._mode = mode
+        const types = (mode === 1 ? Array.from(o.entryTypes, String) : [String(o.type)]).filter(t => SUPPORTED.includes(t))
+        if (!types.length) return
+        if (mode === 1) this._types.clear()
+        for (const t of types) this._types.add(t)
+        this._on = true
+        observers.add(this)
+        if (mode === 2 && o.buffered) for (const e of named(undefined, types[0])) queueTo(this, e)
+      }
+      disconnect() { observers.delete(this); this._on = false; this._types.clear(); this._queue.length = 0; this._mode = 0 }
+      takeRecords() { return this._queue.splice(0) }
+    }
+    const perf = Object.create(Performance.prototype)
+    for (const C of [Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceNavigationTiming, PerformancePaintTiming, PerformanceResourceTiming,
+      PerformanceTiming, PerformanceNavigation, PerformanceObserver, PerformanceObserverEntryList]) {
+      Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true })
+      g[C.name] = C
+    }
+    g.performance = perf
+  }
+
+  // ---------------------------------------------------------------- tables
+  // HTML's table model for scripts: rows, cells and sections, with the spec's
+  // insert and delete algorithms. Collections are snapshots taken when read.
+  {
+    const HTML = 'http://www.w3.org/1999/xhtml'
+    const is = (n, ...names) => n && n.nodeType === 1 && n.namespaceURI === HTML && names.includes(n.localName)
+    const kids = (el, ...names) => { const out = []; for (let c = el.firstChild; c; c = c.nextSibling) if (is(c, ...names)) out.push(c); return out }
+    // A live HTMLCollection, the same object every time it's read: its items are
+    // worked out again once the document has changed, and elements are also found
+    // by id and (HTML ones) by name.
+    const isIndex = k => typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295
+    const lives = new WeakMap()
+    const live = (el, what, compute) => {
+      let m = lives.get(el)
+      if (!m) lives.set(el, (m = {}))
+      if (m[what]) return m[what]
+      let at = -1, items = []
+      const sync = () => { const n = g.__generation(); if (n !== at) { at = n; items = compute(el) } return items }
+      const names = () => {
+        const out = []
+        for (const e of sync()) {
+          const id = e.getAttribute('id'), nm = e.namespaceURI === HTML ? e.getAttribute('name') : null
+          if (id && !out.includes(id)) out.push(id)
+          if (nm && !out.includes(nm)) out.push(nm)
+        }
+        return out
+      }
+      const named = k => sync().find(e => e.getAttribute('id') === k) || sync().find(e => e.namespaceURI === HTML && e.getAttribute('name') === k) || null
+      const target = Object.create(g.HTMLCollection.prototype)
+      const own = (t, k) => typeof k === 'string' && !isIndex(k) && !(k in t) && k !== '' ? named(k) : null
+      const methods = {
+        item(i) { return sync()[Number(i) >>> 0] ?? null },
+        namedItem(k) { return k === '' ? null : named(String(k)) },
+        [Symbol.iterator]() { return sync().slice()[Symbol.iterator]() },
+        forEach(f, t) { sync().slice().forEach((e, i) => f.call(t, e, i, proxy)) },
+      }
+      const proxy = new Proxy(target, {
+        get(t, k, r) {
+          if (isIndex(k)) return sync()[+k]
+          if (k === 'length') return sync().length
+          if (Object.prototype.hasOwnProperty.call(methods, k)) return methods[k]
+          const e = own(t, k)
+          return e || Reflect.get(t, k, r)
+        },
+        has(t, k) { if (isIndex(k)) return +k < sync().length; if (k === 'length') return true; return !!own(t, k) || k in t },
+        ownKeys(t) { return sync().map((_, i) => String(i)).concat(names().filter(n => !(n in t)), Reflect.ownKeys(t)) },
+        getOwnPropertyDescriptor(t, k) {
+          if (isIndex(k)) { const e = sync()[+k]; return e ? { value: e, writable: false, enumerable: true, configurable: true } : undefined }
+          const e = own(t, k)
+          if (e) return { value: e, writable: false, enumerable: false, configurable: true }
+          return Reflect.getOwnPropertyDescriptor(t, k)
+        },
+        set(t, k, v, r) { if (isIndex(k) || own(t, k)) return false; return Reflect.set(t, k, v, r) },
+        defineProperty(t, k, d) { if (isIndex(k)) return false; return Reflect.defineProperty(t, k, d) },
+        deleteProperty(t, k) { if (isIndex(k)) return !(+k < sync().length); if (own(t, k)) return false; return Reflect.deleteProperty(t, k) },
+      })
+      return (m[what] = proxy)
+    }
+    const make = (el, name) => el.ownerDocument.createElementNS(HTML, name)
+    const range = () => new DOMException('the index is out of range', 'IndexSizeError')
+    const index = v => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? (n | 0) : 0 }
+    const tableRows = t => {
+      const out = []
+      for (const h of kids(t, 'thead')) out.push(...kids(h, 'tr'))
+      for (let c = t.firstChild; c; c = c.nextSibling) {
+        if (is(c, 'tr')) out.push(c)
+        else if (is(c, 'tbody')) out.push(...kids(c, 'tr'))
+      }
+      for (const f of kids(t, 'tfoot')) out.push(...kids(f, 'tr'))
+      return out
+    }
+    const define = (C, props) => {
+      if (!C) return
+      for (const k of Object.keys(props)) {
+        const d = Object.getOwnPropertyDescriptor(props, k)
+        Object.defineProperty(C.prototype, k, Object.assign(d, { configurable: true, enumerable: true }, 'value' in d ? { writable: true } : {}))
+      }
+    }
+    const first = (el, name) => kids(el, name)[0] || null
+    const setChild = (t, name, v, place) => {
+      if (v !== null) {
+        const iface = name === 'caption' ? g.HTMLTableCaptionElement : g.HTMLTableSectionElement
+        if (!(v instanceof iface)) throw new TypeError(`the value must be an ${iface.name} or null`)
+        if (!is(v, name)) throw new DOMException(`the value must be a ${name} element or null`, 'HierarchyRequestError')
+      }
+      const old = first(t, name)
+      if (old) old.remove()
+      if (v !== null) place(v)
+    }
+    const beforeHead = t => { let c = t.firstChild; while (c && (c.nodeType !== 1 || is(c, 'caption', 'colgroup'))) c = c.nextSibling; return c }
+    define(g.HTMLTableElement, {
+      get caption() { return first(this, 'caption') },
+      set caption(v) { setChild(this, 'caption', v, c => this.insertBefore(c, this.firstChild)) },
+      createCaption() { return first(this, 'caption') || this.insertBefore(make(this, 'caption'), this.firstChild) },
+      deleteCaption() { const c = first(this, 'caption'); if (c) c.remove() },
+      get tHead() { return first(this, 'thead') },
+      set tHead(v) { setChild(this, 'thead', v, h => this.insertBefore(h, beforeHead(this))) },
+      createTHead() { return first(this, 'thead') || this.insertBefore(make(this, 'thead'), beforeHead(this)) },
+      deleteTHead() { const h = first(this, 'thead'); if (h) h.remove() },
+      get tFoot() { return first(this, 'tfoot') },
+      set tFoot(v) { setChild(this, 'tfoot', v, f => this.appendChild(f)) },
+      createTFoot() { return first(this, 'tfoot') || this.appendChild(make(this, 'tfoot')) },
+      deleteTFoot() { const f = first(this, 'tfoot'); if (f) f.remove() },
+      get tBodies() { return live(this, 'tBodies', t => kids(t, 'tbody')) },
+      createTBody() {
+        const b = make(this, 'tbody'), bodies = kids(this, 'tbody'), last = bodies[bodies.length - 1]
+        return this.insertBefore(b, last ? last.nextSibling : null)
+      },
+      get rows() { return live(this, 'rows', tableRows) },
+      insertRow(i = -1) {
+        i = index(i)
+        const rows = tableRows(this)
+        if (i < -1 || i > rows.length) throw range()
+        const tr = make(this, 'tr')
+        if (!rows.length) {
+          const bodies = kids(this, 'tbody')
+          if (bodies.length) return bodies[bodies.length - 1].appendChild(tr)
+          this.appendChild(make(this, 'tbody')).appendChild(tr)
+          return tr
+        }
+        if (i === -1 || i === rows.length) return rows[rows.length - 1].parentNode.appendChild(tr)
+        return rows[i].parentNode.insertBefore(tr, rows[i])
+      },
+      deleteRow(i) {
+        i = index(i)
+        const rows = tableRows(this)
+        if (i === -1) { if (rows.length) rows[rows.length - 1].remove(); return }
+        if (i < 0 || i >= rows.length) throw range()
+        rows[i].remove()
+      },
+    })
+    define(g.HTMLTableSectionElement, {
+      get rows() { return live(this, 'rows', s => kids(s, 'tr')) },
+      insertRow(i = -1) {
+        i = index(i)
+        const rows = kids(this, 'tr')
+        if (i < -1 || i > rows.length) throw range()
+        return this.insertBefore(make(this, 'tr'), i === -1 || i === rows.length ? null : rows[i])
+      },
+      deleteRow(i) {
+        i = index(i)
+        const rows = kids(this, 'tr')
+        if (i === -1) { if (rows.length) rows[rows.length - 1].remove(); return }
+        if (i < 0 || i >= rows.length) throw range()
+        rows[i].remove()
+      },
+    })
+    define(g.HTMLTableRowElement, {
+      get rowIndex() {
+        const p = this.parentNode
+        const t = is(p, 'table') ? p : is(p, 'thead', 'tbody', 'tfoot') && is(p.parentNode, 'table') ? p.parentNode : null
+        return t ? tableRows(t).indexOf(this) : -1
+      },
+      get sectionRowIndex() {
+        const p = this.parentNode
+        if (is(p, 'table')) return tableRows(p).indexOf(this)
+        if (is(p, 'thead', 'tbody', 'tfoot')) return kids(p, 'tr').indexOf(this)
+        return -1
+      },
+      get cells() { return live(this, 'cells', r => kids(r, 'td', 'th')) },
+      insertCell(i = -1) {
+        i = index(i)
+        const cells = kids(this, 'td', 'th')
+        if (i < -1 || i > cells.length) throw range()
+        return this.insertBefore(make(this, 'td'), i === -1 || i === cells.length ? null : cells[i])
+      },
+      deleteCell(i) {
+        i = index(i)
+        const cells = kids(this, 'td', 'th')
+        if (i === -1) { if (cells.length) cells[cells.length - 1].remove(); return }
+        if (i < 0 || i >= cells.length) throw range()
+        cells[i].remove()
+      },
+    })
+    define(g.HTMLTableCellElement, {
+      get cellIndex() { const p = this.parentNode; return is(p, 'tr') ? kids(p, 'td', 'th').indexOf(this) : -1 },
+    })
   }
 
   // ---------------------------------------------------------------- frames

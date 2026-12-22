@@ -1167,6 +1167,8 @@ pub fn install(i: &mut Interp) {
             Value::Obj(o) => match &o.borrow().kind {
                 Kind::Function(Callable::Closure(c)) => (c.code.src.clone(), c.code.class_ctor),
                 Kind::Function(_) => (None, false),
+                // A callable proxy reads as a built-in function.
+                Kind::Proxy(..) if Interp::is_callable(&t) => return Ok(Value::Str("function () { [native code] }".into())),
                 _ => return i.throw("TypeError", "Function.prototype.toString requires that 'this' be a Function"),
             },
             _ => return i.throw("TypeError", "Function.prototype.toString requires that 'this' be a Function"),
@@ -1186,25 +1188,20 @@ pub fn install(i: &mut Interp) {
         }
         let body = parts.pop().unwrap_or_default();
         let src = format!("(function anonymous({}\n) {{\n{body}\n}})", parts.join(","));
-        match i.run(&src) {
-            Ok(f) => Ok(f),
-            Err(e) => i.throw("SyntaxError", &e),
-        }
+        let realm = i.realm;
+        i.eval_in_realm(realm, &src, None)
     });
     if let Value::Obj(fo) = &fv {
         fo.borrow_mut().set_own("prototype", Value::Obj(fp.clone()));
     }
     global(i, "Function", fv);
     // eval: indirect (global) eval, which is what most code needs.
+    // What the code throws comes out unchanged; promise reactions wait for the caller's turn to end.
     let eval = i.native(|i, _t, a| match arg(&a, 0) {
-        Value::Str(code) => match i.run(&code) {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                let (name, msg) = e.split_once(": ").unwrap_or(("Error", &e));
-                let name = if ["SyntaxError", "TypeError", "ReferenceError", "RangeError"].contains(&name) { name.to_string() } else { "Error".to_string() };
-                i.throw(&name, msg)
-            }
-        },
+        Value::Str(src) => {
+            let realm = i.realm;
+            i.eval_in_realm(realm, &src, None)
+        }
         other => Ok(other),
     });
     global(i, "eval", eval);

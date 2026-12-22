@@ -648,11 +648,85 @@ pub fn install(i: &mut Interp) {
     });
     // The rest work as on arrays; those that make arrays make typed arrays here.
     let ap = i.array_proto.clone();
-    for name in ["forEach", "join", "indexOf", "lastIndexOf", "includes", "find", "findIndex", "findLast", "findLastIndex", "every", "some", "reduce", "reduceRight", "at"] {
+    for name in ["forEach", "join", "indexOf", "lastIndexOf", "includes", "find", "findIndex", "findLast", "findLastIndex", "every", "some", "reduce", "reduceRight"] {
         if let Some(Slot::Data(f)) = ap.borrow().get_own(name).cloned() {
             tp.borrow_mut().set_hidden(name, f);
         }
     }
+    // indexOf, lastIndexOf, includes and at read elements where they are
+    // (the borrowed array versions copied the whole array on every call,
+    // which made a byte-stream parser's indexOf loop quadratic).
+    def(i, &tp, "indexOf", |i, t, a| {
+        let v = this_view(i, &t)?;
+        if v.len == 0 {
+            return Ok(Value::Num(-1.0));
+        }
+        let n = int(i, &a, 1, 0.0)?;
+        let from = if n < 0.0 { (v.len as f64 + n).max(0.0) } else { n };
+        if from >= v.len as f64 {
+            return Ok(Value::Num(-1.0));
+        }
+        let from = from as usize;
+        let x = arg(&a, 0);
+        if let (Elem::U8 | Elem::U8Clamped, Value::Num(n)) = (v.elem, &x) {
+            // Bytes: a plain scan.
+            if !(n.fract() == 0.0 && (0.0..=255.0).contains(n)) {
+                return Ok(Value::Num(-1.0));
+            }
+            let b = v.buffer.borrow();
+            let Kind::Buffer(bytes) = &b.kind else { return Ok(Value::Num(-1.0)) };
+            let end = (v.offset + v.len).min(bytes.len());
+            let start = (v.offset + from).min(end);
+            let byte = *n as u8;
+            return Ok(Value::Num(bytes[start..end].iter().position(|&c| c == byte).map(|p| (p + from) as f64).unwrap_or(-1.0)));
+        }
+        for k in from..v.len {
+            if v.get_value(k).is_some_and(|e| Interp::strict_eq(&e, &x)) {
+                return Ok(Value::Num(k as f64));
+            }
+        }
+        Ok(Value::Num(-1.0))
+    });
+    def(i, &tp, "lastIndexOf", |i, t, a| {
+        let v = this_view(i, &t)?;
+        if v.len == 0 {
+            return Ok(Value::Num(-1.0));
+        }
+        let n = if a.len() > 1 { int(i, &a, 1, 0.0)? } else { v.len as f64 - 1.0 };
+        let k = if n < 0.0 { v.len as f64 + n } else { n.min(v.len as f64 - 1.0) };
+        if k < 0.0 {
+            return Ok(Value::Num(-1.0));
+        }
+        let x = arg(&a, 0);
+        for k in (0..=k as usize).rev() {
+            if v.get_value(k).is_some_and(|e| Interp::strict_eq(&e, &x)) {
+                return Ok(Value::Num(k as f64));
+            }
+        }
+        Ok(Value::Num(-1.0))
+    });
+    def(i, &tp, "includes", |i, t, a| {
+        let v = this_view(i, &t)?;
+        if v.len == 0 {
+            return Ok(Value::Bool(false));
+        }
+        let n = int(i, &a, 1, 0.0)?;
+        let from = if n < 0.0 { (v.len as f64 + n).max(0.0) } else { n };
+        if from >= v.len as f64 {
+            return Ok(Value::Bool(false));
+        }
+        let x = arg(&a, 0);
+        Ok(Value::Bool((from as usize..v.len).any(|k| v.get_value(k).is_some_and(|e| Interp::same_value_zero(&e, &x)))))
+    });
+    def(i, &tp, "at", |i, t, a| {
+        let v = this_view(i, &t)?;
+        let n = int(i, &a, 0, 0.0)?;
+        let k = if n < 0.0 { v.len as f64 + n } else { n };
+        if k < 0.0 || k >= v.len as f64 {
+            return Ok(Value::Undefined);
+        }
+        Ok(v.get_value(k as usize).unwrap_or(Value::Undefined))
+    });
     // keys, values and entries check that `this` is a typed array; values is
     // also [Symbol.iterator].
     for name in ["keys", "values", "entries", "toLocaleString"] {

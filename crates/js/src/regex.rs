@@ -53,6 +53,32 @@ pub struct Regex {
     /// The `d` flag: matches carry `indices`.
     pub indices: bool,
     pub unicode: bool,
+    /// The units a match can start with, when that's narrower than any:
+    /// positions whose unit isn't in it are skipped without trying a match.
+    first: Option<FirstSet>,
+    /// Starts with `^` (and isn't multiline): only position 0 can match.
+    anchored: bool,
+}
+
+/// A set of UTF-16 units: the ASCII ones exactly, the rest all or none.
+#[derive(Debug, Clone, Copy, Default)]
+struct FirstSet {
+    ascii: u128,
+    non_ascii: bool,
+}
+
+impl FirstSet {
+    #[inline]
+    fn has(&self, u: u16) -> bool {
+        if u < 128 {
+            self.ascii & (1u128 << u) != 0
+        } else {
+            self.non_ascii
+        }
+    }
+    fn union(self, o: FirstSet) -> FirstSet {
+        FirstSet { ascii: self.ascii | o.ascii, non_ascii: self.non_ascii || o.non_ascii }
+    }
 }
 
 /// Capture positions: index 0 is the whole match.
@@ -455,6 +481,17 @@ fn fold(c: char) -> char {
 }
 
 /// A unit or code point as a character (a lone surrogate isn't one).
+/// Whether a pattern begins with `^` on every path (so can only match at 0).
+fn starts_anchored(n: &Node) -> bool {
+    match n {
+        Node::Start => true,
+        Node::Group(inner, _) => starts_anchored(inner),
+        Node::Seq(items) => items.first().is_some_and(starts_anchored),
+        Node::Alt(options) => !options.is_empty() && options.iter().all(starts_anchored),
+        _ => false,
+    }
+}
+
 fn ch(c: u32) -> Option<char> {
     char::from_u32(c)
 }
@@ -521,7 +558,7 @@ impl Regex {
         }
         let names = p.names;
         resolve_names(&mut node, &names);
-        Ok(Regex {
+        let mut re = Regex {
             node,
             groups: p.groups,
             names,
@@ -532,7 +569,82 @@ impl Regex {
             sticky: flags.contains('y'),
             indices: flags.contains('d'),
             unicode: flags.contains('u'),
-        })
+            first: None,
+            anchored: false,
+        };
+        let (first, nullable) = re.first_of(&re.node);
+        re.first = if nullable { None } else { first };
+        re.anchored = !re.multiline && starts_anchored(&re.node);
+        Ok(re)
+    }
+
+    /// The units a match of `n` can begin with (None: any), and whether `n`
+    /// can match without consuming anything.
+    fn first_of(&self, n: &Node) -> (Option<FirstSet>, bool) {
+        let empty = Some(FirstSet::default());
+        match n {
+            Node::Empty | Node::Start | Node::End | Node::WordBoundary(_) | Node::Look(..) => (empty, true),
+            Node::Char(c) => {
+                let mut set = FirstSet::default();
+                if self.ignore_case {
+                    for x in 0..128u32 {
+                        if self.eq(*c, x) {
+                            set.ascii |= 1u128 << x;
+                        }
+                    }
+                    // Case folding can join a non-ASCII unit to this one.
+                    set.non_ascii = true;
+                } else if *c < 128 {
+                    set.ascii = 1u128 << c;
+                } else {
+                    set.non_ascii = true;
+                }
+                (Some(set), false)
+            }
+            Node::Class(items, false) => {
+                let mut set = FirstSet { ascii: 0, non_ascii: true };
+                for x in 0..128u32 {
+                    if self.in_class(items, false, x) {
+                        set.ascii |= 1u128 << x;
+                    }
+                }
+                (Some(set), false)
+            }
+            Node::Any | Node::Class(_, true) => (None, false),
+            Node::Back(_) | Node::NamedBack(_) => (None, true),
+            Node::Group(inner, _) => self.first_of(inner),
+            Node::Repeat(inner, min, _, _) => {
+                let (f, nullable) = self.first_of(inner);
+                (f, nullable || *min == 0)
+            }
+            Node::Alt(options) => {
+                let mut acc = empty;
+                let mut nullable = false;
+                for o in options {
+                    let (f, nl) = self.first_of(o);
+                    nullable |= nl;
+                    acc = match (acc, f) {
+                        (Some(a), Some(b)) => Some(a.union(b)),
+                        _ => None,
+                    };
+                }
+                (acc, nullable)
+            }
+            Node::Seq(items) => {
+                let mut acc = empty;
+                for it in items {
+                    let (f, nl) = self.first_of(it);
+                    acc = match (acc, f) {
+                        (Some(a), Some(b)) => Some(a.union(b)),
+                        _ => None,
+                    };
+                    if !nl {
+                        return (acc, false);
+                    }
+                }
+                (acc, true)
+            }
+        }
     }
 
     /// The character at unit `i` and where the next one starts (a surrogate
@@ -554,9 +666,18 @@ impl Regex {
     /// in a string's UTF-16 units.
     pub fn exec_at(&self, s: &[u16], start: usize) -> Option<Captures> {
         let mut st = State { s, caps: vec![None; self.groups + 1], steps: 0 };
-        let last = if self.sticky { start.min(s.len()) } else { s.len() };
+        let last = if self.sticky { start.min(s.len()) } else if self.anchored { 0 } else { s.len() };
         let mut pos = start;
         while pos <= last {
+            // Skip ahead to a unit a match can start with.
+            if let (Some(set), false) = (&self.first, self.sticky) {
+                while pos < s.len() && !set.has(s[pos]) {
+                    pos += 1;
+                }
+                if pos >= s.len() {
+                    return None;
+                }
+            }
             for c in st.caps.iter_mut() {
                 *c = None;
             }

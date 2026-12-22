@@ -18,3 +18,9 @@ html/dom
 html/canvas/element
 !html/canvas/element/manual
 css/geometry
+# Tables (the HTML table model for scripts) and the performance timeline.
+html/semantics/tabular-data
+user-timing
+hr-time
+performance-timeline
+navigation-timing

@@ -11,6 +11,8 @@ impl Host for FakeHost {
             "https://example.com/dir/app.js" => Some(Reply::ok(200, "text/javascript", b"document.getElementById('ext').textContent = 'external ran'".to_vec())),
             "https://example.com/dir/mod/util.js" => Some(Reply::ok(200, "text/javascript", b"export const twice = n => n * 2; export default 'util';".to_vec())),
             "https://cdn.example.com/lib/fmt.js" => Some(Reply::ok(200, "text/javascript", b"import u from 'https://example.com/dir/mod/util.js'; export const fmt = s => `[${s}|${u}]`;".to_vec())),
+            "https://example.com/dir/worker.js" => Some(Reply::ok(200, "text/javascript", b"importScripts('lib.js'); onmessage = e => postMessage([typeof self, typeof document, twice(e.data)].join('|'))".to_vec())),
+            "https://example.com/dir/lib.js" => Some(Reply::ok(200, "text/javascript", b"function twice(n) { return n * 2 }".to_vec())),
             "https://example.com/echo" => Some(Reply::ok(200, "text/plain", format!("{} {body}", req.method).into_bytes())),
             "https://example.com/headers" => {
                 let h: Vec<String> = req.headers.iter().filter(|(k, _)| k != "Referer" && k != "Origin").map(|(k, v)| format!("{}={v}", k.to_ascii_lowercase())).collect();
@@ -577,4 +579,37 @@ fn svg_geometry_for_scripts() {
         </script>"#,
     );
     assert_eq!(text_of(&rt, "out"), "10 20 80 70 70");
+}
+
+#[test]
+fn workers_run_in_a_scope_of_their_own() {
+    let rt = page(
+        r#"<p id="out"></p><p id="blob"></p><script>
+          const w = new Worker('worker.js')
+          w.onmessage = e => { document.getElementById('out').textContent = e.data }
+          w.postMessage(21)
+          const b = new Worker(URL.createObjectURL(new Blob(['onmessage = e => { throw new Error("no") }'])))
+          b.onerror = e => { document.getElementById('blob').textContent = e.message; e.preventDefault() }
+          b.postMessage(1)
+        </script>"#,
+    );
+    assert_eq!(text_of(&rt, "out"), "object|undefined|42");
+    assert_eq!(text_of(&rt, "blob"), "Uncaught Error: no");
+}
+
+#[test]
+fn tables_ready_state_and_timing() {
+    let rt = page(
+        r#"<table id="t"><tbody><tr><td>a</td></tr></tbody></table><p id="out"></p><script>
+          const t = document.getElementById('t'), r = []
+          const rows = t.rows
+          t.insertRow().insertCell().textContent = 'b'
+          r.push(rows.length, rows === t.rows, t.rows[1].cells[0].cellIndex, t.createTHead().nextSibling === t.tBodies[0], document.readyState)
+          document.addEventListener('DOMContentLoaded', () => r.push(document.readyState))
+          performance.mark('m')
+          r.push(performance.getEntriesByName('m')[0].entryType, performance.getEntriesByType('navigation').length)
+          addEventListener('load', () => { r.push(document.readyState); document.getElementById('out').textContent = r.join(' ') })
+        </script>"#,
+    );
+    assert_eq!(text_of(&rt, "out"), "2 true 0 true loading mark 1 interactive complete");
 }

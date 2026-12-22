@@ -159,7 +159,11 @@ pub fn one(url: &str) {
     }
     let busy = t.elapsed().as_secs_f64() * 1000.0 - 1500.0;
     row.ms[4] = busy.max(0.0);
+    let echo = std::env::var_os("VOLANT_CONSOLE").is_some();
     for line in console {
+        if echo {
+            eprintln!("console: {line}");
+        }
         if let Some(e) = line.strip_prefix("Uncaught ") {
             row.errors += 1;
             let e: String = e.chars().take(160).collect();

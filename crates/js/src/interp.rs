@@ -538,6 +538,9 @@ pub struct Interp {
     regex_cache: HashMap<(Rc<str>, Rc<str>), Rc<crate::regex::Regex>>,
     pub(crate) steps: u64,
     pub max_steps: u64,
+    /// The step budget [`Interp::reset_steps`] last gave: each timer task gets
+    /// it afresh, so one heavy task doesn't use up the next ones' budget.
+    pub(crate) task_steps: u64,
     /// How long one run may take (set again by each [`Interp::reset_steps`]),
     /// whatever the step count says: steps differ a lot in cost.
     pub time_limit: Option<std::time::Duration>,
@@ -618,6 +621,7 @@ impl Interp {
             regex_cache: HashMap::new(),
             steps: 0,
             max_steps: 5_000_000,
+            task_steps: 5_000_000,
             time_limit: None,
             deadline: None,
             depth: 0,
@@ -1093,6 +1097,15 @@ impl Interp {
             }
             return Ok(()); // setting on a primitive does nothing
         };
+        // A function's own `prototype` is made on first use: make it now, so the
+        // write replaces it instead of meeting an inherited (read-only) one, as
+        // `Child.prototype = ...` after `Object.setPrototypeOf(Child, Parent)` does.
+        if k == "prototype" {
+            let lazy = matches!(o.borrow().kind, Kind::Function(_)) && o.borrow().get_own(k).is_none();
+            if lazy {
+                crate::vm::lazy_function_prop(self, o, k);
+            }
+        }
         {
             let mut b = o.borrow_mut();
             match &mut b.kind {
@@ -1250,6 +1263,7 @@ impl Interp {
     pub fn reset_steps(&mut self, budget: u64) {
         self.steps = 0;
         self.max_steps = budget;
+        self.task_steps = budget;
         self.deadline = self.time_limit.map(|d| std::time::Instant::now() + d);
         if self.profile.is_some() {
             self.profile_at = Some(std::time::Instant::now());
@@ -1367,6 +1381,28 @@ impl Interp {
         self.switch_realm(realm);
         self.base_realm = realm;
         let r = self.run_at(src, url);
+        self.base_realm = base;
+        self.switch_realm(was);
+        r
+    }
+
+    /// Runs `src` as a script with `realm`'s globals (an eval, a worker's script);
+    /// what it throws comes back unchanged, and promise reactions wait.
+    pub fn eval_in_realm(&mut self, realm: u32, src: &str, url: Option<&str>) -> Res<Value> {
+        let compiled = crate::parse::parse(src).and_then(|prog| match url {
+            Some(u) => crate::compile::Compiler::script_at(&prog, u),
+            None => crate::compile::Compiler::script(&prog),
+        });
+        let code = match compiled {
+            Ok(c) => c,
+            Err(e) => return self.throw("SyntaxError", &e),
+        };
+        code.set_realm(realm);
+        let (was, base) = (self.realm, self.base_realm);
+        self.switch_realm(realm);
+        self.base_realm = realm;
+        let this = Value::Obj(self.global_obj.clone());
+        let r = self.run_code(code, this);
         self.base_realm = base;
         self.switch_realm(was);
         r
