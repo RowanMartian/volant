@@ -509,6 +509,10 @@ pub struct Interp {
     pub typed_proto: Obj,
     pub typed_protos: Vec<Obj>,
     pub data_view_proto: Obj,
+    /// Function.prototype.call and .apply: calls through them to compiled
+    /// functions run as ordinary frames.
+    pub fn_call: Option<Obj>,
+    pub fn_apply: Option<Obj>,
     /// What `console.log` printed.
     pub output: Vec<String>,
     /// Uncaught exceptions from callbacks (timers, promise jobs, events).
@@ -603,6 +607,8 @@ impl Interp {
             typed_proto: mk(Kind::Plain),
             typed_protos: (0..crate::typed::ELEMS.len()).map(|_| mk(Kind::Plain)).collect(),
             data_view_proto: mk(Kind::Plain),
+            fn_call: None,
+            fn_apply: None,
             global_obj,
             object_proto,
             function_proto,
@@ -1038,6 +1044,14 @@ impl Interp {
                     Kind::Map(m) if k == "size" => return Ok(Value::Num(m.len() as f64)),
                     Kind::Set(s) if k == "size" => return Ok(Value::Num(s.len() as f64)),
                     Kind::Boxed(Value::Str(s)) if k == "length" => return Ok(Value::Num(s.utf16_len() as f64)),
+                    Kind::Boxed(Value::Str(s)) if !s.starts_with("\0@") => {
+                        if let Some(i) = index_of(k) {
+                            let c = string_at(s.as_rc(), i);
+                            if !matches!(c, Value::Undefined) {
+                                return Ok(c);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1677,6 +1691,17 @@ impl Interp {
         if !Self::is_callable(f) {
             return Ok(false);
         }
+        // A bound function answers for the function it's bound to.
+        let target = match f {
+            Value::Obj(fo) => match fo.borrow().get_own("\0bound_target") {
+                Some(Slot::Data(t)) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(t) = target {
+            return self.instance_of(v, &t);
+        }
         let Value::Obj(o) = v else { return Ok(false) };
         let Value::Obj(p) = self.get(f, "prototype")? else {
             return self.throw("TypeError", "the function's prototype is not an object");
@@ -1754,10 +1779,21 @@ fn locate(e: &mut StrInfo, k: usize) -> Option<(usize, bool)> {
     if e.ascii {
         return Some((k, false));
     }
-    if k < e.at16 {
-        (e.at16, e.at_byte) = (0, 0);
+    // Walk from the nearest of the start, the last place looked up and the end
+    // (loops go forward or backward a unit at a time).
+    let from_cursor = k.abs_diff(e.at16);
+    let (mut u, mut b) = if k < from_cursor {
+        (0, 0)
+    } else if e.len16 - k < from_cursor {
+        (e.len16, e.s.len())
+    } else {
+        (e.at16, e.at_byte)
+    };
+    while u > k {
+        let c = e.s[..b].chars().next_back()?;
+        u -= c.len_utf16();
+        b -= c.len_utf8();
     }
-    let (mut u, mut b) = (e.at16, e.at_byte);
     loop {
         let c = e.s[b..].chars().next()?;
         let w = c.len_utf16();
@@ -1784,7 +1820,7 @@ pub fn utf16_len(s: &Rc<str>) -> usize {
 
 /// Where UTF-16 index `k` falls: the byte offset of the character holding it,
 /// and whether it's that character's second unit. Past the end: `(len, false)`.
-fn place16(s: &Rc<str>, k: usize) -> (usize, bool) {
+pub fn place16(s: &Rc<str>, k: usize) -> (usize, bool) {
     if s.len() >= CACHE_AT {
         return with_info(s, |e| locate(e, k)).unwrap_or((s.len(), false));
     }
@@ -1813,12 +1849,31 @@ pub fn byte_at16(s: &Rc<str>, k: usize) -> usize {
 
 /// The UTF-16 index of a byte offset (on a character boundary).
 pub fn index16(s: &Rc<str>, byte: usize) -> usize {
-    let ascii = if s.len() >= CACHE_AT { with_info(s, |e| e.ascii) } else { s.is_ascii() };
-    if ascii {
+    let byte = byte.min(s.len());
+    if s.len() >= CACHE_AT {
+        return with_info(s, |e| if e.ascii { byte } else { locate_byte(e, byte) });
+    }
+    if s.is_ascii() {
         byte
     } else {
-        s[..byte.min(s.len())].encode_utf16().count()
+        s[..byte].encode_utf16().count()
     }
+}
+
+/// The UTF-16 index of the character starting at `byte`, counted from the
+/// nearest of the start, the last place looked up and the end.
+fn locate_byte(e: &mut StrInfo, byte: usize) -> usize {
+    let from_cursor = byte.abs_diff(e.at_byte);
+    let (u, b) = if byte < from_cursor {
+        (0, 0)
+    } else if e.s.len() - byte < from_cursor {
+        (e.len16, e.s.len())
+    } else {
+        (e.at16, e.at_byte)
+    };
+    let u = if b <= byte { u + e.s[b..byte].encode_utf16().count() } else { u - e.s[byte..b].encode_utf16().count() };
+    (e.at16, e.at_byte) = (u, byte);
+    u
 }
 
 /// UTF-16 units a..b of a string, as `slice` and `substring` cut it (half a

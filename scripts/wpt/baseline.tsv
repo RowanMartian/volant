@@ -738,7 +738,7 @@ html/dom/aria-element-reflection-disconnected.html	0
 html/dom/aria-element-reflection-labelledby.html	0
 html/dom/aria-element-reflection.html	5
 html/dom/documents/dom-tree-accessors/Document.body.html	13
-html/dom/documents/dom-tree-accessors/Document.currentScript.html	6
+html/dom/documents/dom-tree-accessors/Document.currentScript.html	11
 html/dom/documents/dom-tree-accessors/Document.getElementsByClassName-null-undef.html	1
 html/dom/documents/dom-tree-accessors/Element.getElementsByClassName-null-undef.html	1
 html/dom/documents/dom-tree-accessors/document.embeds-document.plugins-01.html	0

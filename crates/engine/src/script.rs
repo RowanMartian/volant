@@ -123,7 +123,8 @@ impl Preload {
         let mut queue = std::collections::VecDeque::new();
         {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            for u in urls {
+            // Not data: or blob: URLs: those are read where they're used.
+            for u in urls.into_iter().filter(|u| !u.starts_with("data:") && !u.starts_with("blob:")) {
                 if !slots.contains_key(&u) {
                     slots.insert(u.clone(), None);
                     queue.push_back(u);
@@ -188,6 +189,10 @@ struct Preloading {
 
 impl Host for Preloading {
     fn request(&self, req: &Request) -> Option<Reply> {
+        // A data: URL holds its own body (scripts, modules, fetch and XHR read it here).
+        if req.url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+            return volant_core::base64::data_url(req.url).map(|(mime, body)| Reply::ok(200, &mime, body));
+        }
         if req.method == "GET" && req.body.is_none() {
             if let Some(r) = self.preload.take(req.url) {
                 return r;
@@ -2586,6 +2591,10 @@ pub fn cors_fetch(
     mode: &str,
 ) -> Result<Reply, String> {
     let fail = || format!("TypeError: Failed to fetch {url}");
+    // A data: URL's body is in the URL (Fetch's scheme fetch: any method, no CORS).
+    if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+        return volant_core::base64::data_url(url).map(|(mime, body)| Reply::ok(200, &mime, body)).ok_or_else(fail);
+    }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(fail());
     }

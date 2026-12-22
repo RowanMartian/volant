@@ -296,6 +296,27 @@ fn rel(n: f64, len: usize) -> usize {
     }
 }
 
+/// CreateListFromArrayLike: an array's items, or `length` and the indices of
+/// any other object (apply and Reflect.apply take array-likes, not iterables).
+pub(crate) fn list_from_array_like(i: &mut Interp, v: &Value) -> Res<Vec<Value>> {
+    let Value::Obj(o) = v else {
+        return i.throw("TypeError", "the argument list must be an object");
+    };
+    if Interp::proxy_parts(v).is_none() {
+        if let Kind::Array(a) = &o.borrow().kind {
+            return Ok(a.clone());
+        }
+    }
+    let n = i.get(v, "length")?;
+    let n = i.to_number(&n)?;
+    let n = if n.is_nan() || n <= 0.0 { 0 } else { n.min(1e7) as usize };
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        out.push(i.get(v, &k.to_string())?);
+    }
+    Ok(out)
+}
+
 fn this_str(i: &mut Interp, this: &Value) -> Res<Rc<str>> {
     match this {
         Value::Undefined | Value::Null => i.throw("TypeError", "String method called on null or undefined"),
@@ -1061,12 +1082,9 @@ pub fn install(i: &mut Interp) {
         Ok(o)
     });
     def(i, &object, "getOwnPropertyNames", |i, _t, a| {
-        let o = arg(&a, 0);
-        let keys = match &o {
-            Value::Obj(oo) if Interp::proxy_parts(&o).is_none() => oo.borrow().all_keys(),
-            _ => i.keys_of(&o)?,
-        };
-        Ok(i.array(keys.into_iter().map(|s| Value::Str(s.into())).collect()))
+        let o = i.to_object(&arg(&a, 0))?;
+        let keys: Vec<Value> = i.own_property_keys(&o)?.into_iter().filter(|k| !matches!(k, Value::Str(s) if s.starts_with("\0@"))).collect();
+        Ok(i.array(keys))
     });
     def(i, &object, "getOwnPropertySymbols", |i, _t, a| {
         let keys: Vec<Value> = match &arg(&a, 0) {
@@ -1135,10 +1153,15 @@ pub fn install(i: &mut Interp) {
     def(i, &fp, "apply", |i, t, a| {
         let args = match arg(&a, 1) {
             Value::Undefined | Value::Null => Vec::new(),
-            v => i.iterate(&v)?,
+            v => list_from_array_like(i, &v)?,
         };
         i.call(&t, arg(&a, 0), args)
     });
+    for (name, slot) in [("call", 0), ("apply", 1)] {
+        if let Some(Slot::Data(Value::Obj(f))) = fp.borrow().get_own(name) {
+            if slot == 0 { i.fn_call = Some(f.clone()) } else { i.fn_apply = Some(f.clone()) }
+        }
+    }
     def(i, &fp, "bind", |i, t, a| {
         let (f, this) = (t, arg(&a, 0));
         let bound: Vec<Value> = a.into_iter().skip(1).collect();
@@ -1150,13 +1173,19 @@ pub fn install(i: &mut Interp) {
             Value::Num(n) => (n - bound.len() as f64).max(0.0),
             _ => 0.0,
         };
-        let g = i.native(move |i, _t, more| {
+        let target = f.clone();
+        let g = i.native(move |i, t, more| {
             let mut all = bound.clone();
             all.extend(more);
+            // `new` on a bound function constructs the function it's bound to.
+            if matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
+                return i.construct(&f, all);
+            }
             i.call(&f, this.clone(), all)
         });
         if let Value::Obj(o) = &g {
             let mut b = o.borrow_mut();
+            b.set_hidden("\0bound_target", target);
             b.set_hidden("name", Value::Str(name.into()));
             b.set_hidden("length", Value::Num(length));
         }
@@ -1827,11 +1856,13 @@ pub fn install(i: &mut Interp) {
     // String(symbol) describes it (the one conversion of a symbol to a string that doesn't throw).
     let string = ctor(i, "String", &sp, |i, t, a| {
         let is_new = matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some());
-        Ok(Value::Str(match a.first() {
+        let s = Value::Str(match a.first() {
             None => "".into(),
             Some(Value::Str(s)) if s.starts_with("\0@") && !is_new => format!("Symbol({})", crate::promise::symbol_description(s).unwrap_or_default()).into(),
             Some(v) => i.to_str(v)?.into(),
-        }))
+        });
+        // `new String(x)` is a wrapper object; String(x) the primitive.
+        if is_new { i.to_object(&s) } else { Ok(s) }
     });
     // Annex B's HTML methods ("a".bold() and the like).
     for (name, tag, attr) in [("anchor", "a", "name"), ("big", "big", ""), ("blink", "blink", ""), ("bold", "b", ""), ("fixed", "tt", ""), ("fontcolor", "font", "color"), ("fontsize", "font", "size"), ("italics", "i", ""), ("link", "a", "href"), ("small", "small", ""), ("strike", "strike", ""), ("sub", "sub", ""), ("sup", "sup", "")] {
@@ -1938,7 +1969,10 @@ pub fn install(i: &mut Interp) {
                 if f.is_nan() { len } else { f.clamp(0.0, len as f64) as usize }
             }
         };
-        Ok(Value::Num(s.rmatch_indices(&*n).map(|(p, _)| index16(&s, p)).find(|&p| p <= from).map(|p| p as f64).unwrap_or(-1.0)))
+        // The last match starting at or before `from`.
+        let end = (crate::interp::place16(&s, from).0 + n.len()).min(s.len());
+        let end = (0..=end).rev().find(|&b| s.is_char_boundary(b)).unwrap_or(0);
+        Ok(Value::Num(s[..end].rfind(&*n).map(|p| index16(&s, p) as f64).unwrap_or(-1.0)))
     });
     def(i, &sp, "includes", move |i, t, a| {
         let s = this_str(i, &t)?;
@@ -2127,14 +2161,15 @@ pub fn install(i: &mut Interp) {
 
     // ---------------------------------------------------------- Number, Boolean
     let np = i.number_proto.clone();
-    let number = ctor(i, "Number", &np, |i, _t, a| {
-        Ok(Value::Num(match a.first() {
+    let number = ctor(i, "Number", &np, |i, t, a| {
+        let n = Value::Num(match a.first() {
             None => 0.0,
             Some(v) => match i.to_numeric(v)? {
                 Value::BigInt(b) => b.to_f64(),
                 v => i.to_number(&v)?,
             },
-        }))
+        });
+        if matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) { i.to_object(&n) } else { Ok(n) }
     });
     number.borrow_mut().set_own("MAX_SAFE_INTEGER", Value::Num(9007199254740991.0));
     number.borrow_mut().set_own("MIN_SAFE_INTEGER", Value::Num(-9007199254740991.0));
@@ -2310,9 +2345,22 @@ pub fn install(i: &mut Interp) {
     }
 
     let bp = i.boolean_proto.clone();
-    ctor(i, "Boolean", &bp, |_i, _t, a| Ok(Value::Bool(Interp::truthy(&arg(&a, 0)))));
-    def(i, &bp, "toString", |i, t, _a| Ok(Value::Str((i.to_str(&t)?).into())));
-    def(i, &bp, "valueOf", |_i, t, _a| Ok(t));
+    ctor(i, "Boolean", &bp, |i, t, a| {
+        let b = Value::Bool(Interp::truthy(&arg(&a, 0)));
+        if matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) { i.to_object(&b) } else { Ok(b) }
+    });
+    fn this_boolean(i: &mut Interp, t: &Value, name: &str) -> Res<bool> {
+        match t {
+            Value::Bool(b) => Ok(*b),
+            Value::Obj(o) if matches!(o.borrow().kind, Kind::Boxed(Value::Bool(_))) => match &o.borrow().kind {
+                Kind::Boxed(Value::Bool(b)) => Ok(*b),
+                _ => unreachable!(),
+            },
+            _ => i.throw("TypeError", &format!("Boolean.prototype.{name} needs a boolean")),
+        }
+    }
+    def(i, &bp, "toString", |i, t, _a| Ok(Value::Str(if this_boolean(i, &t, "toString")? { "true" } else { "false" }.into())));
+    def(i, &bp, "valueOf", |i, t, _a| Ok(Value::Bool(this_boolean(i, &t, "valueOf")?)));
 
     let parse_int = i.native(|i, _t, a| {
         let s = i.to_str(&arg(&a, 0))?;

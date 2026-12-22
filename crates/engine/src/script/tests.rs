@@ -613,3 +613,31 @@ fn tables_ready_state_and_timing() {
     );
     assert_eq!(text_of(&rt, "out"), "2 true 0 true loading mark 1 interactive complete");
 }
+
+#[test]
+fn style_sheet_rules_and_list_parts() {
+    let rt = page(
+        r#"<style id="s">/* c */ a { color: red } b[x="}{;"] { content: '}' } @media (min-width: 1px) { c { x: 1 } d { y: 2 } } e { f: g</style><p id="out"></p><script>
+          const st = document.getElementById('s'), sh = st.sheet, r = []
+          r.push([...sh.cssRules].map(x => x.type).join(''), sh.cssRules[1].selectorText, sh.cssRules[2].cssRules.length)
+          st.textContent = 'a{color:red}'
+          const first = sh.cssRules[0]
+          st.appendChild(document.createTextNode('b{c:d}'))
+          r.push(sh.cssRules.length, sh.cssRules[0] === first)
+          const lf = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' })
+          r.push(lf.formatToParts(['x', 'y', 'z']).map(p => p.type[0] + p.value).join('|'), lf.format(['x', 'y']))
+          document.getElementById('out').textContent = r.join(' ')
+        </script>"#,
+    );
+    assert_eq!(text_of(&rt, "out"), "1141 b[x=\"}{;\"] 2 2 true ex|l, |ey|l, and |ez x and y");
+}
+
+#[test]
+fn data_url_scripts_run() {
+    let rt = page(
+        r#"<p id="out"></p><script src="data:text/javascript,window.a%20%3D%201"></script><script src="data:text/javascript;base64,d2luZG93LmIgPSAy"></script><script>
+          fetch('data:text/plain,hi').then(r => r.text()).then(t => { document.getElementById('out').textContent = [window.a, window.b, t].join(' ') })
+        </script>"#,
+    );
+    assert_eq!(text_of(&rt, "out"), "1 2 hi");
+}

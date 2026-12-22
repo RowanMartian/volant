@@ -137,6 +137,46 @@ impl Interp {
         Ok(out)
     }
 
+    /// Makes a function's length, name and prototype, which are otherwise made when
+    /// first asked about, so a listing of its keys has them.
+    pub fn make_function_props(&mut self, o: &Obj) {
+        if matches!(o.borrow().kind, Kind::Function(_)) {
+            for k in ["length", "name", "prototype"] {
+                if o.borrow().get_own(k).is_none() {
+                    crate::vm::lazy_function_prop(self, o, k);
+                }
+            }
+        }
+    }
+
+    /// [[OwnPropertyKeys]]: every own key, enumerable or not, strings then symbols
+    /// (internal slots stay hidden); a proxy answers through its ownKeys trap.
+    pub fn own_property_keys(&mut self, v: &Value) -> Res<Vec<Value>> {
+        let Value::Obj(o) = v else { return Ok(Vec::new()) };
+        if let Some((target, handler)) = Self::proxy_parts(v) {
+            return match self.trap(&handler, "ownKeys")? {
+                Some(t) => {
+                    let r = self.call(&t, handler, vec![target])?;
+                    self.iterate(&r)
+                }
+                None => self.own_property_keys(&target),
+            };
+        }
+        self.make_function_props(o);
+        let b = o.borrow();
+        let mut keys = b.all_keys();
+        if let Kind::Boxed(Value::Str(s)) = &b.kind {
+            let n = s.chars().count();
+            keys.splice(0..0, (0..n).map(|k| Rc::<str>::from(k.to_string())));
+            // Integer keys first (the characters', then any added), then "length".
+            let at = n + keys[n..].iter().take_while(|k| crate::interp::is_index(k)).count();
+            keys.insert(at, "length".into());
+        }
+        let mut out: Vec<Value> = keys.into_iter().map(|s| Value::Str(s.into())).collect();
+        out.extend(b.entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| Value::Str(k.clone().into())));
+        Ok(out)
+    }
+
     pub fn keys_of(&mut self, v: &Value) -> Res<Vec<Rc<str>>> {
         match v {
             Value::Obj(o) => {
@@ -281,25 +321,22 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Bool(i.delete_property(&arg(&a, 0), &k)?))
     });
     def(i, &reflect, "ownKeys", |i, _t, a| {
-        let mut keys: Vec<Value> = i.keys_of(&arg(&a, 0))?.into_iter().map(|s| Value::Str(s.into())).collect();
-        // Non-enumerable own keys too (hidden internals stay hidden).
-        if let Value::Obj(o) = &arg(&a, 0) {
-            for k in o.borrow().own_keys() {
-                if !k.starts_with('\0') && !keys.iter().any(|x| matches!(x, Value::Str(s) if *s == k)) {
-                    keys.push(Value::Str(k.into()));
-                }
-            }
-            let symbols: Vec<Rc<str>> = o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| k.clone()).collect();
-            keys.extend(symbols.into_iter().map(|s| Value::Str(s.into())));
+        let o = arg(&a, 0);
+        if !matches!(o, Value::Obj(_)) {
+            return i.throw("TypeError", "Reflect.ownKeys needs an object");
         }
+        let keys = i.own_property_keys(&o)?;
         Ok(i.array(keys))
     });
     def(i, &reflect, "apply", |i, _t, a| {
-        let args = i.iterate(&arg(&a, 2))?;
+        if !Interp::is_callable(&arg(&a, 0)) {
+            return i.throw("TypeError", "Reflect.apply needs a function");
+        }
+        let args = crate::builtins::list_from_array_like(i, &arg(&a, 2))?;
         i.call(&arg(&a, 0), arg(&a, 1), args)
     });
     def(i, &reflect, "construct", |i, _t, a| {
-        let args = i.iterate(&arg(&a, 1))?;
+        let args = crate::builtins::list_from_array_like(i, &arg(&a, 1))?;
         if a.len() > 2 {
             return i.construct_as(&arg(&a, 0), args, &arg(&a, 2));
         }

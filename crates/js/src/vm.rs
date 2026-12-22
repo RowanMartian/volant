@@ -301,6 +301,49 @@ impl Interp {
         }
     }
 
+    /// For a call of Function.prototype.call or .apply (at `fpos`, its function
+    /// as `this` below it) whose function is compiled and plain: rewrites the stack
+    /// to a direct call of that function and gives the new argument count. None
+    /// (the stack untouched) for anything else.
+    fn unwrap_call_apply(&self, stack: &mut Vec<Value>, fpos: usize, argc: usize) -> Option<usize> {
+        let Value::Obj(callee) = &stack[fpos] else { return None };
+        let apply = if self.fn_call.as_ref().is_some_and(|c| Rc::ptr_eq(c, callee)) {
+            false
+        } else if self.fn_apply.as_ref().is_some_and(|c| Rc::ptr_eq(c, callee)) {
+            true
+        } else {
+            return None;
+        };
+        let plain = match &stack[fpos - 1] {
+            Value::Obj(o) => matches!(&o.borrow().kind, Kind::Function(Callable::Closure(c)) if !c.code.is_gen && !c.code.is_async && !c.code.class_ctor),
+            _ => false,
+        };
+        if !plain {
+            return None;
+        }
+        if apply {
+            let items = match stack.get(fpos + 2).filter(|_| argc >= 2) {
+                None | Some(Value::Undefined | Value::Null) => Vec::new(),
+                Some(Value::Obj(o)) if Interp::proxy_parts(&stack[fpos + 2]).is_none() => match &o.borrow().kind {
+                    Kind::Array(a) => a.clone(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let this = if argc >= 1 { stack[fpos + 1].clone() } else { Value::Undefined };
+            stack.truncate(fpos + 1);
+            stack.swap(fpos - 1, fpos);
+            stack[fpos - 1] = this;
+            let n = items.len();
+            stack.extend(items);
+            return Some(n);
+        }
+        let this = if argc >= 1 { stack.remove(fpos + 1) } else { Value::Undefined };
+        stack.swap(fpos - 1, fpos);
+        stack[fpos - 1] = this;
+        Some(argc.saturating_sub(1))
+    }
+
     /// A frame for `code` whose arguments are already on the stack at `bp`.
     #[allow(clippy::too_many_arguments)]
     /// `nullish_this`: `this` (at bp - 2) is undefined or null.
@@ -363,6 +406,9 @@ impl Interp {
             },
             _ => return self.throw("TypeError", "not a function"),
         };
+        if code.class_ctor && !construct {
+            return self.throw("TypeError", &format!("class constructor {} can't be called without 'new'", code.name.as_deref().unwrap_or("")));
+        }
         if base_class {
             self.run_fields(f, &this)?;
         }
@@ -1186,7 +1232,17 @@ impl Interp {
                                     n
                                 }
                             };
-                            let fpos = stack.len() - argc - 1;
+                            let mut argc = argc;
+                            let mut fpos = stack.len() - argc - 1;
+                            // f.call(t, ...) and f.apply(t, list) to a compiled function:
+                            // the stack becomes what f(...) with `this` t would have, so f
+                            // runs as an ordinary frame instead of through the built-in.
+                            if !is_new {
+                                if let Some(n) = self.unwrap_call_apply(&mut stack, fpos, argc) {
+                                    argc = n;
+                                    fpos = stack.len() - argc - 1;
+                                }
+                            }
                             let inline = match &stack[fpos] {
                                 Value::Obj(o) => match &o.borrow().kind {
                                     Kind::Function(Callable::Closure(c)) if !c.code.is_gen && !c.code.is_async && !(is_new && c.code.arrow) => {
@@ -1200,6 +1256,9 @@ impl Interp {
                             if let Some((c2, env2, base_class)) = inline {
                                 if self.frames >= frame_limit {
                                     break 'inner self.recursion_error();
+                                }
+                                if c2.class_ctor && !is_new {
+                                    break 'inner self.error("TypeError", &format!("class constructor {} can't be called without 'new'", c2.name.as_deref().unwrap_or("")));
                                 }
                                 let bp = if is_new || base_class {
                                     let func = stack[fpos].clone();

@@ -48,6 +48,31 @@ fn units_of(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+thread_local! {
+    /// The UTF-16 form of the last long string a regexp ran over: loops call
+    /// exec or test again and again on the same text. The entry holds its
+    /// string, so the address it's found by can't be reused while cached.
+    static LAST_UNITS: std::cell::RefCell<Option<(Rc<str>, Rc<[u16]>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `units_of`, shared with the next call on the same string.
+fn units_cached(s: &Rc<str>) -> Rc<[u16]> {
+    if s.len() < 256 {
+        return units_of(s).into();
+    }
+    LAST_UNITS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((k, u)) = &*c {
+            if Rc::ptr_eq(k, s) {
+                return u.clone();
+            }
+        }
+        let u: Rc<[u16]> = units_of(s).into();
+        *c = Some((s.clone(), u.clone()));
+        u
+    })
+}
+
 /// The array `exec` returns: the match, its groups, `index`, `input` and `groups`.
 fn match_array(i: &mut Interp, re: &Regex, caps: &Captures, chars: &[u16], input: &Rc<str>) -> Res<Value> {
     let items: Vec<Value> = caps.iter().map(|c| c.map(|(a, b)| substr(chars, a, b)).unwrap_or(Value::Undefined)).collect();
@@ -87,8 +112,8 @@ fn match_array(i: &mut Interp, re: &Regex, caps: &Captures, chars: &[u16], input
 }
 
 /// RegExp.prototype.exec, honouring `lastIndex` for global and sticky patterns.
-fn exec(i: &mut Interp, re: &Regex, o: &Obj, input: &Rc<str>) -> Res<Option<(Captures, Vec<u16>)>> {
-    let chars = units_of(input);
+fn exec(i: &mut Interp, re: &Regex, o: &Obj, input: &Rc<str>) -> Res<Option<(Captures, Rc<[u16]>)>> {
+    let chars = units_cached(input);
     let uses_last = re.global || re.sticky;
     let ov = Value::Obj(o.clone());
     let start = if uses_last {

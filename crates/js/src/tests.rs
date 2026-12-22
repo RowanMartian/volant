@@ -702,3 +702,66 @@ fn library_modules_load() {
         "function function function function function 1,2,3 1,3"
     );
 }
+
+#[test]
+fn wrapper_objects_and_own_keys() {
+    let src = r#"
+        const s = new String('ab'), n = new Number(3), b = new Boolean(false);
+        console.log(typeof s, s instanceof String, s[1], s.length, s + 'c', typeof n, n + 1, typeof b, !!b, b.valueOf(), String(b));
+        s[5] = 'x'; console.log(Object.getOwnPropertyNames(s).join(), Reflect.ownKeys('q' && s).join());
+        class A { m() {} get g() { return 1 } } const k = Symbol('k'); A.prototype[k] = 1;
+        console.log(Reflect.ownKeys(A.prototype).map(String).join(), Object.getOwnPropertyNames(function f(a, b) {}).join());
+        console.log(Reflect.ownKeys(new Proxy({}, { ownKeys: () => ['p', 'q'] })).join(), Reflect.ownKeys(new Proxy({ z: 1 }, {})).join());
+    "#;
+    assert_eq!(
+        out(src),
+        "object true b 2 abc object 4 object true false false\n\
+         0,1,5,length 0,1,5,length\n\
+         constructor,m,g,Symbol(k) length,name,prototype\n\
+         p,q z"
+    );
+}
+
+#[test]
+fn bound_functions_construct() {
+    let src = r#"
+        class K { constructor(a, b) { this.a = a; this.b = b } }
+        const B = K.bind(null, 1), k = new B(2); console.log(k.a, k.b, k instanceof K, k instanceof B);
+        function F(x) { this.x = x } const G = F.bind.apply(F, [void 0, 7]); console.log(new G().x, new G() instanceof F);
+    "#;
+    assert_eq!(out(src), "1 2 true true\n7 true");
+}
+
+#[test]
+fn long_strings_index_in_any_order() {
+    // Indexing walks from the nearest known place, so backward and forward
+    // loops over long non-ASCII strings take linear time and agree.
+    let src = r#"
+        let s = ''; for (let i = 0; i < 300; i++) s += 'a😀é' + (i % 10);
+        const f = [], r = []; for (let i = 0; i < s.length; i++) f.push(s.charCodeAt(i)); for (let i = s.length; i;) r.unshift(s.charCodeAt(--i));
+        console.log(s.length, f.join() === r.join(), s.charCodeAt(1), s.charCodeAt(2), s.lastIndexOf('😀', 1), s.lastIndexOf('😀', 6), s.indexOf('é', 4), s.lastIndexOf('a', 1e9));
+        const re = /\d/y; let n = 0; for (let i = 0; i < s.length; i++) { re.lastIndex = i; if (re.test(s)) n++ } console.log(n);
+    "#;
+    assert_eq!(out(src), "1500 true 55357 56832 1 6 8 1495\n300");
+}
+
+#[test]
+fn call_and_apply_run_as_frames() {
+    let src = r#"
+        function f(a, b) { 'use strict'; return [this, a, b].map(String).join() }
+        function g() { return this === globalThis }
+        console.log(f.call('t', 1, 2), f.call(), f.apply('t', [1]), f.apply('t'), f.apply(null, { length: 2, 0: 'x', 1: 'y' }), g.call(null), g.apply(undefined, []));
+        function fwd() { return f.apply(this, arguments) } console.log(fwd.call('w', 3, 4), Reflect.apply(f, 'r', { length: 1, 0: 9 }));
+        console.log(f.call.call(f, 'cc', 5), f.call.apply(f, ['ca', 6, 7]), Math.max.apply(null, [1, 5, 3]), f.call.bind(f, 'b')(8));
+        class K {} for (const c of [() => K(), () => K.call({}), () => K.apply({}), () => Reflect.apply(K, {}, [])]) try { c(); console.log('no') } catch (e) { console.log(e.name) }
+        const t = []; try { (function r() { r.call() })() } catch (e) { t.push(e.name) } console.log(t.join());
+    "#;
+    assert_eq!(
+        out(src),
+        "t,1,2 undefined,undefined,undefined t,1,undefined t,undefined,undefined null,x,y true true\n\
+         w,3,4 r,9,undefined\n\
+         cc,5,undefined ca,6,7 5 b,8,undefined\n\
+         TypeError\nTypeError\nTypeError\nTypeError\n\
+         RangeError"
+    );
+}

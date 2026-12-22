@@ -1779,15 +1779,27 @@
     }
     class ListFormat {
       constructor(loc, o) { this._l = pick(loc); this._o = Object.assign({ type: 'conjunction', style: 'long' }, o) }
-      format(list) {
-        const a = Array.from(list, String)
-        const word = this._o.type === 'disjunction' ? 'or' : 'and'
-        if (this._o.type === 'unit') return a.join(this._o.style === 'narrow' ? ' ' : ', ')
-        if (a.length < 2) return a.join('')
-        if (a.length === 2) return a[0] + ' ' + (this._o.style === 'long' || word === 'or' ? word : '&') + ' ' + a[1]
-        return a.slice(0, -1).join(', ') + ', ' + (this._o.style === 'long' || word === 'or' ? word + ' ' : this._o.style === 'short' ? '& ' : '') + a[a.length - 1]
+      format(list) { return this.formatToParts(list).map(p => p.value).join('') }
+      // English separators (CLDR): between items, and before the last of two or of more.
+      formatToParts(list) {
+        const a = Array.from(list, x => {
+          if (typeof x !== 'string') throw new TypeError('ListFormat lists are lists of strings')
+          return x
+        })
+        const { type, style } = this._o
+        let mid = ', ', pair, last
+        if (type === 'unit') { if (style === 'narrow') mid = ' '; pair = last = mid }
+        else if (type === 'disjunction') { pair = ' or '; last = ', or ' }
+        else if (style === 'long') { pair = ' and '; last = ', and ' }
+        else if (style === 'short') { pair = ' & '; last = ', & ' }
+        else { pair = ', '; last = ', ' }
+        const out = []
+        a.forEach((v, i) => {
+          if (i) out.push({ type: 'literal', value: a.length === 2 ? pair : i === a.length - 1 ? last : mid })
+          out.push({ type: 'element', value: v })
+        })
+        return out
       }
-      formatToParts(list) { return [{ type: 'literal', value: this.format(list) }] }
       resolvedOptions() { return Object.assign({ locale: this._l }, this._o) }
       static supportedLocalesOf(l) { return [].concat(l || []) }
     }
@@ -3248,13 +3260,16 @@
     d.item = i => names[i] || ''
     return d
   }
-  const ruleBody = t => { const a = t.indexOf('{'), b = t.lastIndexOf('}'); return a < 0 ? '' : t.slice(a + 1, b < a ? t.length : b) }
+  // Where a rule's block opens: its first '{' outside quotes (a selector can hold "{").
+  const ruleHead = /^(?:[^{"']|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*/
+  const braceAt = t => { const n = ruleHead.exec(t)[0].length; return n < t.length ? n : -1 }
+  const ruleBody = t => { const a = braceAt(t), b = t.lastIndexOf('}'); return a < 0 ? '' : t.slice(a + 1, b < a ? t.length : b) }
   class CSSRule {
     constructor(text, sheet, parent) { this.cssText = text; this.parentStyleSheet = sheet || null; this.parentRule = parent || null }
   }
   Object.assign(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 })
   class CSSStyleRule extends CSSRule {
-    constructor(text, sheet, parent) { super(text, sheet, parent); this.type = 1; this.selectorText = text.slice(0, text.indexOf('{')).trim() }
+    constructor(text, sheet, parent) { super(text, sheet, parent); this.type = 1; this.selectorText = text.slice(0, braceAt(text)).trim() }
     get style() { const d = declsOf(ruleBody(this.cssText)); Object.defineProperty(this, 'style', { value: d, configurable: true }); return d }
   }
   class CSSGroupingRule extends CSSRule {
@@ -3262,11 +3277,11 @@
     insertRule(text, at) { const r = parseRules(String(text), this.parentStyleSheet, this)[0]; if (!r) throw new DOMException('not a rule', 'SyntaxError'); this.cssRules.splice(at || 0, 0, r); return at || 0 }
     deleteRule(at) { this.cssRules.splice(at, 1) }
   }
-  const condition = t => t.slice(t.indexOf(' '), t.indexOf('{')).trim()
+  const condition = t => t.slice(t.indexOf(' '), braceAt(t)).trim()
   class CSSMediaRule extends CSSGroupingRule { constructor(t, s, p) { super(t, s, p); this.type = 4; this.conditionText = condition(t); this.media = { mediaText: this.conditionText, length: 1 } } }
   class CSSSupportsRule extends CSSGroupingRule { constructor(t, s, p) { super(t, s, p); this.type = 12; this.conditionText = condition(t) } }
   class CSSFontFaceRule extends CSSRule { constructor(t, s, p) { super(t, s, p); this.type = 5; this.style = declsOf(ruleBody(t)) } }
-  class CSSKeyframeRule extends CSSRule { constructor(t, s, p) { super(t, s, p); this.type = 8; this.keyText = t.slice(0, t.indexOf('{')).trim(); this.style = declsOf(ruleBody(t)) } }
+  class CSSKeyframeRule extends CSSRule { constructor(t, s, p) { super(t, s, p); this.type = 8; this.keyText = t.slice(0, braceAt(t)).trim(); this.style = declsOf(ruleBody(t)) } }
   class CSSKeyframesRule extends CSSRule {
     constructor(t, s, p) { super(t, s, p); this.type = 7; this.name = condition(t); this.cssRules = parseRules(ruleBody(t), s, this, true) }
   }
@@ -3288,24 +3303,26 @@
       default: { const r = new CSSRule(t, sheet, parent); r.type = 0; return r }
     }
   }
-  // Splits CSS text into top-level rules (strings and comments respected).
+  // Splits CSS text into top-level rules (strings and comments respected). The
+  // scan jumps from token to token: quoted strings, comments, braces and semicolons.
+  // The list is marked clean when the text ended between rules, so text added
+  // to the end can be read on its own.
+  const cssTokens = /"(?:[^"\\]|\\[\s\S])*"?|'(?:[^'\\]|\\[\s\S])*'?|\/\*[\s\S]*?(?:\*\/|$)|[{};]/g
   function parseRules(text, sheet, parent, frames) {
     const out = []
-    let depth = 0, start = 0, q = null
+    let depth = 0, start = 0, m
     const push = end => { const t = text.slice(start, end).trim(); start = end; if (t && t !== ';') out.push(makeRule(t, sheet, parent, frames)) }
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i]
-      if (q) { if (c === '\\') i++; else if (c === q) q = null; continue }
-      if (c === '"' || c === "'") q = c
-      else if (c === '/' && text[i + 1] === '*') {
-        const e = text.indexOf('*/', i + 2), end = e < 0 ? text.length : e + 2
-        if (depth === 0 && !text.slice(start, i).trim()) start = end
-        i = end - 1
-      } else if (c === '{') depth++
-      else if (c === '}' && depth > 0) { if (--depth === 0) push(i + 1) }
-      else if (c === ';' && depth === 0) push(i + 1)
+    const re = new RegExp(cssTokens)
+    while ((m = re.exec(text))) {
+      const c = m[0], i = m.index
+      if (c === '{') depth++
+      else if (c === '}') { if (depth > 0 && --depth === 0) push(i + 1) }
+      else if (c === ';') { if (depth === 0) push(i + 1) }
+      else if (c[0] === '/' && depth === 0 && !text.slice(start, i).trim()) start = re.lastIndex
     }
-    if (depth > 0) { const t = text.slice(start).trim(); if (t) out.push(makeRule(t + '}'.repeat(depth), sheet, parent, frames)) }
+    const rest = text.slice(start).trim()
+    if (depth > 0) { if (rest) out.push(makeRule(rest + '}'.repeat(depth), sheet, parent, frames)) }
+    out.clean = depth === 0 && !rest
     return out
   }
   g.CSSRule = CSSRule
@@ -3317,7 +3334,18 @@
     set disabled(v) { if (this._owner && this._owner.localName === 'style') { if (v) this._owner.setAttribute('disabled', ''); else this._owner.removeAttribute('disabled') } else { this._disabled = !!v; this._sync() } }
     get cssRules() {
       const o = this._owner
-      if (o && o.localName === 'style') { const t = o.textContent; if (t !== this._text) { this._text = t; this._rules = parseRules(t, this) } }
+      if (o && o.localName === 'style') {
+        const t = o.textContent, old = this._text
+        if (t !== old) {
+          // Text added after whole rules (a script appending to its <style>): read just that.
+          if (old && this._rules.clean && t.length > old.length && t.startsWith(old)) {
+            const more = parseRules(t.slice(old.length), this)
+            for (const r of more) this._rules.push(r)
+            this._rules.clean = more.clean
+          } else this._rules = parseRules(t, this)
+          this._text = t
+        }
+      }
       return this._rules
     }
     get rules() { return this.cssRules }
