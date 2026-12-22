@@ -106,11 +106,14 @@ pub struct Object {
     index: Option<Box<HashMap<Rc<str>, u32, FxBuild>>>,
     pub proto: Option<Obj>,
     pub kind: Kind,
+    /// Bumped by every change to its own properties, so a host can tell
+    /// cheaply whether an object it mirrors (an `el.style`) was written since.
+    pub writes: u32,
 }
 
 impl Object {
     pub fn new(proto: Option<Obj>, kind: Kind) -> Self {
-        Object { props: Vec::new(), index: None, proto, kind }
+        Object { props: Vec::new(), index: None, proto, kind, writes: 0 }
     }
 
     /// Where the own property `k` is: `hint` first (where it was last time).
@@ -137,6 +140,7 @@ impl Object {
     /// The writable data property `k` if it is at `hint` (no search).
     #[inline]
     pub fn data_at_mut(&mut self, k: &str, hint: u32) -> Option<&mut Value> {
+        self.writes = self.writes.wrapping_add(1);
         match self.props.get_mut(hint as usize) {
             Some(PropEntry { key, slot: Slot::Data(v), flags }) if *flags & READONLY == 0 && (std::ptr::eq(key.as_ptr(), k.as_ptr()) || **key == *k) => Some(v),
             _ => None,
@@ -148,6 +152,7 @@ impl Object {
     }
     #[inline]
     pub fn slot_at_mut(&mut self, i: usize) -> &mut Slot {
+        self.writes = self.writes.wrapping_add(1);
         &mut self.props[i].slot
     }
     pub fn readonly_at(&self, i: usize) -> bool {
@@ -194,6 +199,7 @@ impl Object {
         self.find(k, 0).map(|i| &self.props[i].slot)
     }
     fn push(&mut self, key: Rc<str>, slot: Slot, flags: u8) -> usize {
+        self.writes = self.writes.wrapping_add(1);
         let at = self.props.len();
         if let Some(ix) = &mut self.index {
             ix.insert(key.clone(), at as u32);
@@ -214,6 +220,7 @@ impl Object {
         self.push(k, Slot::Data(v), 0);
     }
     pub fn set_own(&mut self, k: &str, v: Value) {
+        self.writes = self.writes.wrapping_add(1);
         match self.find(k, 0) {
             Some(i) => self.props[i].slot = Slot::Data(v),
             None => {
@@ -233,6 +240,7 @@ impl Object {
     }
     /// Like [`set_own`](Self::set_own) with a key already shared; where it went.
     pub fn set_own_rc(&mut self, k: &Rc<str>, v: Value, hint: u32) -> usize {
+        self.writes = self.writes.wrapping_add(1);
         match self.find(k, hint) {
             Some(i) => {
                 self.props[i].slot = Slot::Data(v);
@@ -257,6 +265,7 @@ impl Object {
         }
     }
     pub fn set_slot(&mut self, k: &str, s: Slot) {
+        self.writes = self.writes.wrapping_add(1);
         match self.find(k, 0) {
             Some(i) => self.props[i].slot = s,
             None => {
@@ -265,6 +274,7 @@ impl Object {
         }
     }
     pub fn delete(&mut self, k: &str) -> bool {
+        self.writes = self.writes.wrapping_add(1);
         if let Some(i) = self.find(k, 0) {
             self.props.remove(i);
             if let Some(ix) = &mut self.index {

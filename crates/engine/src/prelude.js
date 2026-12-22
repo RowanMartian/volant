@@ -2760,19 +2760,45 @@
     const EP = Element.prototype
     const lowers = el => el.namespaceURI === 'http://www.w3.org/1999/xhtml' && (!el.ownerDocument || el.ownerDocument.contentType === 'text/html')
     const pairs = Object.getOwnPropertyDescriptor(EP, 'attributes').get
+    // A live map, the same object every time: its length, items and names
+    // are accessors that read the attributes again whenever the document
+    // changed since (so a loop removing `attributes[0]` until none are left ends).
+    const maps = new WeakMap()
+    const gen = () => g.__generation()
+    const liveMap = el => {
+      const m = Object.create(NamedNodeMap.prototype)
+      let at = -1, list = [], defined = 0, names = []
+      const sync = () => {
+        const now = gen()
+        if (now === at) return
+        at = now
+        list = pairs.call(el).map(a => attrFor(el, a))
+        for (let i = list.length; i < defined; i++) delete m[i]
+        for (let i = defined; i < list.length; i++) Object.defineProperty(m, i, { get() { sync(); return list[i] }, enumerable: true, configurable: true })
+        defined = list.length
+        for (const n of names) delete m[n]
+        names = []
+        for (const a of list) {
+          if (a.name in m || a.name in NamedNodeMap.prototype) continue
+          const n = a.name
+          Object.defineProperty(m, n, { get() { sync(); return list.find(x => x.name === n) }, enumerable: false, configurable: true })
+          names.push(n)
+        }
+      }
+      Object.defineProperty(m, 'length', { get() { sync(); return list.length } })
+      Object.defineProperty(m, '_el', { value: el })
+      Object.defineProperty(m, '_lower', { get() { return lowers(el) } })
+      sync()
+      return [m, sync]
+    }
     Object.defineProperty(EP, 'attributes', {
       configurable: true, enumerable: true,
       get() {
-        const m = Object.create(NamedNodeMap.prototype), list = pairs.call(this)
-        list.forEach((a, i) => {
-          const at = attrFor(this, a)
-          m[i] = at
-          if (!(a.name in m)) Object.defineProperty(m, a.name, { value: at, configurable: true })
-        })
-        Object.defineProperty(m, 'length', { value: list.length })
-        Object.defineProperty(m, '_el', { value: this })
-        Object.defineProperty(m, '_lower', { value: lowers(this) })
-        return m
+        // Read again here too: an index added since has no accessor yet.
+        let m = maps.get(this)
+        if (!m) maps.set(this, (m = liveMap(this)))
+        else m[1]()
+        return m[0]
       },
     })
     // Removing an attribute leaves its Attr with the value it had.

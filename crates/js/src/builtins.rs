@@ -338,7 +338,7 @@ pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut Vec<(Obj, Value)>)
     };
     // Own enumerable string-keyed properties (arrays' too, past their items).
     let is_array = matches!(o.borrow().kind, Kind::Array(_));
-    for k in i.keys_of(v)? {
+    for k in i.enumerable_keys_of(v)? {
         if is_array && k.parse::<usize>().is_ok() {
             continue;
         }
@@ -734,18 +734,18 @@ pub fn install(i: &mut Interp) {
     });
     def(i, &object, "keys", |i, _t, a| {
         let v = arg(&a, 0);
-        let keys = i.keys_of(&v)?;
+        let keys = i.enumerable_keys_of(&v)?;
         Ok(i.array(keys.into_iter().map(Value::Str).collect()))
     });
     def(i, &object, "values", |i, _t, a| {
         let v = arg(&a, 0);
-        let keys = i.keys_of(&v)?;
+        let keys = i.enumerable_keys_of(&v)?;
         let vals = keys.iter().map(|k| i.get(&v, k)).collect::<Res<Vec<_>>>()?;
         Ok(i.array(vals))
     });
     def(i, &object, "entries", |i, _t, a| {
         let v = arg(&a, 0);
-        let keys = i.keys_of(&v)?;
+        let keys = i.enumerable_keys_of(&v)?;
         let mut out = Vec::new();
         for k in keys {
             let val = i.get(&v, &k)?;
@@ -757,7 +757,7 @@ pub fn install(i: &mut Interp) {
         let target = arg(&a, 0);
         for src in a.iter().skip(1) {
             if let Value::Obj(_) = src {
-                let keys = i.keys_of(src)?;
+                let keys = i.enumerable_keys_of(src)?;
                 for k in keys {
                     let v = i.get(src, &k)?;
                     i.set(&target, &k, v)?;

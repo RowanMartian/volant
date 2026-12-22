@@ -1815,7 +1815,7 @@ impl Interp {
         let Value::Obj(d) = dst else { return Ok(()) };
         match src {
             Value::Obj(_) => {
-                for k in self.keys_of(src)? {
+                for k in self.enumerable_keys_of(src)? {
                     if except.contains(&&*k) {
                         continue;
                     }
@@ -1978,7 +1978,7 @@ impl Interp {
     /// `for (k in v)`: own enumerable keys, then inherited ones (not the built-in prototypes').
     fn for_in_keys(&mut self, v: &Value) -> Res<Vec<Value>> {
         Ok(match v {
-            Value::Obj(_) if Interp::proxy_parts(v).is_some() => self.keys_of(v)?.into_iter().map(Value::Str).collect(),
+            Value::Obj(_) if Interp::proxy_parts(v).is_some() => self.enumerable_keys_of(v)?.into_iter().map(Value::Str).collect(),
             Value::Obj(o) => {
                 let mut keys = o.borrow().own_keys();
                 let mut cur = o.borrow().proto.clone();

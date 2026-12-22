@@ -2274,31 +2274,48 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
             }
         }
         name => {
-            for (i, side) in SIDES.iter().enumerate() {
-                if name == format!("margin-{side}") {
+            // margin-*, padding-*, border-* and border-*-width / -style / -color, by side.
+            let (kind, rest) = if let Some(r) = name.strip_prefix("margin-") {
+                (0, r)
+            } else if let Some(r) = name.strip_prefix("padding-") {
+                (1, r)
+            } else if let Some(r) = name.strip_prefix("border-") {
+                (2, r)
+            } else {
+                return;
+            };
+            let (side, part) = rest.split_once('-').unwrap_or((rest, ""));
+            let Some(i) = SIDES.iter().position(|x| *x == side) else { return };
+            match (kind, part) {
+                (0, "") => {
                     if let Some(l) = len(v) {
                         s.margin[i] = l;
                     }
-                } else if name == format!("padding-{side}") {
+                }
+                (1, "") => {
                     if let Some(l) = len(v) {
                         s.padding[i] = l;
                     }
-                } else if name == format!("border-{side}") {
+                }
+                (2, "") => {
                     if let Some((w, c, st)) = border(v, em, rem) {
                         s.border_spec[i] = w;
                         s.border_color[i] = c.unwrap_or(s.color);
                         s.border_current[i] = c.is_none();
                         s.border_style[i] = st;
                     }
-                } else if name == format!("border-{side}-width") {
+                }
+                (2, "width") => {
                     if let Some(w) = border_len(&lower, em, rem) {
                         s.border_spec[i] = w;
                     }
-                } else if name == format!("border-{side}-style") {
+                }
+                (2, "style") => {
                     if let Some(st) = BorderStyle::parse(&lower) {
                         s.border_style[i] = st;
                     }
-                } else if name == format!("border-{side}-color") {
+                }
+                (2, "color") => {
                     if lower == "currentcolor" {
                         s.border_current[i] = true;
                     } else if let Some(c) = parse_color(v) {
@@ -2306,6 +2323,7 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                         s.border_current[i] = false;
                     }
                 }
+                _ => {}
             }
         }
     }
@@ -2383,6 +2401,18 @@ fn attr<'a>(attrs: &'a [(Box<str>, String)], key: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| &**k == key).map(|(_, v)| v.as_str())
 }
 
+/// Whether an element is its parent's first (or last) element child.
+fn edge_child(dom: &Dom, id: NodeId, last: bool) -> bool {
+    let p = dom.parent(id);
+    if p == id {
+        return true;
+    }
+    let kids = dom.children(p);
+    let is_el = |x: &&NodeId| element(dom, **x).is_some();
+    let edge = if last { kids.iter().rev().find(is_el) } else { kids.iter().find(is_el) }.copied();
+    edge == Some(id)
+}
+
 fn element_siblings(dom: &Dom, id: NodeId) -> Vec<NodeId> {
     let p = dom.parent(id);
     if p == id {
@@ -2434,10 +2464,27 @@ fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
     for p in &c.pseudos {
         let ok = match p {
             Pseudo::Nth(a, b, from_end, of_type) => {
-                let sibs = element_siblings(dom, id);
-                let same: Vec<NodeId> = if *of_type { sibs.into_iter().filter(|&x| dom.tag(x) == Some(tag)).collect() } else { sibs };
-                let at = same.iter().position(|&x| x == id).unwrap_or(0) as i32;
-                let pos = if *from_end { same.len() as i32 - at } else { at + 1 };
+                // Its position among its element siblings (of its type), counted from either end.
+                let p = dom.parent(id);
+                let pos = if p == id {
+                    1
+                } else {
+                    let kids = dom.children(p);
+                    let counts = |&x: &NodeId| element(dom, x).is_some_and(|(t, _)| !*of_type || t == tag);
+                    let before = |it: &mut dyn Iterator<Item = &NodeId>| {
+                        let mut n = 1;
+                        for x in it {
+                            if *x == id {
+                                break;
+                            }
+                            if counts(x) {
+                                n += 1;
+                            }
+                        }
+                        n
+                    };
+                    if *from_end { before(&mut kids.iter().rev()) } else { before(&mut kids.iter()) }
+                };
                 css::nth_matches(*a, *b, pos)
             }
             Pseudo::Not(list) => !list.iter().any(|c| matches_compound(dom, id, c)),
@@ -2452,9 +2499,9 @@ fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
             Pseudo::Root => tag == "html",
             Pseudo::Scope => QUERY_SCOPE.with(|s| s.get()).map_or(tag == "html", |s| s == id),
             Pseudo::Link => (tag == "a" || tag == "area") && attr(attrs, "href").is_some(),
-            Pseudo::FirstChild => element_siblings(dom, id).first() == Some(&id),
-            Pseudo::LastChild => element_siblings(dom, id).last() == Some(&id),
-            Pseudo::OnlyChild => element_siblings(dom, id) == [id],
+            Pseudo::FirstChild => edge_child(dom, id, false),
+            Pseudo::LastChild => edge_child(dom, id, true),
+            Pseudo::OnlyChild => edge_child(dom, id, false) && edge_child(dom, id, true),
             Pseudo::Empty => dom.children(id).iter().all(|&k| match &dom.nodes[k as usize].data {
                 Data::Text(t) => t.is_empty(),
                 Data::Comment(_) | Data::Pi { .. } => true,
@@ -2469,10 +2516,22 @@ fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
 }
 
 pub fn matches(dom: &Dom, id: NodeId, sel: &css::Selector) -> bool {
-    matches_from(dom, id, &sel.parts, 0)
+    matches_from(dom, id, &sel.parts, 0, None)
 }
 
-fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usize) -> bool {
+/// Each element's own id, classes and tag name as a 64-bit filter, and each
+/// of a selector's compounds the same way: an element whose filter lacks a
+/// compound's bits can't match it.
+type Masks<'a> = (&'a [u64], &'a [u64]);
+
+fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usize, masks: Option<Masks>) -> bool {
+    if let Some((own, want)) = masks {
+        if let (Some(&o), Some(&w)) = (own.get(id as usize), want.get(k)) {
+            if o & w != w {
+                return false;
+            }
+        }
+    }
     if !matches_compound(dom, id, &parts[k].0) {
         return false;
     }
@@ -2487,7 +2546,7 @@ fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usiz
                 if p == id || element(dom, p).is_none() {
                     return false;
                 }
-                if matches_from(dom, p, parts, k + 1) {
+                if matches_from(dom, p, parts, k + 1, masks) {
                     return true;
                 }
                 if comb == Combinator::Child {
@@ -2504,9 +2563,9 @@ fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usiz
             let sibs = element_siblings(dom, id);
             let at = sibs.iter().position(|&s| s == id).unwrap_or(0);
             if comb == Combinator::Next {
-                at > 0 && matches_from(dom, sibs[at - 1], parts, k + 1)
+                at > 0 && matches_from(dom, sibs[at - 1], parts, k + 1, masks)
             } else {
-                sibs[..at].iter().any(|&s| matches_from(dom, s, parts, k + 1))
+                sibs[..at].iter().any(|&s| matches_from(dom, s, parts, k + 1, masks))
             }
         }
     }
@@ -2523,8 +2582,9 @@ pub struct Styled {
     pub first_letter: HashMap<NodeId, NodeId>,
 }
 
-/// Where to look a rule's selector up: by the subject's id, a class, its tag, or anywhere.
-fn bucket(sel: &css::Selector) -> (u8, String) {
+/// Where to look a rule's selector up: by the subject's id, a class, its
+/// tag, an attribute it needs, or anywhere.
+fn bucket(sel: &css::Selector) -> (usize, String) {
     let c = &sel.parts[0].0;
     if let Some(id) = &c.id {
         (0, id.clone())
@@ -2532,9 +2592,142 @@ fn bucket(sel: &css::Selector) -> (u8, String) {
         (1, cl.clone())
     } else if let Some(t) = &c.tag {
         (2, t.to_ascii_lowercase())
+    } else if let Some((name, _)) = c.attrs.first() {
+        (4, name.to_ascii_lowercase())
     } else {
         (3, String::new())
     }
+}
+
+/// A 256-bit Bloom filter of the ids, classes and tag names on an element's
+/// ancestors, so a selector that needs an ancestor none of them could be is
+/// turned down without walking up the tree.
+type Bloom = [u64; 4];
+
+/// The filter that lets everything through (for elements not in the tree).
+const BLOOM_ALL: Bloom = [u64::MAX; 4];
+
+/// The two filter bits for an id (kind 0), class (1) or tag name (2). Case
+/// is folded, which only lets more through.
+fn feature_bits(kind: u8, s: &str) -> (u8, u8) {
+    let mut h: u32 = 0x811c_9dc5 ^ kind as u32;
+    for b in s.bytes() {
+        h = (h ^ b.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193);
+    }
+    (h as u8, (h >> 11) as u8)
+}
+
+fn bloom_add(b: &mut Bloom, (x, y): (u8, u8)) {
+    b[(x >> 6) as usize] |= 1 << (x & 63);
+    b[(y >> 6) as usize] |= 1 << (y & 63);
+}
+
+fn bloom_has(b: &Bloom, (x, y): (u8, u8)) -> bool {
+    b[(x >> 6) as usize] & (1 << (x & 63)) != 0 && b[(y >> 6) as usize] & (1 << (y & 63)) != 0
+}
+
+/// Adds an element's own id, classes and tag name to a filter.
+fn bloom_element(b: &mut Bloom, tag: &str, attrs: &[(Box<str>, String)]) {
+    bloom_add(b, feature_bits(2, tag));
+    if let Some(i) = attr(attrs, "id") {
+        bloom_add(b, feature_bits(0, i));
+    }
+    for cl in attr(attrs, "class").unwrap_or("").split_ascii_whitespace() {
+        bloom_add(b, feature_bits(1, cl));
+    }
+}
+
+fn mask_add(m: &mut u64, (x, y): (u8, u8)) {
+    *m |= 1 << (x & 63) | 1 << (y & 63);
+}
+
+/// An element's own filter (see [`Masks`]).
+fn own_mask(tag: &str, attrs: &[(Box<str>, String)]) -> u64 {
+    let mut m = 0;
+    mask_add(&mut m, feature_bits(2, tag));
+    if let Some(i) = attr(attrs, "id") {
+        mask_add(&mut m, feature_bits(0, i));
+    }
+    for cl in attr(attrs, "class").unwrap_or("").split_ascii_whitespace() {
+        mask_add(&mut m, feature_bits(1, cl));
+    }
+    m
+}
+
+/// A compound's filter: the bits an element matching it must have.
+fn compound_mask(c: &Compound) -> u64 {
+    let mut m = 0;
+    if let Some(t) = &c.tag {
+        mask_add(&mut m, feature_bits(2, t));
+    }
+    if let Some(i) = &c.id {
+        mask_add(&mut m, feature_bits(0, i));
+    }
+    for cl in &c.classes {
+        mask_add(&mut m, feature_bits(1, cl));
+    }
+    m
+}
+
+/// The filter for one element's ancestors, worked out by walking up.
+fn ancestor_bloom(dom: &Dom, id: NodeId) -> Bloom {
+    let mut b = [0; 4];
+    let mut p = dom.parent(id);
+    let mut at = id;
+    while p != at {
+        if let Some((tag, attrs)) = element(dom, p) {
+            bloom_element(&mut b, tag, attrs);
+        }
+        at = p;
+        p = dom.parent(p);
+    }
+    b
+}
+
+/// Every node's ancestor filter, from the document down (nodes outside the
+/// tree let everything through), and each element's own filter.
+fn ancestor_blooms(dom: &Dom) -> (Vec<Bloom>, Vec<u64>) {
+    let mut out = vec![BLOOM_ALL; dom.nodes.len()];
+    let mut own = vec![u64::MAX; dom.nodes.len()];
+    if dom.nodes.is_empty() {
+        return (out, own);
+    }
+    out[0] = [0; 4];
+    let mut stack: Vec<NodeId> = vec![0];
+    while let Some(n) = stack.pop() {
+        let mut b = out[n as usize];
+        if let Some((tag, attrs)) = element(dom, n) {
+            bloom_element(&mut b, tag, attrs);
+            own[n as usize] = own_mask(tag, attrs);
+        }
+        for &c in dom.children(n) {
+            if (c as usize) < out.len() && c != n {
+                out[c as usize] = b;
+                stack.push(c);
+            }
+        }
+    }
+    (out, own)
+}
+
+/// The filter bits a selector's ancestors must have: those of each compound
+/// reached through a child or descendant combinator (its ids, classes and
+/// tag name; a sibling combinator's compound needn't be an ancestor).
+fn ancestor_needs(sel: &css::Selector) -> Box<[(u8, u8)]> {
+    let mut out = Vec::new();
+    for k in 0..sel.parts.len().saturating_sub(1) {
+        if matches!(sel.parts[k].1, Combinator::Child | Combinator::Descendant) {
+            let c = &sel.parts[k + 1].0;
+            if let Some(t) = &c.tag {
+                out.push(feature_bits(2, t));
+            }
+            if let Some(i) = &c.id {
+                out.push(feature_bits(0, i));
+            }
+            out.extend(c.classes.iter().map(|cl| feature_bits(1, cl)));
+        }
+    }
+    out.into_boxed_slice()
 }
 
 thread_local! {
@@ -2550,8 +2743,8 @@ pub fn with_scope<T>(scope: Option<NodeId>, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// (origin, order, rule, selector)
-type Entry = (u8, usize, usize, usize);
+/// (origin, order, rule, selector, the selector's index in `needs`)
+type Entry = (u8, usize, usize, usize, u32);
 
 /// The selectors in these sheets (and the UA's) that depend on `:hover`,
 /// so a page knows when the pointer moving needs a new layout.
@@ -2586,7 +2779,12 @@ pub fn compute(dom: &Dom, author_css: &[String], env: &Env) -> Styled {
 pub struct Cascade {
     rules: Vec<Rule>,
     origins: Vec<u8>,
-    index: HashMap<(u8, String), Vec<Entry>>,
+    /// Selectors by id, class, tag name, anywhere, and attribute name.
+    index: [HashMap<String, Vec<Entry>>; 5],
+    /// What each selector's ancestors need (see [`ancestor_needs`]).
+    needs: Vec<Box<[(u8, u8)]>>,
+    /// Each selector's compounds' filters (see [`Masks`]).
+    masks: Vec<Box<[u64]>>,
 }
 
 impl Cascade {
@@ -2603,13 +2801,18 @@ pub fn new(author_css: &[String], env: &Env) -> Cascade {
             }
         }
     }
-    let mut index: HashMap<(u8, String), Vec<Entry>> = HashMap::new();
+    let mut index: [HashMap<String, Vec<Entry>>; 5] = Default::default();
+    let mut needs = Vec::new();
+    let mut masks = Vec::new();
     for (ri, r) in rules.iter().enumerate() {
         for (si, sel) in r.selectors.iter().enumerate() {
-            index.entry(bucket(sel)).or_default().push((origins[ri], ri, ri, si));
+            let (kind, key) = bucket(sel);
+            index[kind].entry(key).or_default().push((origins[ri], ri, ri, si, needs.len() as u32));
+            needs.push(ancestor_needs(sel));
+            masks.push(sel.parts.iter().map(|(c, _)| compound_mask(c)).collect());
         }
     }
-    Cascade { rules, origins, index }
+    Cascade { rules, origins, index, needs, masks }
 }
 
 pub fn compute(&self, dom: &Dom) -> Styled {
@@ -2617,11 +2820,12 @@ pub fn compute(&self, dom: &Dom) -> Styled {
     let mut extra: Vec<(NodeId, PseudoElement, Style)> = Vec::new();
     let root_style = Style { display: Display::Block, ..Style::default() };
     let mut rem = 16.0;
+    let (blooms, own) = ancestor_blooms(dom);
     for id in 0..dom.nodes.len() as NodeId {
         let parent_id = dom.parent(id);
         let parent = if parent_id == id || (parent_id as usize) >= styles.len() { root_style.clone() } else { styles[parent_id as usize].clone() };
         let s = match element(dom, id) {
-            Some((tag, attrs)) => self.element_style(dom, id, tag, attrs, &parent, &mut rem, &mut extra),
+            Some((tag, attrs)) => self.element_style(dom, id, tag, attrs, &blooms[id as usize], Some(&own), &parent, &mut rem, &mut extra),
             None if id == 0 => root_style.clone(),
             None => parent,
         };
@@ -2664,7 +2868,7 @@ pub fn style_of(&self, dom: &Dom, id: NodeId, memo: &mut HashMap<NodeId, Style>)
         } else {
             let up = parent.clone().unwrap_or_else(|| root_style.clone());
             let s = match element(dom, n) {
-                Some((tag, attrs)) => self.element_style(dom, n, tag, attrs, &up, &mut rem, &mut extra),
+                Some((tag, attrs)) => self.element_style(dom, n, tag, attrs, &ancestor_bloom(dom, n), None, &up, &mut rem, &mut extra),
                 None if n == 0 => root_style.clone(),
                 None => up,
             };
@@ -2680,20 +2884,38 @@ pub fn style_of(&self, dom: &Dom, id: NodeId, memo: &mut HashMap<NodeId, Style>)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, String)], parent: &Style, rem_out: &mut f32, extra: &mut Vec<(NodeId, PseudoElement, Style)>) -> Style {
+fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, String)], bloom: &Bloom, own: Option<&[u64]>, parent: &Style, rem_out: &mut f32, extra: &mut Vec<(NodeId, PseudoElement, Style)>) -> Style {
         let (rules, origins, index) = (&self.rules, &self.origins, &self.index);
-        let empty = Vec::new();
         let mut rem = *rem_out;
-        // Candidate rules: by id, each class, the tag, and the universal ones.
+        // Candidate rules: by id, each class, the tag, each attribute, and
+        // the universal ones; less those whose ancestors can't be there.
         let mut cands: Vec<&Entry> = Vec::new();
+        let mut add = |kind: usize, key: &str| {
+            if let Some(v) = index[kind].get(key) {
+                cands.extend(v.iter().filter(|e| self.needs[e.4 as usize].iter().all(|&f| bloom_has(bloom, f))));
+            }
+        };
         if let Some(i) = attr(attrs, "id") {
-            cands.extend(index.get(&(0, i.to_string())).unwrap_or(&empty));
+            add(0, i);
         }
         for cl in attr(attrs, "class").unwrap_or("").split_ascii_whitespace() {
-            cands.extend(index.get(&(1, cl.to_string())).unwrap_or(&empty));
+            add(1, cl);
         }
-        cands.extend(index.get(&(2, tag.to_ascii_lowercase())).unwrap_or(&empty));
-        cands.extend(index.get(&(3, String::new())).unwrap_or(&empty));
+        if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            add(2, &tag.to_ascii_lowercase());
+        } else {
+            add(2, tag);
+        }
+        add(3, "");
+        if !index[4].is_empty() {
+            for (k, _) in attrs {
+                if k.bytes().any(|b| b.is_ascii_uppercase()) {
+                    add(4, &k.to_ascii_lowercase());
+                } else {
+                    add(4, k);
+                }
+            }
+        }
         cands.sort_by_key(|e| (e.1, e.3));
         cands.dedup();
         // (important, origin, specificity, order) → declaration, for the element and its pseudo-elements
@@ -2703,7 +2925,7 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
         let mut per_rule: Vec<(usize, Option<PseudoElement>, (u16, u16, u16))> = Vec::new();
         for e in &cands {
             let sel = &rules[e.2].selectors[e.3];
-            if matches(dom, id, sel) {
+            if matches_from(dom, id, &sel.parts, 0, own.map(|o| (o, &*self.masks[e.4 as usize]))) {
                 match per_rule.iter_mut().find(|(r, el, _)| *r == e.2 && *el == sel.element) {
                     Some(x) => x.2 = x.2.max(sel.specificity),
                     None => per_rule.push((e.2, sel.element, sel.specificity)),
@@ -2898,16 +3120,16 @@ fn cascade(s: &mut Style, found: &mut [((bool, u8, (u16, u16, u16), usize), &Dec
         s.vars = Rc::new(v);
     }
     let vars = s.vars.clone();
-    let resolved = |d: &Decl| -> Option<Decl> {
+    fn resolved<'d>(d: &'d Decl, vars: &HashMap<String, String>) -> Option<std::borrow::Cow<'d, Decl>> {
         if d.value.contains("var(") {
-            Some(Decl { name: d.name.clone(), value: substitute(&d.value, &vars, 0)?, important: d.important })
+            Some(std::borrow::Cow::Owned(Decl { name: d.name.clone(), value: substitute(&d.value, vars, 0)?, important: d.important }))
         } else {
-            Some(d.clone())
+            Some(std::borrow::Cow::Borrowed(d))
         }
-    };
+    }
     let font = |n: &str| n == "font-size" || n == "font" || n == "font-family";
     for (_, d) in found.iter().filter(|(_, d)| font(&d.name)) {
-        if let Some(d) = resolved(d) {
+        if let Some(d) = resolved(d, &vars) {
             apply(s, &d, parent, rem);
         }
     }
@@ -2920,7 +3142,7 @@ fn cascade(s: &mut Style, found: &mut [((bool, u8, (u16, u16, u16), usize), &Dec
         }
     }
     for (_, d) in found.iter().filter(|(_, d)| !font(&d.name) && !d.name.starts_with("--")) {
-        if let Some(d) = resolved(d) {
+        if let Some(d) = resolved(d, &vars) {
             apply(s, &d, parent, rem);
         }
     }
@@ -2945,6 +3167,24 @@ mod tests {
         let styled = compute(&dom, &[css.to_string()], &Env::default());
         let id = dom.find(tag).unwrap();
         styled.styles[id as usize].clone()
+    }
+
+    #[test]
+    fn indexed_and_filtered_selectors_still_match() {
+        let html = "<html><body><div class='Outer x'><ul><li>a</li><li data-k=v>b</li><li>c</li></ul><p>q</p></div><section><li>z</li></section></body></html>";
+        let css = ".Outer li:nth-child(2) { opacity: .5 } [DATA-K] { font-weight: bold } .Outer ul li:last-child { opacity: .25 } .nope li { opacity: .1 } section > li:only-child { opacity: .75 } div p:first-of-type { opacity: .3 }";
+        let dom = html::parse(html);
+        let styled = compute(&dom, &[css.to_string()], &Env::default());
+        let lis: Vec<NodeId> = (0..dom.nodes.len() as NodeId).filter(|&n| dom.tag(n) == Some("li")).collect();
+        let op = |n: NodeId| styled.styles[n as usize].opacity;
+        assert_eq!((op(lis[0]), op(lis[1]), op(lis[2]), op(lis[3])), (1.0, 0.5, 0.25, 0.75));
+        assert_eq!(styled.styles[lis[1] as usize].weight, 700);
+        assert_eq!(op(dom.find("p").unwrap()), 0.3);
+        // One element styled alone agrees with the whole tree.
+        let c = Cascade::new(&[css.to_string()], &Env::default());
+        for &n in &lis {
+            assert_eq!(c.style_of(&dom, n, &mut HashMap::new()).opacity, op(n));
+        }
     }
 
     #[test]

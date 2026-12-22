@@ -112,6 +112,23 @@ impl Interp {
     }
 
     /// An object's own enumerable string keys (a proxy's `ownKeys` trap decides).
+    /// Own enumerable string keys (`Object.keys`, `for in`, spread): a
+    /// proxy's `ownKeys`, less those its `getOwnPropertyDescriptor` says
+    /// aren't enumerable or aren't there.
+    pub fn enumerable_keys_of(&mut self, v: &Value) -> Res<Vec<Rc<str>>> {
+        let keys = self.keys_of(v)?;
+        let Some((target, handler)) = Self::proxy_parts(v) else { return Ok(keys) };
+        let Some(t) = self.trap(&handler, "getOwnPropertyDescriptor")? else { return Ok(keys) };
+        let mut out = Vec::new();
+        for k in keys {
+            let d = self.call(&t, handler.clone(), vec![target.clone(), key_value(&k)])?;
+            if matches!(d, Value::Obj(_)) && Interp::truthy(&self.get(&d, "enumerable")?) {
+                out.push(k);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn keys_of(&mut self, v: &Value) -> Res<Vec<Rc<str>>> {
         match v {
             Value::Obj(o) => {

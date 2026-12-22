@@ -420,6 +420,9 @@ pub struct State {
     wrappers: HashMap<NodeId, Value>,
     styles: HashMap<NodeId, Value>,
     datasets: HashMap<NodeId, Value>,
+    /// What `flush` last wrote back from each style / dataset object: the
+    /// object's address and its write count, so untouched ones are skipped.
+    flushed: HashMap<(NodeId, bool), (usize, u32)>,
     handlers: HashMap<(NodeId, String), Value>,
     pub focus: Option<NodeId>,
     /// Where the caret is in the focused field (characters from the start).
@@ -450,6 +453,11 @@ pub struct State {
     /// Bumped on every change to the document (so the app knows to lay it out again).
     pub generation: u64,
     computed: Option<Computed>,
+    /// The page's style sheets parsed, and a hash of their text, so they're
+    /// parsed again only when they change.
+    cascade: Option<(u64, Rc<style::Cascade>)>,
+    /// Selector lists scripts have used (see [`parsed_selectors`]).
+    selector_cache: HashMap<String, Option<Rc<Vec<css::Selector>>>>,
     /// The document's base URL, for the generation and URL it was worked out at.
     base_cache: RefCell<Option<(u64, String, String)>>,
     /// The page's encoding (document.characterSet), as its loader decoded it.
@@ -558,7 +566,6 @@ fn html_child(dom: &Dom, doc: NodeId, tags: &[&str]) -> Option<NodeId> {
 /// they change) and the styles worked out since the document last changed.
 struct Computed {
     generation: u64,
-    sheets: u64,
     cascade: Rc<style::Cascade>,
     memo: HashMap<NodeId, style::Style>,
 }
@@ -1163,6 +1170,42 @@ impl State {
 }
 
 /// Descendants of `id` in document order (not `id` itself).
+/// A node's descendants in tree order, walked as they're asked for.
+struct Descendants<'a> {
+    dom: &'a Dom,
+    stack: Vec<NodeId>,
+}
+
+impl<'a> Descendants<'a> {
+    fn new(dom: &'a Dom, id: NodeId) -> Self {
+        Descendants { dom, stack: dom.children(id).iter().rev().copied().collect() }
+    }
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let n = self.stack.pop()?;
+        self.stack.extend(self.dom.children(n).iter().rev());
+        Some(n)
+    }
+}
+
+/// A selector list as scripts give it, parsed once and kept: None when it
+/// isn't valid, empty when it's valid but Canard can't match it.
+fn parsed_selectors(st: &S, text: &str) -> Option<Rc<Vec<css::Selector>>> {
+    if let Some(v) = st.borrow().selector_cache.get(text) {
+        return v.clone();
+    }
+    let v = if selector_syntax_error(text) { None } else { Some(Rc::new(selector_list(text).unwrap_or_default())) };
+    let mut s = st.borrow_mut();
+    if s.selector_cache.len() > 1000 {
+        s.selector_cache.clear();
+    }
+    s.selector_cache.insert(text.to_string(), v.clone());
+    v
+}
+
 fn descendants(dom: &Dom, id: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut stack: Vec<NodeId> = dom.children(id).iter().rev().copied().collect();
@@ -1767,8 +1810,19 @@ fn changed(st: &S) {
 }
 
 /// Writes `el.style` and `el.dataset` objects back into the attributes.
+/// Whether a style (`data` false) or dataset object changed since the last
+/// flush wrote it back; records it as seen.
+fn unflushed(s: &mut State, id: NodeId, data: bool, o: &Obj) -> bool {
+    let mark = (Rc::as_ptr(o) as *const u8 as usize, o.borrow().writes);
+    s.flushed.insert((id, data), mark) != Some(mark)
+}
+
 fn flush(i: &mut Interp, st: &S) {
-    let styles: Vec<(NodeId, Value)> = st.borrow().styles.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let styles: Vec<(NodeId, Value)> = {
+        let s = &mut *st.borrow_mut();
+        let all: Vec<(NodeId, Value)> = s.styles.iter().map(|(k, v)| (*k, v.clone())).collect();
+        all.into_iter().filter(|(id, v)| matches!(v, Value::Obj(o) if unflushed(s, *id, false, o))).collect()
+    };
     for (id, obj) in styles {
         let Value::Obj(o) = &obj else { continue };
         let keys = o.borrow().own_keys();
@@ -1796,7 +1850,11 @@ fn flush(i: &mut Interp, st: &S) {
             s.generation += 1;
         }
     }
-    let sets: Vec<(NodeId, Value)> = st.borrow().datasets.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let sets: Vec<(NodeId, Value)> = {
+        let s = &mut *st.borrow_mut();
+        let all: Vec<(NodeId, Value)> = s.datasets.iter().map(|(k, v)| (*k, v.clone())).collect();
+        all.into_iter().filter(|(id, v)| matches!(v, Value::Obj(o) if unflushed(s, *id, true, o))).collect()
+    };
     for (id, obj) in sets {
         let Value::Obj(o) = &obj else { continue };
         let keys = o.borrow().own_keys();
@@ -3453,24 +3511,24 @@ fn install(i: &mut Interp, st: &S) {
     // Queries (on documents, fragments and elements).
     fn query(i: &mut Interp, st: &S, scope: NodeId, sel: &Value, all: bool) -> Res<Value> {
         let text = i.to_str(sel)?;
-        if selector_syntax_error(&text) {
+        let Some(sels) = parsed_selectors(st, &text) else {
             return i.throw("DOM:SyntaxError", &format!("'{text}' is not a valid selector"));
-        }
-        let Some(sels) = selector_list(&text) else {
+        };
+        if sels.is_empty() {
             // A valid selector Canard can't match yet matches nothing.
             return Ok(if all { i.array(Vec::new()) } else { Value::Null });
-        };
+        }
         flush(i, st);
         let found: Vec<NodeId> = {
             let s = st.borrow();
-            let d = descendants(&s.dom, scope);
             // On a document (or fragment) `:scope` is the root element.
-            let scope = Some(scope).filter(|&n| is_element(&s.dom, n));
-            style::with_scope(scope, || {
+            let scope_el = Some(scope).filter(|&n| is_element(&s.dom, n));
+            style::with_scope(scope_el, || {
+                let mut d = Descendants::new(&s.dom, scope);
                 if all {
-                    d.into_iter().filter(|&n| matches_any(&s.dom, n, &sels)).collect()
+                    d.filter(|&n| matches_any(&s.dom, n, &sels)).collect()
                 } else {
-                    d.into_iter().find(|&n| matches_any(&s.dom, n, &sels)).into_iter().collect()
+                    d.find(|&n| matches_any(&s.dom, n, &sels)).into_iter().collect()
                 }
             })
         };
@@ -3961,25 +4019,25 @@ fn install(i: &mut Interp, st: &S) {
             return i.throw("TypeError", "matches: 1 argument required, but only 0 present.");
         }
         let text = i.to_str(&arg(&a, 0))?;
-        if selector_syntax_error(&text) {
+        let Some(sels) = parsed_selectors(st, &text) else {
             return i.throw("DOM:SyntaxError", &format!("'{text}' is not a valid selector"));
-        }
+        };
         flush(i, st);
         let s = st.borrow();
-        Ok(Value::Bool(selector_list(&text).map(|sels| style::with_scope(Some(id), || matches_any(&s.dom, id, &sels))).unwrap_or(false)))
+        Ok(Value::Bool(style::with_scope(Some(id), || matches_any(&s.dom, id, &sels))))
     });
     method(i, st, &element, "closest", |i, st, id, a| {
         if a.is_empty() {
             return i.throw("TypeError", "closest: 1 argument required, but only 0 present.");
         }
         let text = i.to_str(&arg(&a, 0))?;
-        if selector_syntax_error(&text) {
+        let Some(sels) = parsed_selectors(st, &text) else {
             return i.throw("DOM:SyntaxError", &format!("'{text}' is not a valid selector"));
-        }
+        };
         flush(i, st);
         let found = {
             let s = st.borrow();
-            selector_list(&text).and_then(|sels| style::with_scope(Some(id), || closest(&s.dom, id, |d, n| matches_any(d, n, &sels))))
+            style::with_scope(Some(id), || closest(&s.dom, id, |d, n| matches_any(d, n, &sels)))
         };
         Ok(wrap_opt(i, st, found))
     });
@@ -4832,6 +4890,10 @@ fn install(i: &mut Interp, st: &S) {
         let st2 = st.clone();
         let f = i.native(move |_i, _t, a| Ok(Value::Bool(st2.borrow().fully_active(Interp::realm_of(&arg(&a, 0))))));
         i.realms[0].0.borrow_mut().set_own("__fullyActive", f);
+        // Bumped by every change to the document (live collections compare it).
+        let st3 = st.clone();
+        let f = i.native(move |_i, _t, _a| Ok(Value::Num(st3.borrow().generation as f64)));
+        i.realms[0].0.borrow_mut().set_own("__generation", f);
     }
     getter(i, st, &document, "activeElement", |i, st, _id| {
         let f = st.borrow().focus;
@@ -5493,11 +5555,10 @@ fn geometry(st: &S) -> Rc<Geometry> {
             }
         }
     }
+    let cascade = cascade_of(&mut st.borrow_mut());
     let s = st.borrow();
     let (snap, _) = snapshot_of(&s);
-    let mut sheets = crate::style_sheets(&snap.dom);
-    sheets.extend(s.sheets.iter().filter(|x| !x.is_empty()).cloned());
-    let styled = style::compute(&snap.dom, &sheets, &s.env);
+    let styled = cascade.compute(&snap.dom);
     let fonts = s.fonts.clone();
     let page = match &fonts {
         Some(f) => crate::layout::layout(&snap.dom, &styled, s.env.width, s.env.height, &**f, &crate::NoImages),
@@ -5887,23 +5948,61 @@ fn computed(st: &S, id: NodeId, prop: &str) -> String {
 
 /// Runs `f` with the document and a function from element to computed style
 /// (cached until the document or its style sheets change).
+/// The page's style sheets, parsed (kept until their text changes).
+fn cascade_of(s: &mut State) -> Rc<style::Cascade> {
+    use std::hash::{Hash, Hasher};
+    // A cheap fingerprint of the sheets' text, rather than all of it: which
+    // nodes hold it, and each piece's length, buffer and ends.
+    // (Small pieces are hashed whole.)
+    fn piece(h: &mut impl Hasher, t: &str) {
+        if t.len() <= 4096 {
+            t.hash(h);
+            return;
+        }
+        t.len().hash(h);
+        (t.as_ptr() as usize).hash(h);
+        let b = t.as_bytes();
+        b[..b.len().min(64)].hash(h);
+        b[b.len().saturating_sub(64)..].hash(h);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for id in 0..s.dom.nodes.len() as NodeId {
+        if s.dom.tag(id) == Some("style") && s.dom.attr(id, "disabled").is_none() {
+            id.hash(&mut h);
+            for &c in s.dom.children(id) {
+                c.hash(&mut h);
+                match &s.dom.nodes[c as usize].data {
+                    Data::Text(t) => piece(&mut h, t),
+                    _ => s.dom.text(c).hash(&mut h),
+                }
+            }
+        }
+    }
+    for x in &s.sheets {
+        piece(&mut h, x);
+    }
+    s.env.width.to_bits().hash(&mut h);
+    s.env.height.to_bits().hash(&mut h);
+    s.env.dark.hash(&mut h);
+    let key = h.finish();
+    match &s.cascade {
+        Some((k, c)) if *k == key => c.clone(),
+        _ => {
+            let mut all = crate::style_sheets(&s.dom);
+            all.extend(s.sheets.iter().filter(|x| !x.is_empty()).cloned());
+            let c = Rc::new(style::Cascade::new(&all, &s.env));
+            s.cascade = Some((key, c.clone()));
+            c
+        }
+    }
+}
+
 fn with_styles<R>(st: &S, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId) -> style::Style) -> R) -> Option<R> {
     let mut s = st.borrow_mut();
     let generation = s.generation;
     if s.computed.as_ref().map(|c| c.generation) != Some(generation) {
-        use std::hash::{Hash, Hasher};
-        let mut all = crate::style_sheets(&s.dom);
-        all.extend(s.sheets.iter().cloned());
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        all.hash(&mut h);
-        s.env.width.to_bits().hash(&mut h);
-        s.env.dark.hash(&mut h);
-        let key = h.finish();
-        let cascade = match &s.computed {
-            Some(c) if c.sheets == key => c.cascade.clone(),
-            _ => Rc::new(style::Cascade::new(&all, &s.env)),
-        };
-        s.computed = Some(Computed { generation, sheets: key, cascade, memo: HashMap::new() });
+        let cascade = cascade_of(&mut s);
+        s.computed = Some(Computed { generation, cascade, memo: HashMap::new() });
     }
     let state = &mut *s;
     let c = state.computed.as_mut()?;
@@ -6249,6 +6348,7 @@ impl Runtime {
             wrappers: HashMap::new(),
             styles: HashMap::new(),
             datasets: HashMap::new(),
+            flushed: HashMap::new(),
             handlers: HashMap::new(),
             focus: None,
             navigate: None,
@@ -6268,6 +6368,8 @@ impl Runtime {
             protos: None,
             generation: 1,
             computed: None,
+            cascade: None,
+            selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
             charset: "UTF-8",
             owners: HashMap::new(),
