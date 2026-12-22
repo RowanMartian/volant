@@ -213,7 +213,7 @@ fn put(i: &mut Interp, o: &Value, k: &str, v: Value) -> Res<()> {
 /// Array (a subclass, or a `constructor[Symbol.species]`), the object that
 /// method results go into; `None` when a plain array will do.
 fn species_create(i: &mut Interp, t: &Value, len: usize) -> Res<Option<Value>> {
-    if !matches!(t, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_))) {
+    if !matches!(t, Value::Obj(o) if o.borrow().is_array()) {
         return Ok(None);
     }
     let mut c = i.get(t, "constructor")?;
@@ -697,7 +697,7 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
             let inner = format!("{cur}{indent}");
             let (open, close, sep) = if indent.is_empty() { ("", "", ",") } else { ("\n", "\n", ",\n") };
             let array = match &o.borrow().kind {
-                Kind::Array(a) => Some(a.clone()),
+                Kind::Array(a) if !o.borrow().arguments => Some(a.clone()),
                 _ => None,
             };
             let out = if let Some(a) = array {
@@ -869,7 +869,9 @@ pub fn install(i: &mut Interp) {
                 if let Ok(Value::Str(tag)) = i.get(&t, "\0@toStringTag") {
                     tag.to_string()
                 } else {
-                    match &o.borrow().kind {
+                    let b = o.borrow();
+                    match &b.kind {
+                        Kind::Array(_) if b.arguments => "Arguments".into(),
                         Kind::Array(_) => "Array".into(),
                         Kind::Function(_) => "Function".into(),
                         Kind::Error => "Error".into(),
@@ -1256,7 +1258,7 @@ pub fn install(i: &mut Interp) {
         while let Some((t, _)) = Interp::proxy_parts(&v) {
             v = t;
         }
-        Ok(Value::Bool(matches!(v, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)))))
+        Ok(Value::Bool(matches!(v, Value::Obj(o) if o.borrow().is_array())))
     });
     def(i, &array, "from", |i, t, a| {
         let f = arg(&a, 1);
@@ -1423,7 +1425,7 @@ pub fn install(i: &mut Interp) {
                 Value::Obj(o) => {
                     let s = i.get(&x, "\0@isConcatSpreadable")?;
                     if matches!(s, Value::Undefined) {
-                        matches!(o.borrow().kind, Kind::Array(_)) || matches!(Interp::proxy_parts(&x), Some((Value::Obj(p), _)) if matches!(p.borrow().kind, Kind::Array(_)))
+                        o.borrow().is_array() || matches!(Interp::proxy_parts(&x), Some((Value::Obj(p), _)) if p.borrow().is_array())
                     } else {
                         Interp::truthy(&s)
                     }
@@ -1808,7 +1810,7 @@ pub fn install(i: &mut Interp) {
             for x in v {
                 let inner = match &x {
                     Value::Obj(o) if depth >= 1.0 => match &o.borrow().kind {
-                        Kind::Array(a) => Some(a.clone()),
+                        Kind::Array(a) if !o.borrow().arguments => Some(a.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -1830,7 +1832,7 @@ pub fn install(i: &mut Interp) {
         let mut out = Vec::new();
         each(i, &t, &a, |i, _, _, r| {
             match &r {
-                Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)) => out.extend(items(i, &r)?),
+                Value::Obj(o) if o.borrow().is_array() => out.extend(items(i, &r)?),
                 _ => out.push(r),
             }
             Ok(true)
@@ -2553,7 +2555,7 @@ pub fn install(i: &mut Interp) {
             let v = i.get(holder, &key)?;
             if let Value::Obj(o) = &v {
                 let len = match &o.borrow().kind {
-                    Kind::Array(a) => Some(a.len()),
+                    Kind::Array(a) if !o.borrow().arguments => Some(a.len()),
                     _ => None,
                 };
                 let keys: Vec<Rc<str>> = match len {

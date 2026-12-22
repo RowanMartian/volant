@@ -765,3 +765,18 @@ fn call_and_apply_run_as_frames() {
          RangeError"
     );
 }
+
+#[test]
+fn arguments_is_an_ordinary_object() {
+    let src = r#"
+        function f() {
+            return [Array.isArray(arguments), Object.prototype.toString.call(arguments), JSON.stringify(arguments), [].concat(arguments).length,
+                Array.prototype.slice.call(arguments).join('-'), [...arguments].join(''), arguments.length, typeof arguments.slice,
+                Array.from(arguments).length, Object.keys(arguments).join(), Array.prototype.map.call(arguments, x => x * 2).join(), arguments[1]].join(' ');
+        }
+        console.log(f(1, 2));
+        function g() { arguments[0] = 9; return Array.prototype.join.call(arguments) + ' ' + [[...arguments]].flat().length + ' ' + (arguments.callee === g) }
+        console.log(g(1, 2, 3));
+    "#;
+    assert_eq!(out(src), "false [object Arguments] {\"0\":1,\"1\":2} 1 1-2 12 2 undefined 2 0,1 2,4 2\n9,2,3 3 true");
+}

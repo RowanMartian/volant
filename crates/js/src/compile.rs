@@ -328,8 +328,55 @@ struct Binding {
     constant: bool,
 }
 
+/// A scope's bindings, in order, with an index by name once there are many
+/// (a bundle's top level declares thousands).
+#[derive(Default)]
+struct Names {
+    list: Vec<Binding>,
+    /// Name to (first, latest) position.
+    index: Option<HashMap<Rc<str>, (u32, u32)>>,
+}
+
+impl Names {
+    const INDEX_AT: usize = 16;
+    fn push(&mut self, b: Binding) {
+        let at = self.list.len() as u32;
+        if let Some(ix) = &mut self.index {
+            ix.entry(b.name.clone()).or_insert((at, at)).1 = at;
+        }
+        self.list.push(b);
+        if self.index.is_none() && self.list.len() > Self::INDEX_AT {
+            let mut ix: HashMap<Rc<str>, (u32, u32)> = HashMap::new();
+            for (i, b) in self.list.iter().enumerate() {
+                ix.entry(b.name.clone()).or_insert((i as u32, i as u32)).1 = i as u32;
+            }
+            self.index = Some(ix);
+        }
+    }
+    /// The latest binding of `name`.
+    fn last(&self, name: &str) -> Option<&Binding> {
+        match &self.index {
+            Some(ix) => ix.get(name).map(|&(_, i)| &self.list[i as usize]),
+            None => self.list.iter().rev().find(|b| &*b.name == name),
+        }
+    }
+    /// The first binding of `name`.
+    fn first(&self, name: &str) -> Option<&Binding> {
+        match &self.index {
+            Some(ix) => ix.get(name).map(|&(i, _)| &self.list[i as usize]),
+            None => self.list.iter().find(|b| &*b.name == name),
+        }
+    }
+    fn iter(&self) -> std::slice::Iter<'_, Binding> {
+        self.list.iter()
+    }
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, Binding> {
+        self.list.iter_mut()
+    }
+}
+
 struct Scope {
-    names: Vec<Binding>,
+    names: Names,
     /// This scope pushed an environment (at this level).
     env: Option<u32>,
     env_slots: u32,
@@ -999,7 +1046,7 @@ impl Compiler {
         if needs_env {
             st.env_count = 1;
         }
-        st.scopes.push(Scope { names: Vec::new(), env: needs_env.then_some(1), env_slots: 0, with: None, locals_at_start: 0 });
+        st.scopes.push(Scope { names: Names::default(), env: needs_env.then_some(1), env_slots: 0, with: None, locals_at_start: 0 });
         self.fns.push(st);
     }
 
@@ -1173,7 +1220,7 @@ impl Compiler {
     fn declare_in_fn_scope(&mut self, name: &str, force_env: bool) -> Loc {
         let st = self.st();
         let name: Rc<str> = name.into();
-        if let Some(b) = st.scopes[0].names.iter().find(|b| b.name == name) {
+        if let Some(b) = st.scopes[0].names.first(&name) {
             return b.loc;
         }
         let loc = if force_env || st.captured.contains(&name) {
@@ -1204,7 +1251,7 @@ impl Compiler {
     fn lookup_here(&self, name: &str) -> Option<Loc> {
         let st = self.fns.last()?;
         for sc in st.scopes.iter().rev() {
-            if let Some(b) = sc.names.iter().rev().find(|b| &*b.name == name) {
+            if let Some(b) = sc.names.last(name) {
                 return Some(b.loc);
             }
         }
@@ -1222,9 +1269,9 @@ impl Compiler {
         } else {
             None
         };
-        let mut scope = Scope { names: Vec::new(), env, env_slots: 0, with: None, locals_at_start };
+        let mut scope = Scope { names: Names::default(), env, env_slots: 0, with: None, locals_at_start };
         for (n, c) in names {
-            if scope.names.iter().any(|b| b.name == *n) {
+            if scope.names.last(n).is_some() {
                 continue;
             }
             let loc = if let (true, Some(level)) = (st.captured.contains(n), env) {
@@ -1269,7 +1316,7 @@ impl Compiler {
             let st = &self.fns[fi];
             let here = fi == self.fns.len() - 1;
             for sc in st.scopes.iter().rev() {
-                if let Some(b) = sc.names.iter().rev().find(|b| &*b.name == name) {
+                if let Some(b) = sc.names.last(name) {
                     let loc = b.loc;
                     let depth = match loc {
                         Loc::Env(level, _) | Loc::Import(level, ..) => hops + (st.env_count - level),
@@ -1568,7 +1615,9 @@ impl Compiler {
                 st.env_count += 1;
                 let level = st.env_count;
                 let locals_at_start = st.nlocals;
-                st.scopes.push(Scope { names: vec![Binding { name, loc: Loc::Env(level, 0), constant: true }], env: Some(level), env_slots: 1, with: Some(Loc::Env(level, 0)), locals_at_start });
+                let mut one = Names::default();
+                one.push(Binding { name, loc: Loc::Env(level, 0), constant: true });
+                st.scopes.push(Scope { names: one, env: Some(level), env_slots: 1, with: Some(Loc::Env(level, 0)), locals_at_start });
                 self.emit(Op::PushEnv(1));
                 self.emit(Op::PutEnv(0, 0));
                 self.stmt(body)?;

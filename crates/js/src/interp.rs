@@ -121,11 +121,20 @@ pub struct Object {
     pub lock: u8,
     /// An array whose `length` was made read-only: it can't grow or shrink.
     pub fixed_len: bool,
+    /// A function's `arguments`: kept as an array inside (so indexing and the
+    /// array methods stay fast), but not an Array to scripts (`Array.isArray`,
+    /// `concat`, JSON and `Object.prototype.toString` see an ordinary object).
+    pub arguments: bool,
 }
 
 impl Object {
     pub fn new(proto: Option<Obj>, kind: Kind) -> Self {
-        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false }
+        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false, arguments: false }
+    }
+    /// An Array exotic object (what `Array.isArray` answers).
+    #[inline]
+    pub fn is_array(&self) -> bool {
+        matches!(self.kind, Kind::Array(_)) && !self.arguments
     }
 
     /// Own property `k` and whether it's read-only (one lookup).
@@ -185,20 +194,20 @@ impl Object {
     #[inline]
     pub fn find(&self, k: &str, hint: u32) -> Option<usize> {
         if let Some(e) = self.props.get(hint as usize) {
-            if std::ptr::eq(e.key.as_ptr(), k.as_ptr()) || *e.key == *k {
+            if std::ptr::eq(e.key.as_ptr(), k.as_ptr()) || key_eq(&e.key, k) {
                 return Some(hint as usize);
             }
         }
         match &self.index {
             Some(ix) => ix.get(k).map(|&i| i as usize),
-            None => self.props.iter().position(|e| *e.key == *k),
+            None => self.props.iter().position(|e| key_eq(&e.key, k)),
         }
     }
     /// The data property `k` if it is at `hint` (no search).
     #[inline]
     pub fn data_at(&self, k: &str, hint: u32) -> Option<&Value> {
         match self.props.get(hint as usize) {
-            Some(PropEntry { key, slot: Slot::Data(v), .. }) if std::ptr::eq(key.as_ptr(), k.as_ptr()) || **key == *k => Some(v),
+            Some(PropEntry { key, slot: Slot::Data(v), .. }) if std::ptr::eq(key.as_ptr(), k.as_ptr()) || key_eq(key, k) => Some(v),
             _ => None,
         }
     }
@@ -207,7 +216,7 @@ impl Object {
     pub fn data_at_mut(&mut self, k: &str, hint: u32) -> Option<&mut Value> {
         self.writes = self.writes.wrapping_add(1);
         match self.props.get_mut(hint as usize) {
-            Some(PropEntry { key, slot: Slot::Data(v), flags }) if *flags & READONLY == 0 && (std::ptr::eq(key.as_ptr(), k.as_ptr()) || **key == *k) => Some(v),
+            Some(PropEntry { key, slot: Slot::Data(v), flags }) if *flags & READONLY == 0 && (std::ptr::eq(key.as_ptr(), k.as_ptr()) || key_eq(key, k)) => Some(v),
             _ => None,
         }
     }
@@ -389,6 +398,21 @@ fn indices_first(keys: &mut [Rc<str>], start: usize) {
     if tail.iter().any(|k| is_index(k)) {
         tail.sort_by_key(|k| if is_index(k) { (0, k.parse::<u64>().unwrap_or(0)) } else { (1, 0) });
     }
+}
+
+/// Whether two property names are the same. Minified code's names are short
+/// and often the same length, so they are compared here rather than by a
+/// call to the library's memory compare.
+#[inline]
+pub fn key_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.len() > 16 {
+        return std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b;
+    }
+    a.iter().zip(b).all(|(x, y)| x == y)
 }
 
 /// A small, fast hash for property names (FxHash).

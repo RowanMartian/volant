@@ -662,7 +662,7 @@ encoding/iso-2022-jp-decoder.any.html	1
 encoding/iso-2022-jp-encoder.html	1
 encoding/json-document-utf8.html	0
 encoding/remove-only-one-bom.html	0
-encoding/replacement-encodings.any.html	0
+encoding/replacement-encodings.any.html	6
 encoding/sharedarraybuffer.https.html	0
 encoding/single-byte-decoder-iframe.window.html	0
 encoding/single-byte-decoder.any.html	168
@@ -694,7 +694,7 @@ encoding/textdecoder-streaming.any.html	16
 encoding/textdecoder-utf16-surrogates.any.html	10
 encoding/textencoder-constructor-non-utf.any.html	79
 encoding/textencoder-utf16-surrogates.any.html	7
-encoding/unsupported-encodings.any.html	0
+encoding/unsupported-encodings.any.html	10
 encoding/unsupported-labels.window.html	158
 encoding/utf-32-from-win1252.html	3
 encoding/utf-32.html	6

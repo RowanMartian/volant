@@ -1359,9 +1359,20 @@ impl Interp {
                         Op::Arguments => {
                             let a = stack[f.bp..f.bp + f.argc].to_vec();
                             let args = self.array(a);
-                            // Sloppy-mode `arguments.callee`: the function running.
                             if let Value::Obj(o) = &args {
-                                o.borrow_mut().set_hidden("callee", stack[f.bp - 1].clone());
+                                // An ordinary object to scripts, iterable like an array.
+                                let values = match self.array_proto.borrow().get_own("values") {
+                                    Some(Slot::Data(v)) => Some(v.clone()),
+                                    _ => None,
+                                };
+                                let mut o = o.borrow_mut();
+                                o.arguments = true;
+                                o.proto = Some(self.object_proto.clone());
+                                if let Some(v) = values {
+                                    o.set_hidden("\0@iterator", v);
+                                }
+                                // Sloppy-mode `arguments.callee`: the function running.
+                                o.set_hidden("callee", stack[f.bp - 1].clone());
                             }
                             stack.push(args);
                         }
