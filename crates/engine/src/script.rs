@@ -335,7 +335,7 @@ impl Navigation {
 
 /// Where window-level listeners are kept.
 const WINDOW: NodeId = NodeId::MAX;
-const FRAGMENT: &str = "#document-fragment";
+use volant_core::html::FRAGMENT;
 /// XML's Name production, near enough: a letter, `_` or `:` (or any non-ASCII), then those, digits, `-` and `.`.
 fn is_xml_name(s: &str) -> bool {
     let mut c = s.chars();
@@ -962,8 +962,39 @@ fn clone_inner(dom: &mut Dom, id: NodeId, deep: bool) -> NodeId {
             let cc = clone_inner(dom, c, true);
             let _ = insert(dom, copy, cc, None);
         }
+        // A template's copy gets a copy of its contents.
+        if let Some(&f) = dom.contents.get(&id) {
+            let cf = clone_inner(dom, f, true);
+            dom.contents.insert(copy, cf);
+        }
     }
     copy
+}
+
+/// Parses `h` as the content of `ctx`, as `innerHTML` does (a fragment or
+/// document stands for a body).
+fn parse_in(dom: &Dom, ctx: NodeId, h: &str) -> Dom {
+    let ns = dom.ns.get(&ctx).and_then(|n| n.0.as_deref());
+    let name = match dom.tag(ctx) {
+        Some(FRAGMENT) | None => "body",
+        Some(t) => t,
+    };
+    html::parse_fragment(h, name, ns)
+}
+
+/// Whether `id` is an HTML `<template>`.
+fn is_template(dom: &Dom, id: NodeId) -> bool {
+    dom.tag(id) == Some("template") && dom.ns.get(&id).is_none_or(|n| n.0.as_deref().is_none_or(|u| u == "http://www.w3.org/1999/xhtml"))
+}
+
+/// A template's contents fragment (made empty the first time it's asked for).
+fn contents_of(dom: &mut Dom, template: NodeId) -> NodeId {
+    if let Some(&f) = dom.contents.get(&template) {
+        return f;
+    }
+    let f = new_node(dom, Data::Element { name: FRAGMENT.into(), attrs: Vec::new() });
+    dom.contents.insert(template, f);
+    f
 }
 
 /// Copies a parsed fragment into the document under a new fragment node.
@@ -985,6 +1016,13 @@ fn import(dom: &mut Dom, src: &Dom) -> NodeId {
         let _ = insert(dom, parent, id, None);
         for &c in src.children(sid) {
             copy(dom, src, c, id);
+        }
+        if let Some(&f) = src.contents.get(&sid) {
+            let frag = new_node(dom, Data::Element { name: FRAGMENT.into(), attrs: Vec::new() });
+            for &c in src.children(f) {
+                copy(dom, src, c, frag);
+            }
+            dom.contents.insert(id, frag);
         }
     }
     let log = dom.log.take();
@@ -1104,7 +1142,7 @@ fn serialize(dom: &Dom, id: NodeId, out: &mut String) {
             if VOID.contains(&&**name) {
                 return;
             }
-            for &c in dom.children(id) {
+            for &c in dom.children(dom.contents.get(&id).copied().unwrap_or(id)) {
                 serialize(dom, c, out);
             }
             out.push_str("</");
@@ -1121,7 +1159,7 @@ fn serialize(dom: &Dom, id: NodeId, out: &mut String) {
 
 fn inner_html(dom: &Dom, id: NodeId) -> String {
     let mut out = String::new();
-    for &c in dom.children(id) {
+    for &c in dom.children(dom.contents.get(&id).copied().unwrap_or(id)) {
         serialize(dom, c, &mut out);
     }
     out
@@ -3934,13 +3972,15 @@ fn install(i: &mut Interp, st: &S) {
                 s.generation += 1;
                 return Ok(());
             }
-            let parsed = html::parse_with_scripts(&h);
             let mut s = st.borrow_mut();
-            for c in s.dom.children(id).to_vec() {
+            let parsed = parse_in(&s.dom, id, &h);
+            // A template's markup is its contents.
+            let target = if is_template(&s.dom, id) { contents_of(&mut s.dom, id) } else { id };
+            for c in s.dom.children(target).to_vec() {
                 detach(&mut s.dom, c);
             }
             let frag = import(&mut s.dom, &parsed);
-            let _ = insert(&mut s.dom, id, frag, None);
+            let _ = insert(&mut s.dom, target, frag, None);
             s.generation += 1;
             Ok(())
         },
@@ -3957,10 +3997,14 @@ fn install(i: &mut Interp, st: &S) {
         },
         |i, st, id, v| {
             let h = i.to_str(&v)?;
-            let parsed = html::parse_with_scripts(&h);
             let mut s = st.borrow_mut();
             let p = s.dom.nodes[id as usize].parent;
+            if matches!(s.dom.nodes[p as usize].data, Data::Document) && p != id {
+                drop(s);
+                return i.throw("NoModificationAllowedError", "outerHTML: the element's parent is a document");
+            }
             if p != id {
+                let parsed = parse_in(&s.dom, p, &h);
                 let frag = import(&mut s.dom, &parsed);
                 let _ = insert(&mut s.dom, p, frag, Some(id));
                 detach(&mut s.dom, id);
@@ -3988,8 +4032,13 @@ fn install(i: &mut Interp, st: &S) {
     method(i, st, &element, "insertAdjacentHTML", |i, st, id, a| {
         let pos = i.to_str(&arg(&a, 0))?.to_ascii_lowercase();
         let h = i.to_str(&arg(&a, 1))?;
-        let parsed = html::parse_with_scripts(&h);
         let mut s = st.borrow_mut();
+        // Markup beside the element is parsed as its parent's content.
+        let ctx = match pos.as_str() {
+            "beforebegin" | "afterend" => s.dom.nodes[id as usize].parent,
+            _ => id,
+        };
+        let parsed = parse_in(&s.dom, ctx, &h);
         let frag = import(&mut s.dom, &parsed);
         adjacent(&mut s.dom, id, &pos, frag);
         s.generation += 1;
@@ -4624,6 +4673,18 @@ fn install(i: &mut Interp, st: &S) {
         let r = rect(i, st, id)?;
         Ok(i.array(vec![r]))
     });
+    // SVG geometry, in the element's own user units.
+    method(i, st, &svg_graphics, "getBBox", move |i, st, id, _a| {
+        let [x, y, w, h] = crate::vector::bbox(&st.borrow().dom, id).unwrap_or_default();
+        let o = i.obj(Kind::Plain);
+        if let Value::Obj(oo) = &o {
+            for (k, v) in [("x", x), ("y", y), ("width", w), ("height", h)] {
+                oo.borrow_mut().set_own(k, Value::Num(v as f64));
+            }
+        }
+        Ok(o)
+    });
+    method(i, st, &svg_graphics, "getTotalLength", move |_i, st, id, _a| Ok(Value::Num(crate::vector::total_length(&st.borrow().dom, id) as f64)));
     for (prop, which) in [("offsetWidth", 0), ("clientWidth", 2), ("scrollWidth", 4), ("offsetHeight", 1), ("clientHeight", 3), ("scrollHeight", 5)] {
         getter(i, st, &element, prop, move |i, st, id| {
             flush(i, st);
@@ -4689,7 +4750,14 @@ fn install(i: &mut Interp, st: &S) {
     method(i, st, &element, "getAnimations", |i, _st, _id, _a| Ok(i.array(Vec::new())));
     method(i, st, &element, "attachShadow", |i, st, id, _a| Ok(wrap(i, st, id)));
     getter(i, st, &element, "shadowRoot", |_i, _st, _id| Ok(Value::Null));
-    getter(i, st, &element, "content", |i, st, id| Ok(wrap(i, st, id)));
+    getter(i, st, &element, "content", |i, st, id| {
+        let is_template = { let s = st.borrow(); is_template(&s.dom, id) };
+        if !is_template {
+            return Ok(Value::Undefined);
+        }
+        let f = contents_of(&mut st.borrow_mut().dom, id);
+        Ok(wrap(i, st, f))
+    });
     getter(i, st, &element, "isContentEditable", |_i, _st, _id| Ok(Value::Bool(false)));
     getter(i, st, &element, "complete", |_i, _st, _id| Ok(Value::Bool(true)));
     for prop in ["naturalWidth", "naturalHeight"] {
@@ -5080,7 +5148,7 @@ fn install(i: &mut Interp, st: &S) {
         for v in &a {
             h.push_str(&i.to_str(v)?);
         }
-        let parsed = html::parse_with_scripts(&h);
+        let parsed = html::parse_fragment(&h, "body", None);
         let mut s = st.borrow_mut();
         let frag = import(&mut s.dom, &parsed);
         // After the running script, or at the end of the body.
@@ -5652,6 +5720,10 @@ fn offset_parent(st: &S, id: NodeId) -> Option<NodeId> {
 /// isn't rendered itself gives its `textContent`.
 fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> style::Style) -> String {
     use style::{Display, Float, Position, Space, Transform};
+    // A frame's or a <noscript>'s content (raw text to the parser) is never rendered.
+    if matches!(dom.tag(id), Some("iframe" | "noscript")) {
+        return String::new();
+    }
     // Not being rendered (detached, or display: none on it or an ancestor): textContent.
     let mut at = id;
     loop {
@@ -5746,8 +5818,22 @@ fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> style::Sty
             if matches!(tag.as_str(), "option" | "optgroup") && s.display == Display::None {
                 s.display = Display::Block;
             }
-            // <rp> doesn't render unless made a block.
-            if tag == "rp" && s.display == Display::Inline {
+            // <rp> doesn't render unless made a block; <noscript> holds raw text.
+            if (tag == "rp" && s.display == Display::Inline) || tag == "noscript" {
+                return;
+            }
+            // In SVG only text content elements (and foreignObject's HTML) draw text.
+            let svg = dom.ns.get(&n).and_then(|v| v.0.as_deref()) == Some(volant_core::html5::SVG_NS);
+            if svg && !matches!(tag.as_str(), "text" | "foreignobject") {
+                const UNDRAWN: &[&str] = &["defs", "symbol", "clippath", "mask", "pattern", "marker", "lineargradient", "radialgradient", "stop", "filter", "title", "desc", "metadata", "style", "script"];
+                if UNDRAWN.contains(&tag.as_str()) {
+                    return;
+                }
+                for &c in dom.children(n) {
+                    if dom.tag(c).is_some() {
+                        self.element(c, &s, false);
+                    }
+                }
                 return;
             }
             if s.display == Display::None {
@@ -6857,7 +6943,7 @@ impl Runtime {
 /// and the (copy, original) pairs of its canvases.
 fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
     {
-        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), log: None };
+        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None };
         let mut map = vec![ROOT];
         // Interaction states, marked on the copy for `:hover`, `:focus`, `:focus-within` and `:target`.
         let mut marks: HashMap<NodeId, Vec<&'static str>> = HashMap::new();
@@ -6905,6 +6991,9 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             map.push(sid);
             if c.focus == Some(sid) {
                 c.focus_copy = Some(id);
+            }
+            if let Some(ns) = c.src.ns.get(&sid) {
+                dst.ns.insert(id, ns.clone());
             }
             if c.src.tag(sid) == Some("canvas") {
                 c.canvases.push((id, sid));

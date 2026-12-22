@@ -756,6 +756,11 @@ fn paint_items(page: &Page, range: std::ops::Range<usize>, skip: &[(usize, usize
                 let r = rect(*x as f64, *y as f64, *w as f64, *h as f64);
                 NSGraphicsContext::saveGraphicsState_class();
                 rounded(r, *radius as f64).addClip();
+                if let Some(c) = page.pictures.get(src) {
+                    paint_canvas(c, r);
+                    NSGraphicsContext::restoreGraphicsState_class();
+                    continue;
+                }
                 if src.starts_with("canvas:") {
                     if let Some(c) = canvases.get(src) {
                         paint_canvas(c, r);
@@ -828,6 +833,20 @@ fn paint_marks(dirty: NSRect, hits: &(Vec<NSRect>, usize), selection: &[NSRect])
             rounded(*r, 3.0).fill();
         }
     }
+}
+
+/// An SVG picture, drawn by Canard at Retina density, the size it says it is.
+fn svg_image(bytes: &[u8]) -> Option<Retained<NSImage>> {
+    let (w, h, c) = volant_engine::vector::picture(bytes, 2.0)?;
+    let rep = bitmap(c.width, c.height)?;
+    let n = c.width as usize * c.height as usize * 4;
+    if c.pixels.len() < n {
+        return None;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(c.pixels.as_ptr(), rep.bitmapData(), n) };
+    let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(w as f64, h as f64));
+    img.addRepresentation(&rep);
+    Some(img)
 }
 
 /// Draws a `<canvas>`'s display list into its box, scaled from canvas pixels.
@@ -1860,7 +1879,7 @@ fn image_arrived(b: &Browser, src: &str, bytes: Option<Vec<u8>>) {
     if !e.images.contains_key(src) {
         return; // a different article by now
     }
-    let img = bytes.and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d)));
+    let img = bytes.and_then(|d| if volant_engine::vector::sniff(&d) { svg_image(&d) } else { NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d)) });
     let state = match &img {
         Some(i) if i.size().width > 0.0 && i.size().height > 0.0 => ImageState::Ready(i.size().width as f32, i.size().height as f32),
         _ => ImageState::Failed,

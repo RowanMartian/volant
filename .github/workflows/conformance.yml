@@ -32,9 +32,12 @@ jobs:
           git init -q wpt
           cd wpt
           git remote add origin https://github.com/web-platform-tests/wpt.git
-          git sparse-checkout set resources common fonts images html/canvas/resources $(grep -v '^[#!]' ../scripts/wpt/tests.txt | grep .)
+          git sparse-checkout set resources common fonts images html/canvas/resources html/syntax/parsing/resources $(grep -v '^[#!]' ../scripts/wpt/tests.txt | grep .)
           git fetch -q --depth 1 --filter=blob:none origin "$(cat ../scripts/wpt/WPT_COMMIT)"
           git checkout -q FETCH_HEAD
+
+      - name: HTML parser (html5lib tree-construction tests)
+        run: target/release/volant-tools html5lib wpt/html/syntax/parsing/resources --min 1963 | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run it against the baseline
         run: target/release/volant-tools wpt wpt scripts/wpt/tests.txt wpt-results --jobs 4 --baseline scripts/wpt/baseline.tsv --tolerance 25 | tee -a "$GITHUB_STEP_SUMMARY"

@@ -107,12 +107,18 @@ impl volant_engine::Images for Images {
     }
 }
 
-/// Fetches and decodes a picture (PNG only) for `src` as the page wrote it.
+/// Fetches and decodes a picture (PNG or SVG) for `src` as the page wrote it.
 fn load_picture(host: &dyn script::Host, page: &str, src: &str, into: &mut HashMap<String, Bitmap>) {
     let abs = volant_core::url::resolve(page, src).unwrap_or_default();
     if let Some(r) = host.get_for(&abs, page).filter(|r| r.success()) {
         if let Ok((w, h, rgba)) = volant_core::png::decode(&r.body) {
             into.insert(src.to_string(), Bitmap { width: w, height: h, rgba });
+        } else if volant_engine::vector::sniff(&r.body) {
+            // An SVG document, drawn at its natural size.
+            if let Some((_, _, c)) = volant_engine::vector::picture(&r.body, 1.0) {
+                let img = volant_engine::canvas::Image { width: c.width, height: c.height, rgba: c.pixels.clone() };
+                into.insert(src.to_string(), Bitmap { width: c.width, height: c.height, rgba: img.straight() });
+            }
         }
     }
 }

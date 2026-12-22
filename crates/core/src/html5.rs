@@ -8,7 +8,7 @@
 
 mod tok;
 
-use crate::html::{Data, Dom, Node, NodeId, ROOT};
+use crate::html::{Data, Dom, Node, NodeId, FRAGMENT, ROOT};
 use tok::{State, Token, Tokenizer};
 
 pub const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -215,7 +215,7 @@ fn normalize(src: &str) -> std::borrow::Cow<'_, str> {
 
 impl<'a> Tb<'a> {
     fn new(src: &'a str, opts: Options) -> Self {
-        let dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), log: None };
+        let dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None };
         Tb {
             dom,
             ns: vec![Ns::Html],
@@ -280,33 +280,40 @@ impl<'a> Tb<'a> {
     }
 
     fn create(&mut self, name: &str, attrs: &[(String, String)], ns: Ns) -> NodeId {
+        self.create_owned(name.into(), attrs.to_vec(), ns)
+    }
+
+    /// A new element (not yet in the tree) that takes the token's strings.
+    fn create_owned(&mut self, name: Box<str>, attrs: Vec<(String, String)>, ns: Ns) -> NodeId {
         let id = self.dom.nodes.len() as NodeId;
         let mut list: Vec<(Box<str>, String)> = Vec::with_capacity(attrs.len());
         let mut named: Vec<(Box<str>, Box<str>, Option<Box<str>>)> = Vec::new();
         for (k, v) in attrs {
-            let mut k = k.as_str();
+            if ns == Ns::Html {
+                list.push((k.into_boxed_str(), v));
+                continue;
+            }
+            let mut key = k.as_str();
             if ns == Ns::Svg {
-                if let Some((_, fixed)) = SVG_ATTRS.iter().find(|(l, _)| *l == k) {
-                    k = fixed;
+                if let Some((_, fixed)) = SVG_ATTRS.iter().find(|(l, _)| *l == key) {
+                    key = fixed;
                 }
-            } else if ns == Ns::Math && k == "definitionurl" {
-                k = "definitionURL";
+            } else if key == "definitionurl" {
+                key = "definitionURL";
             }
-            if ns != Ns::Html {
-                let foreign = match k {
-                    "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show" | "xlink:title" | "xlink:type" => Some((XLINK_NS, Some("xlink"))),
-                    "xml:lang" | "xml:space" => Some((XML_NS, Some("xml"))),
-                    "xmlns" => Some((XMLNS_NS, None)),
-                    "xmlns:xlink" => Some((XMLNS_NS, Some("xmlns"))),
-                    _ => None,
-                };
-                if let Some((n, p)) = foreign {
-                    named.push((k.into(), n.into(), p.map(Into::into)));
-                }
+            let foreign = match key {
+                "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show" | "xlink:title" | "xlink:type" => Some((XLINK_NS, Some("xlink"))),
+                "xml:lang" | "xml:space" => Some((XML_NS, Some("xml"))),
+                "xmlns" => Some((XMLNS_NS, None)),
+                "xmlns:xlink" => Some((XMLNS_NS, Some("xmlns"))),
+                _ => None,
+            };
+            if let Some((n, p)) = foreign {
+                named.push((key.into(), n.into(), p.map(Into::into)));
             }
-            list.push((k.into(), v.clone()));
+            list.push((key.into(), v));
         }
-        self.dom.nodes.push(Node { parent: id, children: Vec::new(), data: Data::Element { name: name.into(), attrs: list } });
+        self.dom.nodes.push(Node { parent: id, children: Vec::new(), data: Data::Element { name, attrs: list } });
         self.ns.push(ns);
         match ns {
             Ns::Html => {}
@@ -377,24 +384,35 @@ impl<'a> Tb<'a> {
         (target, None)
     }
 
-    fn insert_element(&mut self, t: &Tag, ns: Ns) -> NodeId {
-        let name = if ns == Ns::Svg { SVG_TAGS.iter().find(|(l, _)| *l == t.name).map_or(t.name.as_str(), |(_, f)| *f).to_string() } else { t.name.clone() };
+    fn insert_element(&mut self, t: Tag, ns: Ns) -> NodeId {
+        let name = match ns {
+            Ns::Svg => match SVG_TAGS.iter().find(|(l, _)| *l == t.name) {
+                Some((_, fixed)) => (*fixed).into(),
+                None => t.name.into_boxed_str(),
+            },
+            _ => t.name.into_boxed_str(),
+        };
         let place = self.place(None);
-        let id = self.create(&name, &t.attrs, ns);
+        let id = self.create_owned(name, t.attrs, ns);
         self.insert_at(place, id);
         self.open.push(id);
         id
     }
 
-    fn insert_html(&mut self, t: &Tag) -> NodeId {
+    fn insert_html(&mut self, t: Tag) -> NodeId {
         self.insert_element(t, Ns::Html)
     }
 
     fn insert_named(&mut self, name: &str) -> NodeId {
-        self.insert_html(&Tag { name: name.into(), attrs: Vec::new(), self_closing: false })
+        self.insert_html(Tag { name: name.into(), attrs: Vec::new(), self_closing: false })
     }
 
     fn insert_chars(&mut self, s: &str) {
+        self.insert_text(std::borrow::Cow::Borrowed(s));
+    }
+
+    /// Text at the insertion point, joining a text node just before it.
+    fn insert_text(&mut self, s: std::borrow::Cow<'_, str>) {
         if s.is_empty() {
             return;
         }
@@ -412,11 +430,11 @@ impl<'a> Tb<'a> {
         };
         if let Some(p) = prev {
             if let Data::Text(t) = &mut self.dom.nodes[p as usize].data {
-                t.push_str(s);
+                t.push_str(&s);
                 return;
             }
         }
-        let id = self.new_node(Data::Text(s.to_string()));
+        let id = self.new_node(Data::Text(s.into_owned()));
         self.insert_at((parent, before), id);
     }
 
@@ -521,7 +539,7 @@ impl<'a> Tb<'a> {
 
     // ---------------------------------------- active formatting elements
 
-    fn push_fmt(&mut self, id: NodeId, t: &Tag) {
+    fn push_fmt(&mut self, id: NodeId, t: Tag) {
         let mut same = Vec::new();
         for (i, f) in self.fmt.iter().enumerate().rev() {
             match f {
@@ -536,7 +554,7 @@ impl<'a> Tb<'a> {
         if same.len() >= 3 {
             self.fmt.remove(*same.last().unwrap());
         }
-        self.fmt.push(Fmt::El(id, t.clone()));
+        self.fmt.push(Fmt::El(id, t));
     }
 
     fn reconstruct_fmt(&mut self) {
@@ -553,7 +571,7 @@ impl<'a> Tb<'a> {
         }
         for j in i..self.fmt.len() {
             let Fmt::El(_, t) = self.fmt[j].clone() else { continue };
-            let id = self.insert_html(&t);
+            let id = self.insert_html(t.clone());
             self.fmt[j] = Fmt::El(id, t);
         }
     }
@@ -818,7 +836,7 @@ impl<'a> Tb<'a> {
                 }
                 let ns = self.adjusted_current().map_or(Ns::Html, |n| self.ns[n as usize]);
                 let tag = Tag { name, attrs, self_closing };
-                self.insert_element(&tag, ns);
+                self.insert_element(tag, ns);
                 if self_closing {
                     self.pop();
                 }
@@ -854,7 +872,7 @@ impl<'a> Tb<'a> {
     }
 
     /// Raw text or RCDATA content: the element goes in, the tokenizer switches.
-    fn raw_text(&mut self, t: &Tag, state: State) {
+    fn raw_text(&mut self, t: Tag, state: State) {
         self.insert_html(t);
         self.tok.state = state;
         self.orig = self.mode;
@@ -918,7 +936,7 @@ impl<'a> Tb<'a> {
                 Token::Doctype { .. } => {}
                 Token::Start { ref name, .. } if name == "html" => self.process(InBody, t),
                 Token::Start { name, attrs, self_closing } if name == "head" => {
-                    let id = self.insert_html(&Tag { name, attrs, self_closing });
+                    let id = self.insert_html(Tag { name, attrs, self_closing });
                     self.head = Some(id);
                     self.mode = InHead;
                 }
@@ -964,12 +982,12 @@ impl<'a> Tb<'a> {
                 Token::Doctype { .. } => {}
                 Token::Start { ref name, .. } if name == "html" => self.process(InBody, t),
                 Token::Start { name, attrs, self_closing } if name == "body" => {
-                    self.insert_html(&Tag { name, attrs, self_closing });
+                    self.insert_html(Tag { name, attrs, self_closing });
                     self.frameset_ok = false;
                     self.mode = InBody;
                 }
                 Token::Start { name, attrs, self_closing } if name == "frameset" => {
-                    self.insert_html(&Tag { name, attrs, self_closing });
+                    self.insert_html(Tag { name, attrs, self_closing });
                     self.mode = InFrameset;
                 }
                 Token::Start { ref name, .. }
@@ -1043,7 +1061,7 @@ impl<'a> Tb<'a> {
                 Token::Doctype { .. } => {}
                 Token::Start { ref name, .. } if name == "html" => self.in_body(t),
                 Token::Start { name, attrs, self_closing } if name == "col" => {
-                    self.insert_html(&Tag { name, attrs, self_closing });
+                    self.insert_html(Tag { name, attrs, self_closing });
                     self.pop();
                 }
                 Token::End { ref name } if name == "colgroup" => {
@@ -1060,7 +1078,7 @@ impl<'a> Tb<'a> {
             InTableBody => match t {
                 Token::Start { name, attrs, self_closing } if name == "tr" => {
                     self.clear_to(&["tbody", "tfoot", "thead", "template", "html"]);
-                    self.insert_html(&Tag { name, attrs, self_closing });
+                    self.insert_html(Tag { name, attrs, self_closing });
                     self.mode = InRow;
                 }
                 Token::Start { ref name, .. } if name == "th" || name == "td" => {
@@ -1084,7 +1102,7 @@ impl<'a> Tb<'a> {
             InRow => match t {
                 Token::Start { name, attrs, self_closing } if name == "th" || name == "td" => {
                     self.clear_to(&["tr", "template", "html"]);
-                    self.insert_html(&Tag { name, attrs, self_closing });
+                    self.insert_html(Tag { name, attrs, self_closing });
                     self.mode = InCell;
                     self.fmt.push(Fmt::Marker);
                 }
@@ -1203,7 +1221,7 @@ impl<'a> Tb<'a> {
                     Token::Doctype { .. } => {}
                     Token::Start { ref name, .. } if name == "html" => self.in_body(t),
                     Token::Start { name, attrs, self_closing } if name == "frameset" && !after => {
-                        self.insert_html(&Tag { name, attrs, self_closing });
+                        self.insert_html(Tag { name, attrs, self_closing });
                     }
                     Token::End { ref name } if name == "frameset" && !after => {
                         if self.open.len() > 1 {
@@ -1214,7 +1232,7 @@ impl<'a> Tb<'a> {
                         }
                     }
                     Token::Start { name, attrs, self_closing } if name == "frame" && !after => {
-                        self.insert_html(&Tag { name, attrs, self_closing });
+                        self.insert_html(Tag { name, attrs, self_closing });
                         self.pop();
                     }
                     Token::End { ref name } if name == "html" && after => self.mode = AfterAfterFrameset,
@@ -1344,24 +1362,24 @@ impl<'a> Tb<'a> {
             Token::Doctype { .. } => {}
             Token::Start { ref name, .. } if name == "html" => self.in_body(t),
             Token::Start { name, attrs, self_closing } if matches!(name.as_str(), "base" | "basefont" | "bgsound" | "link" | "meta") => {
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.pop();
             }
-            Token::Start { name, attrs, self_closing } if name == "title" => self.raw_text(&Tag { name, attrs, self_closing }, State::Rcdata),
+            Token::Start { name, attrs, self_closing } if name == "title" => self.raw_text(Tag { name, attrs, self_closing }, State::Rcdata),
             Token::Start { name, attrs, self_closing } if name == "noframes" || name == "style" || (name == "noscript" && self.opts.scripting) => {
-                self.raw_text(&Tag { name, attrs, self_closing }, State::Rawtext)
+                self.raw_text(Tag { name, attrs, self_closing }, State::Rawtext)
             }
             Token::Start { name, attrs, self_closing } if name == "noscript" => {
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.mode = Mode::InHeadNoscript;
             }
-            Token::Start { name, attrs, self_closing } if name == "script" => self.raw_text(&Tag { name, attrs, self_closing }, State::ScriptData),
+            Token::Start { name, attrs, self_closing } if name == "script" => self.raw_text(Tag { name, attrs, self_closing }, State::ScriptData),
             Token::End { ref name } if name == "head" => {
                 self.pop();
                 self.mode = Mode::AfterHead;
             }
             Token::Start { name, attrs, self_closing } if name == "template" => {
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.fmt.push(Fmt::Marker);
                 self.frameset_ok = false;
                 self.mode = Mode::InTemplate;
@@ -1402,12 +1420,12 @@ impl<'a> Tb<'a> {
             Token::Start { name, attrs, self_closing } if name == "caption" => {
                 self.clear_to(&["table", "template", "html"]);
                 self.fmt.push(Fmt::Marker);
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.mode = Mode::InCaption;
             }
             Token::Start { name, attrs, self_closing } if name == "colgroup" => {
                 self.clear_to(&["table", "template", "html"]);
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.mode = Mode::InColumnGroup;
             }
             Token::Start { ref name, .. } if name == "col" => {
@@ -1418,7 +1436,7 @@ impl<'a> Tb<'a> {
             }
             Token::Start { name, attrs, self_closing } if matches!(name.as_str(), "tbody" | "tfoot" | "thead") => {
                 self.clear_to(&["table", "template", "html"]);
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.mode = Mode::InTableBody;
             }
             Token::Start { ref name, .. } if matches!(name.as_str(), "td" | "th" | "tr") => {
@@ -1445,14 +1463,14 @@ impl<'a> Tb<'a> {
             Token::End { ref name } if name == "template" => self.in_head(t),
             Token::Start { ref name, ref attrs, .. } if name == "input" && attrs.iter().any(|(k, v)| k == "type" && v.eq_ignore_ascii_case("hidden")) => {
                 let Token::Start { name, attrs, self_closing } = t else { unreachable!() };
-                self.insert_html(&Tag { name, attrs, self_closing });
+                self.insert_html(Tag { name, attrs, self_closing });
                 self.pop();
             }
             Token::Start { name, attrs, self_closing } if name == "form" => {
                 if self.form.is_some() && !self.template_open() {
                     return;
                 }
-                let id = self.insert_html(&Tag { name, attrs, self_closing });
+                let id = self.insert_html(Tag { name, attrs, self_closing });
                 if !self.template_open() {
                     self.form = Some(id);
                 }
@@ -1476,10 +1494,10 @@ impl<'a> Tb<'a> {
                     return;
                 }
                 self.reconstruct_fmt();
-                if s.chars().any(|c| !is_ws(c)) {
+                if s.bytes().any(|c| !matches!(c, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')) {
                     self.frameset_ok = false;
                 }
-                self.insert_chars(&s);
+                self.insert_text(std::borrow::Cow::Owned(s));
             }
             Token::Comment(c) => self.insert_comment(c, None),
             Token::Doctype { .. } => {}
@@ -1524,24 +1542,24 @@ impl<'a> Tb<'a> {
                 let body = self.open[1];
                 self.detach(body);
                 self.open.truncate(1);
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.mode = Mode::InFrameset;
             }
             "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure"
             | "footer" | "header" | "hgroup" | "main" | "menu" | "nav" | "ol" | "p" | "search" | "section" | "summary" | "ul" => {
                 self.close_p();
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.close_p();
                 if self.current().is_some_and(|c| self.is_one_of(c, HEADINGS)) {
                     self.pop();
                 }
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "pre" | "listing" => {
                 self.close_p();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.skip_lf = true;
                 self.frameset_ok = false;
             }
@@ -1550,7 +1568,7 @@ impl<'a> Tb<'a> {
                     return;
                 }
                 self.close_p();
-                let id = self.insert_html(&t);
+                let id = self.insert_html(t);
                 if !self.template_open() {
                     self.form = Some(id);
                 }
@@ -1571,11 +1589,11 @@ impl<'a> Tb<'a> {
                     }
                 }
                 self.close_p();
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "plaintext" => {
                 self.close_p();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.tok.state = State::Plaintext;
             }
             "button" => {
@@ -1584,7 +1602,7 @@ impl<'a> Tb<'a> {
                     self.pop_until(&["button"]);
                 }
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.frameset_ok = false;
             }
             "a" => {
@@ -1607,13 +1625,13 @@ impl<'a> Tb<'a> {
                     self.remove_from_stack(a);
                 }
                 self.reconstruct_fmt();
-                let id = self.insert_html(&t);
-                self.push_fmt(id, &t);
+                let id = self.insert_html(t.clone());
+                self.push_fmt(id, t);
             }
             "b" | "big" | "code" | "em" | "font" | "i" | "s" | "small" | "strike" | "strong" | "tt" | "u" => {
                 self.reconstruct_fmt();
-                let id = self.insert_html(&t);
-                self.push_fmt(id, &t);
+                let id = self.insert_html(t.clone());
+                self.push_fmt(id, t);
             }
             "nobr" => {
                 self.reconstruct_fmt();
@@ -1623,12 +1641,12 @@ impl<'a> Tb<'a> {
                     }
                     self.reconstruct_fmt();
                 }
-                let id = self.insert_html(&t);
-                self.push_fmt(id, &t);
+                let id = self.insert_html(t.clone());
+                self.push_fmt(id, t);
             }
             "applet" | "marquee" | "object" => {
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.fmt.push(Fmt::Marker);
                 self.frameset_ok = false;
             }
@@ -1636,13 +1654,13 @@ impl<'a> Tb<'a> {
                 if !self.quirks {
                     self.close_p();
                 }
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.frameset_ok = false;
                 self.mode = Mode::InTable;
             }
             "area" | "br" | "embed" | "img" | "keygen" | "wbr" => {
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.pop();
                 self.frameset_ok = false;
             }
@@ -1654,14 +1672,14 @@ impl<'a> Tb<'a> {
                     self.pop_until(&["select"]);
                 }
                 self.reconstruct_fmt();
-                self.insert_html(&t);
-                self.pop();
                 if !attr(&t, "type").is_some_and(|v| v.eq_ignore_ascii_case("hidden")) {
                     self.frameset_ok = false;
                 }
+                self.insert_html(t);
+                self.pop();
             }
             "param" | "source" | "track" => {
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.pop();
             }
             "hr" => {
@@ -1669,13 +1687,13 @@ impl<'a> Tb<'a> {
                 if self.in_scope("select", Scope::Default) {
                     self.generate_implied_end(None);
                 }
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.pop();
                 self.frameset_ok = false;
             }
             "image" => self.body_start(Tag { name: "img".into(), ..t }),
             "textarea" => {
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.skip_lf = true;
                 self.tok.state = State::Rcdata;
                 self.orig = self.mode;
@@ -1686,14 +1704,14 @@ impl<'a> Tb<'a> {
                 self.close_p();
                 self.reconstruct_fmt();
                 self.frameset_ok = false;
-                self.raw_text(&t, State::Rawtext);
+                self.raw_text(t, State::Rawtext);
             }
             "iframe" => {
                 self.frameset_ok = false;
-                self.raw_text(&t, State::Rawtext);
+                self.raw_text(t, State::Rawtext);
             }
-            "noembed" => self.raw_text(&t, State::Rawtext),
-            "noscript" if self.opts.scripting => self.raw_text(&t, State::Rawtext),
+            "noembed" => self.raw_text(t, State::Rawtext),
+            "noscript" if self.opts.scripting => self.raw_text(t, State::Rawtext),
             "select" => {
                 if self.context_is("select") {
                     return;
@@ -1703,7 +1721,7 @@ impl<'a> Tb<'a> {
                     return;
                 }
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
                 self.frameset_ok = false;
             }
             "optgroup" | "option" => {
@@ -1713,32 +1731,33 @@ impl<'a> Tb<'a> {
                     self.pop();
                 }
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "rb" | "rtc" => {
                 if self.in_scope("ruby", Scope::Default) {
                     self.generate_implied_end(None);
                 }
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "rp" | "rt" => {
                 if self.in_scope("ruby", Scope::Default) {
                     self.generate_implied_end(Some("rtc"));
                 }
-                self.insert_html(&t);
+                self.insert_html(t);
             }
             "math" | "svg" => {
                 self.reconstruct_fmt();
                 let ns = if n == "math" { Ns::Math } else { Ns::Svg };
-                self.insert_element(&t, ns);
-                if t.self_closing {
+                let self_closing = t.self_closing;
+                self.insert_element(t, ns);
+                if self_closing {
                     self.pop();
                 }
             }
             "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => {}
             _ => {
                 self.reconstruct_fmt();
-                self.insert_html(&t);
+                self.insert_html(t);
             }
         }
     }
@@ -1898,7 +1917,22 @@ impl<'a> Tb<'a> {
         }
     }
 
+    /// Moves each template's children into its contents fragment.
+    fn split_templates(&mut self) {
+        let templates: Vec<NodeId> = (0..self.dom.nodes.len() as NodeId).filter(|&n| self.is(n, "template")).collect();
+        for t in templates {
+            let f = self.new_node(Data::Element { name: FRAGMENT.into(), attrs: Vec::new() });
+            let kids = std::mem::take(&mut self.dom.nodes[t as usize].children);
+            for &k in &kids {
+                self.dom.nodes[k as usize].parent = f;
+            }
+            self.dom.nodes[f as usize].children = kids;
+            self.dom.contents.insert(t, f);
+        }
+    }
+
     fn finish(mut self, fragment: bool) -> Dom {
+        self.split_templates();
         if self.dom.nodes.iter().any(|n| matches!(&n.data, Data::Element { name, .. } if &**name == "selectedcontent")) {
             self.fill_selectedcontent();
         }
@@ -1926,6 +1960,9 @@ fn renumber(mut dom: Dom) -> Dom {
         for &c in dom.nodes[id as usize].children.iter().rev() {
             stack.push(c);
         }
+        if let Some(&f) = dom.contents.get(&id) {
+            stack.push(f);
+        }
     }
     let in_order = order.iter().enumerate().all(|(i, &id)| i as NodeId == id);
     if in_order && order.len() == n {
@@ -1947,7 +1984,8 @@ fn renumber(mut dom: Dom) -> Dom {
     }
     let ns = dom.ns.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], v)).collect();
     let attr_ns = dom.attr_ns.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], v)).collect();
-    Dom { nodes, ns, attr_ns, log: None }
+    let contents = dom.contents.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], map[v as usize])).collect();
+    Dom { nodes, ns, attr_ns, contents, log: None }
 }
 
 /// Whether a doctype puts the document in quirks mode (13.2.6.4.1; limited quirks isn't kept apart).
@@ -2028,7 +2066,8 @@ pub fn tree_dump(dom: &Dom) -> String {
                 if template {
                     out.push_str(&format!("| {pad}  content\n"));
                 }
-                for &c in dom.children(id) {
+                let kids = dom.contents.get(&id).map_or(dom.children(id), |&f| dom.children(f));
+                for &c in kids {
                     walk(dom, c, depth + 1 + template as usize, out);
                 }
                 return;

@@ -23,6 +23,8 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _n: &NSNotification) {
             let me: Retained<Delegate> = unsafe { Retained::retain(self as *const Self as *mut Self) }.expect("delegate");
+            // Pictures layout draws (inline SVG) at Retina density; sharp on any screen.
+            volant_engine::vector::set_scale(2.0);
             super::start(me, self.mtm());
         }
 

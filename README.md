@@ -30,7 +30,9 @@ assets/       Volant's own pages (volant://) and the scripts the blocker injects
 **volant-core** (no dependencies)
 - `omnibox`, `search`, `fuzzy`: address/search classification and the command bar's ranking.
 - `history`: an append-only log plus an in-memory frecency index; under 1 ms per keystroke at 100k pages.
-- `html`, `reader`: an HTML tokenizer/tree builder and article extraction (590 KB page: 4 ms parse, 8 ms extract).
+- `html`, `html5`, `reader`: the HTML Standard's tokenizer and tree builder (every insertion mode, the adoption
+  agency, foreign content, templates, fragment parsing; 99.5% of the html5lib tree-construction tests) and article
+  extraction.
 - `ublock`: the filter compiler described below.
 - `tabs`, `store`, `json`: the tab model with sleep and restore, settings and favourites as plain text, JSON in and out.
 - `http`: an HTTP/1.1 client over a pluggable transport: redirects (never HTTPS→HTTP), chunked, gzip, 1xx, size limits,
@@ -95,6 +97,12 @@ system), `get/putImageData`, `toDataURL`, `Path2D` (with SVG path data), `isPoin
 `createImageBitmap` and `measureText` are there too. Text in a web font Canard has the file for is drawn from the
 font's own outlines: `sfnt.rs` reads TrueType, OpenType and WOFF files (character maps, advances, kerning, simple
 and compound glyphs), and `FontFace`/`document.fonts` load them. Other text comes from the system's fonts.
+
+**Inline SVG** is drawn with the same rasteriser (`vector.rs`): paths and basic shapes, groups, nested `svg`s,
+`<use>` of symbols, transforms, the viewBox with `preserveAspectRatio`, fill and stroke from presentation attributes
+and the CSS cascade (`currentColor`, opacities, rules, caps, joins), linear and radial gradients, clip paths and
+text with `<tspan>`s and `text-anchor`. SVG files shown by `<img>` go the same way, and `getBBox`/`getTotalLength`
+measure geometry for scripts.
 
 **Colours** follow CSS Color 4 and 5 to the letter (`color.rs`): legacy and modern `rgb()`/`hsl()` syntax, `hwb()`,
 `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` in nine colour spaces, and `color-mix()` (premultiplied, with hue

@@ -86,6 +86,8 @@ pub struct Page {
     /// Boxes that move as the page scrolls (`position: fixed` and `sticky`),
     /// drawn over the rest. Their items, hits and links are ranges of the lists above.
     pub layers: Vec<Layer>,
+    /// Pictures layout drew (inline `<svg>`s), by the `src` of their images.
+    pub pictures: HashMap<String, std::sync::Arc<crate::canvas::Canvas>>,
 }
 
 /// A fixed or sticky box: what of the page it is, and how it moves with scrolling.
@@ -263,8 +265,33 @@ fn needs_box(s: &Style) -> bool {
     s.background.a > 0 || s.padding.iter().any(|p| px(*p)) || px(s.margin[1]) || px(s.margin[3]) || s.border_width.iter().any(|w| *w > 0.0)
 }
 
+/// An outermost `<svg>`: laid out as a replaced box (its drawing isn't painted yet).
+fn outer_svg(dom: &Dom, id: NodeId) -> bool {
+    let svg_ns = |n: NodeId| dom.ns.get(&n).and_then(|v| v.0.as_deref()) == Some(volant_core::html5::SVG_NS);
+    dom.tag(id) == Some("svg") && svg_ns(id) && !svg_ns(dom.parent(id))
+}
+
+/// Elements drawn as a picture rather than laid out from their children.
+fn replaced_el(dom: &Dom, id: NodeId) -> bool {
+    matches!(dom.tag(id), Some("img" | "canvas")) || outer_svg(dom, id)
+}
+
 impl Builder<'_> {
     fn img(&self, id: NodeId) -> Img {
+        if outer_svg(self.dom, id) {
+            // Its size from width and height, the missing one from the viewBox's ratio.
+            let (w, h) = (px_attr(self.dom, id, "width"), px_attr(self.dom, id, "height"));
+            let vb: Vec<f32> = self.dom.attr(id, "viewBox").unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter_map(|v| v.parse().ok()).collect();
+            let ratio = (vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0).then(|| vb[3] / vb[2]);
+            let (attr_w, attr_h) = match (w, h, ratio) {
+                (Some(w), None, Some(r)) => (Some(w), Some(w * r)),
+                (None, Some(h), Some(r)) => (Some(h / r), Some(h)),
+                // Unsized and without a ratio: a replaced element's 300 x 150.
+                (None, None, None) => (Some(300.0), Some(150.0)),
+                (w, h, _) => (w, h),
+            };
+            return Img { src: format!("svg:{id}"), attr_w, attr_h };
+        }
         if self.dom.tag(id) == Some("canvas") {
             // A canvas is a picture of what the page drew (300 x 150 unless sized).
             return Img { src: crate::canvas::src_for(id), attr_w: px_attr(self.dom, id, "width").or(Some(300.0)), attr_h: px_attr(self.dom, id, "height").or(Some(150.0)) };
@@ -383,7 +410,7 @@ impl Builder<'_> {
     }
 
     fn block(&mut self, id: NodeId, ordinal: usize) -> BlockBox {
-        if matches!(self.dom.tag(id), Some("img" | "canvas")) {
+        if replaced_el(self.dom, id) {
             return BlockBox { node: id, ordinal, kind: BoxKind::Image(self.img(id)), children: Vec::new(), abs: Vec::new() };
         }
         match self.styles[id as usize].display {
@@ -491,7 +518,7 @@ impl Builder<'_> {
 
     /// A row, cell or the like.
     fn table_part(&self, id: NodeId) -> bool {
-        self.display_of(id).is_some_and(is_table_part) && !matches!(self.dom.tag(id), Some("img" | "canvas"))
+        self.display_of(id).is_some_and(is_table_part) && !replaced_el(self.dom, id)
     }
 
     /// A style for an anonymous box inside `parent`.
@@ -677,7 +704,7 @@ impl Builder<'_> {
                     run.push(Inline::Float(Box::new(b)));
                     return;
                 }
-                if matches!(tag, Some("img" | "canvas")) && matches!(s.display, Display::Inline | Display::InlineBlock) {
+                if replaced_el(self.dom, id) && matches!(s.display, Display::Inline | Display::InlineBlock) {
                     run.push(Inline::Image { node: id, img: self.img(id), link });
                     return;
                 }
@@ -1018,6 +1045,7 @@ struct Ctx<'a> {
     styles: &'a [Style],
     fonts: &'a dyn Fonts,
     images: &'a dyn Images,
+    pictures: std::cell::RefCell<HashMap<String, std::sync::Arc<crate::canvas::Canvas>>>,
     hrefs: Vec<String>,
     items: Vec<Item>,
     links: Vec<Link>,
@@ -1159,6 +1187,19 @@ impl<'r> Ctx<'_> {
     /// An image drawn in a w x h box, as `object-fit` and `object-position` place it
     /// (clipped to the box where it spills out).
     fn image_items(&self, s: &Style, x: f32, y: f32, w: f32, h: f32, src: &str) -> Vec<Item> {
+        if let Some(id) = src.strip_prefix("svg:").and_then(|n| n.parse::<NodeId>().ok()) {
+            // Drawn now, at its box's size (in device pixels).
+            let k = crate::vector::scale();
+            let (pw, ph) = ((w * k).round() as u32, (h * k).round() as u32);
+            let drawn = self.pictures.borrow().get(src).is_some_and(|c| (c.width, c.height) == (pw, ph));
+            if drawn {
+                return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
+            }
+            if let Some(c) = crate::vector::draw(self.dom, id, pw, ph, self.styles) {
+                self.pictures.borrow_mut().insert(src.to_string(), std::sync::Arc::new(c));
+            }
+            return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
+        }
         let natural = if s.object_fit == Fit::Fill || src.starts_with("canvas:") { None } else { self.images.size(src).filter(|(nw, nh)| *nw > 0.0 && *nh > 0.0) };
         let Some((nw, nh)) = natural else {
             return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
@@ -3869,7 +3910,7 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
         (_, Some(b)) if painted(b) => b,
         _ => NodeId::MAX,
     };
-    let mut ctx = Ctx { styles: &all, fonts, images, hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
+    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
     // The canvas takes the root's background, or else the body's.
     let background = styles.get(canvas_node as usize).map(|s| s.background).filter(|c| c.a > 0).unwrap_or(Color::rgb(255, 255, 255));
     let height = ctx.block(&root, 0.0, 0.0, width, Opts { bfc: true, ..Default::default() });
@@ -3898,7 +3939,7 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
     }
     let items = stack(ctx.items, &ctx.segs, &mut layers);
     layers.sort_by_key(|l| l.items.0);
-    Page { width, height, background, items, links: ctx.links, hits: ctx.hits, layers }
+    Page { width, height, background, items, links: ctx.links, hits: ctx.hits, layers, pictures: ctx.pictures.into_inner() }
 }
 
 /// Where each table cell sits: the number of columns, and for each row its cells'

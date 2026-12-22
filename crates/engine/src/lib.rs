@@ -30,6 +30,7 @@ pub mod select;
 pub mod sfnt;
 pub mod style;
 pub mod svg;
+pub mod vector;
 
 pub use fonts::{ApproxFonts, Font, Fonts};
 pub use layout::{After, Hit, Images, Item, Link, NoImages, Page};

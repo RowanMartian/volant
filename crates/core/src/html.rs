@@ -1,11 +1,5 @@
-//! A from-scratch HTML parser: tokenizer and tree builder in one pass.
-//!
-//! It is built for reading pages, not running them: it produces a document
-//! tree from real-world HTML (unclosed `<p>` and `<li>`, entities, void
-//! elements, raw text in `<script>`), throws away what reading never needs
-//! (comments, script and style bodies), and does it in a single linear scan
-//! with one allocation per node. It is not a full HTML5 tree builder (no
-//! adoption agency, no foreign content), which reading doesn't need either.
+//! The document tree every part of Volant works on, and the entry points
+//! that build one from HTML (with the spec parser in [`crate::html5`]).
 
 pub type NodeId = u32;
 
@@ -41,6 +35,9 @@ pub struct Dom {
     /// Attributes with a namespace (`setAttributeNS`, XML's prefixed ones):
     /// per element, (qualified name, namespace, prefix). Others have none.
     pub attr_ns: std::collections::HashMap<NodeId, Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
+    /// Each `<template>`'s contents: a detached `#document-fragment` element
+    /// holding what was parsed inside it (the template itself has no children).
+    pub contents: std::collections::HashMap<NodeId, NodeId>,
     /// Changes to the tree, recorded while this is on (scripts' live ranges
     /// and mutation observers read them).
     pub log: Option<Vec<Change>>,
@@ -60,17 +57,8 @@ pub enum Change {
 }
 
 pub const ROOT: NodeId = 0;
-
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param", "keygen"];
-/// Elements whose content is raw text up to the matching end tag.
-const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript", "template", "svg", "math"];
-/// Raw elements whose text is worth keeping.
-const KEEP_RAW: &[&str] = &["title", "textarea", "style"];
-/// Starting one of these closes an open `<p>`.
-const CLOSES_P: &[&str] = &[
-    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
-    "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul", "li", "dd", "dt",
-];
+/// The name of the element that stands for a document fragment.
+pub const FRAGMENT: &str = "#document-fragment";
 
 impl Dom {
     pub fn tag(&self, id: NodeId) -> Option<&str> {
@@ -119,360 +107,28 @@ impl Dom {
     }
 }
 
-struct Builder {
-    nodes: Vec<Node>,
-    stack: Vec<NodeId>,
-}
-
-impl Builder {
-    fn current(&self) -> NodeId {
-        *self.stack.last().unwrap_or(&ROOT)
-    }
-
-    fn add(&mut self, data: Data) -> NodeId {
-        let parent = self.current();
-        let id = self.nodes.len() as NodeId;
-        self.nodes.push(Node { parent, children: Vec::new(), data });
-        self.nodes[parent as usize].children.push(id);
-        id
-    }
-
-    fn text(&mut self, s: &str) {
-        if s.is_empty() {
-            return;
-        }
-        let parent = self.current();
-        if let Some(&last) = self.nodes[parent as usize].children.last() {
-            if let Data::Text(t) = &mut self.nodes[last as usize].data {
-                decode_into(s, t);
-                return;
-            }
-        }
-        let mut t = String::with_capacity(s.len());
-        decode_into(s, &mut t);
-        self.add(Data::Text(t));
-    }
-
-    fn open_name(&self, i: usize) -> &str {
-        match &self.nodes[self.stack[i] as usize].data {
-            Data::Element { name, .. } => name,
-            _ => "",
-        }
-    }
-
-    /// Pops up to and including the nearest open `name`, if it's open
-    /// within the given boundary elements.
-    fn close(&mut self, name: &str, boundary: &[&str]) -> bool {
-        for i in (0..self.stack.len()).rev() {
-            let n = self.open_name(i);
-            if n == name {
-                self.stack.truncate(i);
-                return true;
-            }
-            if boundary.contains(&n) {
-                return false;
-            }
-        }
-        false
-    }
-
-    /// The implied end tags HTML relies on (`<p>a<p>b`, `<li>a<li>b`, ...).
-    fn implied_ends(&mut self, name: &str) {
-        const SCOPE: &[&str] = &["table", "td", "th", "button", "html", "body", "object", "marquee", "template"];
-        if CLOSES_P.contains(&name) {
-            self.close("p", SCOPE);
-        }
-        match name {
-            "li" => {
-                self.close("li", &["ul", "ol", "menu", "table", "body"]);
-            }
-            "dt" | "dd" => {
-                if !self.close("dd", &["dl", "table", "body"]) {
-                    self.close("dt", &["dl", "table", "body"]);
-                }
-            }
-            "tr" => {
-                self.close("tr", &["table", "tbody", "thead", "tfoot"]);
-            }
-            "td" | "th" => {
-                if !self.close("td", &["tr", "table"]) {
-                    self.close("th", &["tr", "table"]);
-                }
-            }
-            "tbody" | "thead" | "tfoot" => {
-                for t in ["tbody", "thead", "tfoot"] {
-                    self.close(t, &["table"]);
-                }
-            }
-            "option" => {
-                self.close("option", &["select", "datalist", "optgroup"]);
-            }
-            "a" => {
-                // Links don't nest.
-                self.close("a", &["p", "div", "li", "td", "body"]);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    let first = needle[0].to_ascii_lowercase();
-    let mut i = from;
-    while i + needle.len() <= hay.len() {
-        let j = hay[i..hay.len() - needle.len() + 1].iter().position(|b| b.to_ascii_lowercase() == first)? + i;
-        if hay[j..j + needle.len()].eq_ignore_ascii_case(needle) {
-            return Some(j);
-        }
-        i = j + 1;
-    }
-    None
-}
-
-/// A doctype's name and identifiers, from what follows `<!DOCTYPE`.
-fn doctype(rest: &str) -> Data {
-    let rest = rest.trim_start();
-    let name_end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
-    let name = rest[..name_end].to_ascii_lowercase();
-    let mut after = rest[name_end..].trim_start();
-    // A quoted identifier: its text and how much of `s` it took.
-    let quoted = |s: &str| -> Option<(String, usize)> {
-        let t = s.trim_start();
-        let lead = s.len() - t.len();
-        let q = t.chars().next().filter(|&c| c == '"' || c == '\'')?;
-        let end = t[1..].find(q)?;
-        Some((t[1..1 + end].to_string(), lead + end + 2))
-    };
-    let (mut public_id, mut system_id) = (String::new(), String::new());
-    if after.len() >= 6 && after[..6].eq_ignore_ascii_case("public") {
-        after = &after[6..];
-        if let Some((p, used)) = quoted(after) {
-            public_id = p;
-            after = &after[used..];
-            if let Some((sy, _)) = quoted(after) {
-                system_id = sy;
-            }
-        }
-    } else if after.len() >= 6 && after[..6].eq_ignore_ascii_case("system") {
-        if let Some((sy, _)) = quoted(&after[6..]) {
-            system_id = sy;
-        }
-    }
-    Data::Doctype { name: name.into(), public_id, system_id }
-}
-
-/// Parses a whole document.
+/// Parses a whole document for reading, as a browser with scripting off
+/// would (`<noscript>` content is markup), leaving out what only scripts
+/// see: comments, the doctype and `<script>` text.
 pub fn parse(html: &str) -> Dom {
-    parse_opts(html, false)
+    crate::html5::parse(html, crate::html5::Options { scripting: false, keep_all: false })
 }
 
-/// Like [`parse`], but keeps the text of `<script>` elements (for running them).
+/// Parses a whole document for running it: scripting on, everything kept.
 pub fn parse_with_scripts(html: &str) -> Dom {
-    parse_opts(html, true)
+    crate::html5::parse(html, crate::html5::Options { scripting: true, keep_all: true })
 }
 
-fn parse_opts(html: &str, scripts: bool) -> Dom {
-    let bytes = html.as_bytes();
-    let mut b = Builder { nodes: Vec::with_capacity(html.len() / 40 + 16), stack: Vec::with_capacity(64) };
-    b.nodes.push(Node { parent: ROOT, children: Vec::new(), data: Data::Document });
-    let mut i = 0usize;
-    let n = bytes.len();
-    while i < n {
-        // Text up to the next tag.
-        let lt = memchr(b'<', &bytes[i..]).map(|p| p + i).unwrap_or(n);
-        if lt > i {
-            b.text(&html[i..lt]);
-        }
-        i = lt;
-        if i >= n {
-            break;
-        }
-        let rest = &bytes[i..];
-        if rest.starts_with(b"<!--") {
-            // `<!-->` and `<!--->` are empty comments.
-            let (body_end, end) = if rest[4..].starts_with(b">") {
-                (i + 4, i + 5)
-            } else if rest[4..].starts_with(b"->") {
-                (i + 4, i + 6)
-            } else {
-                match find(bytes, i + 4, b"-->") {
-                    Some(p) => (p, p + 3),
-                    None => (n, n),
-                }
-            };
-            if scripts {
-                b.add(Data::Comment(html[i + 4..body_end].to_string()));
-            }
-            i = end;
-            continue;
-        }
-        if rest.len() > 1 && (rest[1] == b'!' || rest[1] == b'?') {
-            let end = memchr(b'>', &bytes[i..]).map(|p| p + i).unwrap_or(n);
-            if scripts {
-                let inner = &html[i + 2..end];
-                if rest[1] == b'!' && inner.len() >= 7 && inner[..7].eq_ignore_ascii_case("doctype") {
-                    if b.nodes.iter().all(|n| !matches!(n.data, Data::Doctype { .. } | Data::Element { .. })) {
-                        b.add(doctype(&inner[7..]));
-                    }
-                } else {
-                    // Anything else is a bogus comment (`<?xml …>` keeps its `?`).
-                    b.add(Data::Comment(html[i + if rest[1] == b'?' { 1 } else { 2 }..end].to_string()));
-                }
-            }
-            i = (end + 1).min(n);
-            continue;
-        }
-        if rest.len() > 2 && rest[1] == b'/' && rest[2].is_ascii_alphabetic() {
-            let (name, end) = read_name(html, i + 2);
-            i = memchr(b'>', &bytes[end..]).map(|p| p + end + 1).unwrap_or(n);
-            match name.as_str() {
-                "p" if !b.stack.iter().any(|&s| matches!(&b.nodes[s as usize].data, Data::Element { name, .. } if &**name == "p")) => {
-                    // `</p>` with no open <p> means an empty paragraph.
-                    b.add(Data::Element { name: "p".into(), attrs: Vec::new() });
-                }
-                "br" => {
-                    b.add(Data::Element { name: "br".into(), attrs: Vec::new() });
-                }
-                _ => {
-                    b.close(&name, &[]);
-                }
-            }
-            continue;
-        }
-        if rest.len() > 1 && rest[1].is_ascii_alphabetic() {
-            let (name, mut j) = read_name(html, i + 1);
-            let mut attrs: Vec<(Box<str>, String)> = Vec::new();
-            let mut self_closing = false;
-            // Attributes.
-            loop {
-                while j < n && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j >= n {
-                    break;
-                }
-                match bytes[j] {
-                    b'>' => {
-                        j += 1;
-                        break;
-                    }
-                    b'/' => {
-                        self_closing = true;
-                        j += 1;
-                        continue;
-                    }
-                    _ => {}
-                }
-                self_closing = false;
-                let ks = j;
-                while j < n && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'=' | b'>' | b'/') {
-                    j += 1;
-                }
-                if j == ks {
-                    j += 1; // stray character such as a lone quote
-                    continue;
-                }
-                let key = html[ks..j].to_ascii_lowercase();
-                while j < n && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let mut value = String::new();
-                if j < n && bytes[j] == b'=' {
-                    j += 1;
-                    while j < n && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if j < n && (bytes[j] == b'"' || bytes[j] == b'\'') {
-                        let q = bytes[j];
-                        let vs = j + 1;
-                        let ve = memchr(q, &bytes[vs..]).map(|p| p + vs).unwrap_or(n);
-                        decode_into(&html[vs..ve], &mut value);
-                        j = (ve + 1).min(n);
-                    } else {
-                        let vs = j;
-                        while j < n && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
-                            j += 1;
-                        }
-                        decode_into(&html[vs..j], &mut value);
-                    }
-                }
-                if !attrs.iter().any(|(k, _)| **k == *key) {
-                    attrs.push((key.into_boxed_str(), value));
-                }
-            }
-            i = j;
-            b.implied_ends(&name);
-            if RAW.contains(&name.as_str()) {
-                let close = format!("</{name}");
-                let end = find_ci(bytes, i, close.as_bytes()).unwrap_or(n);
-                let script = scripts && name == "script";
-                let keep = KEEP_RAW.contains(&name.as_str()) || script;
-                let id = b.add(Data::Element { name: name.clone().into_boxed_str(), attrs });
-                if keep && end > i {
-                    let mut t = String::new();
-                    if script {
-                        t.push_str(&html[i..end]); // script text isn't entity-decoded
-                    } else {
-                        decode_into(&html[i..end], &mut t);
-                    }
-                    let tid = b.nodes.len() as NodeId;
-                    b.nodes.push(Node { parent: id, children: Vec::new(), data: Data::Text(t) });
-                    b.nodes[id as usize].children.push(tid);
-                }
-                i = memchr(b'>', &bytes[end.min(n)..]).map(|p| p + end + 1).unwrap_or(n);
-                continue;
-            }
-            let void = VOID.contains(&name.as_str());
-            let id = b.add(Data::Element { name: name.into_boxed_str(), attrs });
-            if !void && !self_closing {
-                b.stack.push(id);
-            }
-            continue;
-        }
-        // A lone `<` is text.
-        b.text("<");
-        i += 1;
-    }
-    Dom { nodes: b.nodes, ns: Default::default(), attr_ns: Default::default(), log: None }
-}
-
-fn read_name(html: &str, start: usize) -> (String, usize) {
-    let bytes = html.as_bytes();
-    let mut j = start;
-    while j < bytes.len() && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'>' | b'/') {
-        j += 1;
-    }
-    (html[start..j].to_ascii_lowercase(), j)
+/// Parses `html` as the content of an element named `context` (in namespace
+/// `ns`, HTML when None), as `innerHTML` does: the nodes are the root's children.
+pub fn parse_fragment(html: &str, context: &str, ns: Option<&str>) -> Dom {
+    crate::html5::parse_fragment(html, context, ns, crate::html5::Options { scripting: true, keep_all: true })
 }
 
 fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
     hay.iter().position(|&b| b == needle)
 }
 
-fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    if from >= hay.len() {
-        return None;
-    }
-    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
-}
-
-/// The named character references that actually show up in articles.
-pub(crate) const ENTITIES: &[(&str, &str)] = &[
-    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", "\u{a0}"), ("mdash", "—"), ("ndash", "–"),
-    ("hellip", "…"), ("rsquo", "’"), ("lsquo", "‘"), ("rdquo", "”"), ("ldquo", "“"), ("laquo", "«"), ("raquo", "»"), ("copy", "©"),
-    ("reg", "®"), ("trade", "™"), ("middot", "·"), ("bull", "•"), ("times", "×"), ("divide", "÷"), ("euro", "€"), ("pound", "£"),
-    ("yen", "¥"), ("cent", "¢"), ("deg", "°"), ("plusmn", "±"), ("frac12", "½"), ("frac14", "¼"), ("frac34", "¾"), ("sect", "§"),
-    ("para", "¶"), ("shy", "\u{ad}"), ("zwj", "\u{200d}"), ("zwnj", "\u{200c}"), ("thinsp", "\u{2009}"), ("ensp", "\u{2002}"),
-    ("emsp", "\u{2003}"), ("prime", "′"), ("Prime", "″"), ("larr", "←"), ("rarr", "→"), ("uarr", "↑"), ("darr", "↓"), ("hearts", "♥"),
-    ("eacute", "é"), ("egrave", "è"), ("aacute", "á"), ("agrave", "à"), ("ouml", "ö"), ("uuml", "ü"), ("auml", "ä"), ("szlig", "ß"),
-    ("ccedil", "ç"), ("ntilde", "ñ"), ("iacute", "í"), ("oacute", "ó"), ("uacute", "ú"), ("Eacute", "É"), ("minus", "−"), ("le", "≤"),
-    ("ge", "≥"), ("ne", "≠"), ("asymp", "≈"), ("infin", "∞"), ("alpha", "α"), ("beta", "β"), ("pi", "π"), ("mu", "μ"),
-];
-
-/// Appends `s` to `out`, decoding character references.
 pub fn decode_into(s: &str, out: &mut String) {
     let bytes = s.as_bytes();
     let mut last = 0;
@@ -490,7 +146,7 @@ pub fn decode_into(s: &str, out: &mut String) {
                     out.push(c);
                     decoded = true;
                 }
-            } else if let Some((_, v)) = ENTITIES.iter().find(|(k, _)| *k == name) {
+            } else if let Some(v) = crate::entities::named(name) {
                 out.push_str(v);
                 decoded = true;
             }
@@ -548,10 +204,13 @@ mod tests {
         }
     }
 
+    /// The body's content as `(tag children)` lists.
     fn shape(html: &str) -> String {
         let d = parse(html);
         let mut s = String::new();
-        outline(&d, ROOT, &mut s);
+        for &c in d.children(d.find("body").unwrap()) {
+            outline(&d, c, &mut s);
+        }
         s
     }
 
@@ -560,7 +219,7 @@ mod tests {
         assert_eq!(shape("<p>a<p>b"), "(p a)(p b)");
         assert_eq!(shape("<ul><li>a<li>b</ul>"), "(ul (li a) (li b))");
         assert_eq!(shape("<p>a<div>b</div>"), "(p a)(div b)");
-        assert_eq!(shape("<table><tr><td>1<td>2<tr><td>3</table>"), "(table (tr (td 1) (td 2)) (tr (td 3)))");
+        assert_eq!(shape("<table><tr><td>1<td>2<tr><td>3</table>"), "(table (tbody (tr (td 1) (td 2)) (tr (td 3))))");
         assert_eq!(shape("<b>x</i>y</b>"), "(b xy)");
     }
 

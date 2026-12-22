@@ -282,6 +282,25 @@ pub enum Transform {
     Capitalize,
 }
 
+/// An SVG painting property the cascade gave an element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgProp {
+    pub name: &'static str,
+    pub value: Box<str>,
+    /// Set on this element (not inherited): it beats the element's presentation attributes.
+    pub own: bool,
+}
+
+/// The SVG painting properties that inherit, as `Style::svg` keeps them.
+pub const SVG_PROPS: [&str; 12] = ["fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "fill-rule", "stroke-linecap", "stroke-linejoin", "stop-color", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit"];
+
+impl Style {
+    /// An SVG painting property's value, and whether it was set on this element.
+    pub fn svg_prop(&self, name: &str) -> Option<(&str, bool)> {
+        self.svg.as_ref()?.iter().find(|p| p.name == name).map(|p| (&*p.value, p.own))
+    }
+}
+
 /// Every property the engine lays out with, resolved to numbers where it can be.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
@@ -413,6 +432,8 @@ pub struct Style {
     pub min_height: Len,
     /// Custom properties (`--name`), inherited.
     pub vars: Rc<HashMap<String, String>>,
+    /// SVG painting properties (`fill`, `stroke` and the like), as written; inherited.
+    pub svg: Option<Rc<Vec<SvgProp>>>,
     // Flexbox and grid containers.
     pub column: bool,
     pub reverse: bool,
@@ -526,6 +547,7 @@ impl Default for Style {
             max_kw: None,
             min_height: Len::Auto,
             vars: Rc::new(HashMap::new()),
+            svg: None,
             column: false,
             reverse: false,
             wrap: false,
@@ -572,7 +594,7 @@ col { display: table-column }
 thead { display: table-header-group }
 tfoot { display: table-footer-group }
 head, script, style, title, meta, link, base, template, noscript, area, datalist, param, source, track, [hidden],
-svg, iframe, object, embed, audio, map, dialog:not([open]), input[type=hidden], datalist, option, optgroup { display: none }
+iframe, object, embed, audio, map, dialog:not([open]), input[type=hidden], datalist, option, optgroup { display: none }
 button { padding: 1px 6px; background: #e9e9ed; border-radius: 4px }
 input, select, textarea { display: inline-block; border: 1px solid #8f8f9d; border-radius: 4px; padding: 2px 4px; background: #fff; color: #000; font-size: 13.3333px; white-space: pre; vertical-align: middle }
 input, select { min-width: 150px }
@@ -1869,6 +1891,12 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
             s.strike = lower.contains("line-through");
         }
         "visibility" => s.hidden = lower == "hidden" || lower == "collapse",
+        name if SVG_PROPS.contains(&name) => {
+            let name = SVG_PROPS[SVG_PROPS.iter().position(|n| *n == name).unwrap_or(0)];
+            let mut list: Vec<SvgProp> = s.svg.as_ref().map(|l| l.iter().filter(|p| p.name != name).cloned().collect()).unwrap_or_default();
+            list.push(SvgProp { name, value: v.into(), own: true });
+            s.svg = Some(Rc::new(list));
+        }
         "box-sizing" => s.border_box = lower == "border-box",
         "caption-side" => s.caption_bottom = lower == "bottom",
         "table-layout" => s.table_fixed = lower == "fixed",
@@ -2380,6 +2408,8 @@ pub(crate) fn inherited(p: &Style) -> Style {
         transform: p.transform,
         hidden: p.hidden,
         vars: p.vars.clone(),
+        // `stop-color` doesn't inherit; the rest do, no longer as this element's own.
+        svg: p.svg.as_ref().map(|v| if v.iter().any(|x| x.own || x.name == "stop-color") { Rc::new(v.iter().filter(|x| x.name != "stop-color").map(|x| SvgProp { own: false, ..x.clone() }).collect()) } else { v.clone() }),
         caption_bottom: p.caption_bottom,
         border_spacing: p.border_spacing,
         border_collapse: p.border_collapse,

@@ -565,3 +565,16 @@ fn frames_run_scripts_in_their_own_realm() {
     rt.tick();
     assert_eq!(console(&mut rt), "page frame frame frame true t frame 1\n1");
 }
+
+#[test]
+fn svg_geometry_for_scripts() {
+    let rt = page(
+        r#"<body><svg width="100" height="100"><g id="g"><rect x="10" y="20" width="30" height="40"/><circle cx="80" cy="80" r="10"/></g><path id="p" d="M0 0H30V40"/></svg><p id="out"></p>
+        <script>
+          const b = document.getElementById('g').getBBox()
+          const len = document.getElementById('p').getTotalLength()
+          document.getElementById('out').textContent = [b.x, b.y, b.width, b.height, len].join(' ')
+        </script>"#,
+    );
+    assert_eq!(text_of(&rt, "out"), "10 20 80 70 70");
+}

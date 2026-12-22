@@ -9,7 +9,7 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
 pub fn parse(text: &str) -> Result<Dom, String> {
-    let mut p = Parser { s: text, i: 0, dom: Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), log: None } };
+    let mut p = Parser { s: text, i: 0, dom: Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None } };
     p.run()?;
     Ok(p.dom)
 }
@@ -294,7 +294,7 @@ fn unescape(s: &str) -> String {
         };
         let ent = &rest[1..semi];
         // XHTML's named characters (&nbsp; and the rest) as well, as browsers know them.
-        if let Some((_, v)) = crate::html::ENTITIES.iter().find(|(k, _)| *k == ent) {
+        if let Some(v) = crate::entities::named(ent) {
             out.push_str(v);
             rest = &rest[semi + 1..];
             continue;

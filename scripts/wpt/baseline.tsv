@@ -1,4 +1,4 @@
-dom/nodes/Attr-prefix.html	2
+dom/nodes/Attr-prefix.html	6
 dom/nodes/CharacterData-appendChild.html	9
 dom/nodes/CharacterData-appendData.html	14
 dom/nodes/CharacterData-data.html	16
@@ -19,7 +19,7 @@ dom/nodes/DOMImplementation-createHTMLDocument-with-saved-implementation.html	1
 dom/nodes/DOMImplementation-createHTMLDocument.html	13
 dom/nodes/DOMImplementation-hasFeature.html	137
 dom/nodes/Document-URL.html	0
-dom/nodes/Document-adoptNode-DocumentFragment-with-host.window.html	4
+dom/nodes/Document-adoptNode-DocumentFragment-with-host.window.html	5
 dom/nodes/Document-adoptNode.html	7
 dom/nodes/Document-base-url-not-live.window.html	0
 dom/nodes/Document-characterSet-normalization-1.html	18
@@ -57,7 +57,7 @@ dom/nodes/Document-createEvent.https.html	213
 dom/nodes/Document-createProcessingInstruction.html	10
 dom/nodes/Document-createTextNode.html	6
 dom/nodes/Document-createTreeWalker.html	5
-dom/nodes/Document-doctype.html	1
+dom/nodes/Document-doctype.html	2
 dom/nodes/Document-getElementById.html	17
 dom/nodes/Document-getElementsByClassName.html	0
 dom/nodes/Document-getElementsByTagName.html	13
@@ -65,7 +65,7 @@ dom/nodes/Document-getElementsByTagNameNS.html	12
 dom/nodes/Document-implementation.html	2
 dom/nodes/Document-importNode.html	4
 dom/nodes/DocumentFragment-constructor.html	2
-dom/nodes/DocumentFragment-getElementById.html	3
+dom/nodes/DocumentFragment-getElementById.html	4
 dom/nodes/DocumentFragment-querySelectorAll-after-modification.html	1
 dom/nodes/DocumentType-literal.html	1
 dom/nodes/DocumentType-remove.html	4
@@ -133,7 +133,7 @@ dom/nodes/Node-cloneNode-document-allow-declarative-shadow-roots.window.html	0
 dom/nodes/Node-cloneNode-document-with-doctype.html	3
 dom/nodes/Node-cloneNode-external-stylesheet-no-bc.sub.html	1
 dom/nodes/Node-cloneNode-parser-created-names.html	2
-dom/nodes/Node-cloneNode-svg.html	1
+dom/nodes/Node-cloneNode-svg.html	4
 dom/nodes/Node-cloneNode.html	135
 dom/nodes/Node-compareDocumentPosition.html	1444
 dom/nodes/Node-constants.html	8
@@ -176,7 +176,7 @@ dom/nodes/ParentNode-querySelector-argument-stringification.html	3
 dom/nodes/ParentNode-querySelector-attribute-change.html	7
 dom/nodes/ParentNode-querySelector-basic-has.html	0
 dom/nodes/ParentNode-querySelector-case-insensitive.html	0
-dom/nodes/ParentNode-querySelector-class-change.html	0
+dom/nodes/ParentNode-querySelector-class-change.html	6
 dom/nodes/ParentNode-querySelector-dupe-id.html	2
 dom/nodes/ParentNode-querySelector-empty-attribute-value.html	2
 dom/nodes/ParentNode-querySelector-escapes.html	59
@@ -221,7 +221,7 @@ dom/nodes/adoption.window.html	2
 dom/nodes/append-on-Document.html	2
 dom/nodes/attach-shadow-realm-after-adoption.html	5
 dom/nodes/attributes-namednodemap-cross-document.window.html	2
-dom/nodes/attributes-namednodemap.html	6
+dom/nodes/attributes-namednodemap.html	7
 dom/nodes/attributes.html	53
 dom/nodes/case.html	285
 dom/nodes/create-element-realm-after-adoption.html	2
@@ -257,7 +257,7 @@ dom/nodes/getElementsByClassName-30.htm	1
 dom/nodes/getElementsByClassName-31.htm	1
 dom/nodes/getElementsByClassName-32.html	4
 dom/nodes/getElementsByClassName-empty-set.html	3
-dom/nodes/getElementsByClassName-whitespace-class-names.html	6
+dom/nodes/getElementsByClassName-whitespace-class-names.html	7
 dom/nodes/insert-adjacent.html	9
 dom/nodes/insertion-removing-steps/Node-append-form-and-script-from-fragment.html	0
 dom/nodes/insertion-removing-steps/Node-append-meta-referrer-and-script-from-fragment.html	0
@@ -364,7 +364,7 @@ dom/nodes/remove-and-adopt-thcrash.html	0
 dom/nodes/remove-next-sibling-during-replace-with.html	0
 dom/nodes/remove-unscopable.html	0
 dom/nodes/rootNode.html	4
-dom/nodes/svg-template-querySelector.html	0
+dom/nodes/svg-template-querySelector.html	3
 dom/events/AddEventListenerOptions-once.any.html	3
 dom/events/AddEventListenerOptions-passive.any.html	0
 dom/events/AddEventListenerOptions-signal.any.html	3
@@ -394,7 +394,7 @@ dom/events/Event-dispatch-other-document.html	1
 dom/events/Event-dispatch-propagation-stopped.html	0
 dom/events/Event-dispatch-redispatch.html	1
 dom/events/Event-dispatch-reenter.html	1
-dom/events/Event-dispatch-single-activation-behavior.html	0
+dom/events/Event-dispatch-single-activation-behavior.html	60
 dom/events/Event-dispatch-target-moved.html	0
 dom/events/Event-dispatch-target-removed.html	0
 dom/events/Event-dispatch-throwing-multiple-globals.html	0
@@ -571,7 +571,7 @@ dom/traversal/TreeWalker-acceptNode-filter-cross-realm-null-browsing-context.htm
 dom/traversal/TreeWalker-acceptNode-filter-cross-realm.html	0
 dom/traversal/TreeWalker-acceptNode-filter.html	12
 dom/traversal/TreeWalker-basic.html	6
-dom/traversal/TreeWalker-currentNode.html	3
+dom/traversal/TreeWalker-currentNode.html	4
 dom/traversal/TreeWalker-nextNode-detached-currentNode.window.html	3
 dom/traversal/TreeWalker-previousNodeLastChildReject.html	1
 dom/traversal/TreeWalker-previousSiblingLastChildSkip.html	1
@@ -608,7 +608,7 @@ dom/ranges/Range-extractContents-dynamic-end.html	1
 dom/ranges/Range-extractContents-in-ShadowRoot.html	0
 dom/ranges/Range-extractContents.html	187
 dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0
-dom/ranges/Range-insertNode.html	1735
+dom/ranges/Range-insertNode.html	1511
 dom/ranges/Range-intersectsNode-2.html	1
 dom/ranges/Range-intersectsNode-binding.html	1
 dom/ranges/Range-intersectsNode-shadow.html	0
@@ -616,7 +616,7 @@ dom/ranges/Range-intersectsNode.html	2356
 dom/ranges/Range-isPointInRange.html	5733
 dom/ranges/Range-mutations-appendChild.html	70
 dom/ranges/Range-mutations-appendData.html	384
-dom/ranges/Range-mutations-dataChange.html	1947
+dom/ranges/Range-mutations-dataChange.html	1636
 dom/ranges/Range-mutations-deleteData.html	564
 dom/ranges/Range-mutations-insertBefore.html	76
 dom/ranges/Range-mutations-insertData.html	382
@@ -625,10 +625,10 @@ dom/ranges/Range-mutations-removeChild.html	20
 dom/ranges/Range-mutations-replaceChild.html	39
 dom/ranges/Range-mutations-replaceData.html	1146
 dom/ranges/Range-mutations-splitText.html	116
-dom/ranges/Range-selectNode.html	300
+dom/ranges/Range-selectNode.html	296
 dom/ranges/Range-set.html	10920
-dom/ranges/Range-stringifier.html	3
-dom/ranges/Range-surroundContents.html	1834
+dom/ranges/Range-stringifier.html	5
+dom/ranges/Range-surroundContents.html	1560
 dom/ranges/StaticRange-constructor.html	16
 dom/ranges/tentative/OpaqueRange-auto-disconnect.html	0
 dom/ranges/tentative/OpaqueRange-basic.html	0
@@ -738,7 +738,7 @@ html/dom/aria-element-reflection-disconnected.html	0
 html/dom/aria-element-reflection-labelledby.html	0
 html/dom/aria-element-reflection.html	5
 html/dom/documents/dom-tree-accessors/Document.body.html	13
-html/dom/documents/dom-tree-accessors/Document.currentScript.html	5
+html/dom/documents/dom-tree-accessors/Document.currentScript.html	6
 html/dom/documents/dom-tree-accessors/Document.getElementsByClassName-null-undef.html	1
 html/dom/documents/dom-tree-accessors/Element.getElementsByClassName-null-undef.html	1
 html/dom/documents/dom-tree-accessors/document.embeds-document.plugins-01.html	0
@@ -761,7 +761,7 @@ html/dom/documents/dom-tree-accessors/document.scripts.html	0
 html/dom/documents/dom-tree-accessors/document.title-01.html	4
 html/dom/documents/dom-tree-accessors/document.title-03.html	11
 html/dom/documents/dom-tree-accessors/document.title-05.html	21
-html/dom/documents/dom-tree-accessors/document.title-06.html	0
+html/dom/documents/dom-tree-accessors/document.title-06.html	1
 html/dom/documents/dom-tree-accessors/document.title-07.html	9
 html/dom/documents/dom-tree-accessors/document.title-08.html	2
 html/dom/documents/dom-tree-accessors/document.title-09.html	1
@@ -852,7 +852,7 @@ html/dom/elements/images/bypass-cache-revalidation.html	0
 html/dom/elements/name-content-attribute-and-property.html	0
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html	9
 html/dom/elements/the-innertext-and-outertext-properties/getter-first-letter-marker-multicol.html	1
-html/dom/elements/the-innertext-and-outertext-properties/getter.html	257
+html/dom/elements/the-innertext-and-outertext-properties/getter.html	259
 html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html	88
 html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html	1
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html	0
@@ -936,7 +936,7 @@ html/dom/render-blocking/element-render-blocking-insert-named-anchor.html	0
 html/dom/render-blocking/element-render-blocking-top-of-document.html	1
 html/dom/render-blocking/expect-parser-associated-form.html	0
 html/dom/render-blocking/link-rel-expect-supported.html	0
-html/dom/render-blocking/non-render-blocking-scripts.optional.html	4
+html/dom/render-blocking/non-render-blocking-scripts.optional.html	1
 html/dom/render-blocking/parser-blocking-script.html	1
 html/dom/render-blocking/parser-inserted-async-inline-module-with-import.html	0
 html/dom/render-blocking/parser-inserted-async-script.html	0
@@ -1450,8 +1450,8 @@ html/canvas/element/fill-and-stroke-styles/2d.pattern.repeat.undefined.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.repeat.unrecognised.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.repeat.unrecognisednull.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.nonexistent.html	0
-html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.zeroheight.html	0
-html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.zerowidth.html	0
+html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.zeroheight.html	1
+html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.zerowidth.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.transform.identity.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.transform.infinity.html	1
 html/canvas/element/fill-and-stroke-styles/2d.pattern.transform.invalid.html	1

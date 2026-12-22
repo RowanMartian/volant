@@ -259,6 +259,11 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
             Item::Image { x, y, w, h, src, radius } => {
                 if let Some(b) = images.get(src) {
                     cv.image(snapped(*x, y + dy, *w, *h, *radius), b, &clips);
+                } else if let Some(p) = page.pictures.get(src) {
+                    // Premultiplied: unpremultiplied for blending.
+                    let img = crate::canvas::Image { width: p.width, height: p.height, rgba: p.pixels.clone() };
+                    let b = Bitmap { width: p.width, height: p.height, rgba: img.straight() };
+                    cv.image(snapped(*x, y + dy, *w, *h, *radius), &b, &clips);
                 }
             }
             Item::Text { x, y, text: t, font, color, underline, strike, .. } => {

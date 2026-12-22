@@ -2247,3 +2247,9 @@ pub fn longest(s: &str) -> Option<(usize, &'static str)> {
         NAMED.binary_search_by(|(k, _)| k.as_bytes().cmp(&b[..len])).ok().map(|i| (len, NAMED[i].1))
     })
 }
+
+/// The characters of the reference `&name;` (the name without `&` or `;`).
+pub fn named(name: &str) -> Option<&'static str> {
+    let key = format!("{name};");
+    NAMED.binary_search_by(|(k, _)| k.cmp(&key.as_str())).ok().map(|i| NAMED[i].1)
+}

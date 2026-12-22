@@ -1,7 +1,8 @@
-//! `volant-tools html5lib <dir> [failures.txt] [filter]`: runs the html5lib
+//! `volant-tools html5lib <dir> [failures.txt] [filter] [--min N]`: runs the html5lib
 //! tree-construction tests (the `.dat` files in a web-platform-tests checkout's
 //! `html/syntax/parsing/resources`, or html5lib-tests' `tree-construction`)
 //! against Canard's HTML parser, comparing its tree with each test's.
+//! With `--min N` it fails when fewer than N tests pass (for CI).
 
 use volant_core::html5::{self, Options, MATHML_NS, SVG_NS};
 
@@ -82,9 +83,11 @@ fn run_case(c: &Case) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let dir = args.first().ok_or("usage: html5lib <dir> [failures.txt] [filter]")?;
+    let min: Option<usize> = args.iter().position(|a| a == "--min").and_then(|i| args.get(i + 1)?.parse().ok());
+    let args: Vec<&String> = args.iter().enumerate().filter(|(i, a)| *a != "--min" && !(*i > 0 && args[i - 1] == "--min")).map(|(_, a)| a).collect();
+    let dir = *args.first().ok_or("usage: html5lib <dir> [failures.txt] [filter] [--min N]")?;
     let report = args.get(1);
-    let filter = args.get(2).map(String::as_str).unwrap_or("");
+    let filter = args.get(2).map(|s| s.as_str()).unwrap_or("");
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("{dir}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -121,5 +124,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(r) = report {
         std::fs::write(r, failures).map_err(|e| format!("{r}: {e}"))?;
     }
-    Ok(())
+    match min {
+        Some(m) if pass < m => Err(format!("{pass} html5lib tests pass, fewer than the {m} expected")),
+        _ => Ok(()),
+    }
 }
