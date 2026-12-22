@@ -13,6 +13,9 @@ pub struct Rule {
     pub decls: Vec<Decl>,
     /// The `@media` conditions it sits inside (all must hold).
     pub media: Vec<String>,
+    /// The cascade layer it sits in, as a dotted path of names (empty when in none).
+    /// A rule with no selectors only declares its layer, which sets the layers' order.
+    pub layer: Box<str>,
 }
 
 /// What `@media` queries are asked about.
@@ -67,8 +70,14 @@ pub enum AttrOp {
 pub enum Pseudo {
     /// `:nth-child(an+b)`, and the `-last-` / `-of-type` variants: (a, b, from the end, same type only).
     Nth(i32, i32, bool, bool),
-    /// `:not(...)`: matches when none of these compounds do.
-    Not(Vec<Compound>),
+    /// `:not(...)`: matches when none of these selectors do.
+    Not(Vec<Selector>),
+    /// `:is(...)` and `:where(...)` (true: no specificity): matches when one
+    /// of these selectors does.
+    Is(Vec<Selector>, bool),
+    /// `:lang(...)`: the element's language (from the nearest `lang`) is one
+    /// of these ranges or a sub-language of one.
+    Lang(Vec<String>),
     /// A state a drawn page is never in (`:active`, `:visited`, …).
     Never,
     /// `:hover`, `:focus` (and `:focus-visible`), `:focus-within`, `:target`:
@@ -234,31 +243,106 @@ pub fn media_applies(query: &str, env: &Env) -> bool {
     })
 }
 
+/// What 100 of a viewport unit (`vw`, `dvh`, `svmin`, `vi`...) is for a `width` x
+/// `height` viewport (the small, large and dynamic viewports being the same);
+/// container units (`cqw`...) too, as the viewport is their fallback. Inline is
+/// horizontal and block vertical.
+pub fn viewport_unit(unit: &str, width: f32, height: f32) -> Option<f32> {
+    let u = unit.strip_prefix("cq").map(|r| format!("v{r}"));
+    let u = u.as_deref().unwrap_or(unit);
+    let u = if u.len() > 2 && u.starts_with(['s', 'l', 'd']) && unit.as_bytes()[1] == b'v' { &u[1..] } else { u };
+    match u {
+        "vw" | "vi" => Some(width),
+        "vh" | "vb" => Some(height),
+        "vmin" => Some(width.min(height)),
+        "vmax" => Some(width.max(height)),
+        _ => None,
+    }
+}
+
 fn feature_applies(f: &str, env: &Env) -> bool {
+    let px = |v: &str| -> Option<f32> {
+        let v = v.trim();
+        if let Some((a, b)) = v.split_once('/') {
+            return Some(a.trim().parse::<f32>().ok()? / b.trim().parse::<f32>().ok().filter(|d| *d != 0.0)?);
+        }
+        let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
+        let n: f32 = v[..split].trim().parse().ok()?;
+        Some(match &v[split..] {
+            "" | "px" => n,
+            "em" | "rem" => n * 16.0,
+            "pt" => n * 4.0 / 3.0,
+            "in" => n * 96.0,
+            "cm" => n * 96.0 / 2.54,
+            "dppx" | "x" => n,
+            "dpi" => n / 96.0,
+            u => n * viewport_unit(u, env.width, env.height)? / 100.0,
+        })
+    };
+    let size = |name: &str| -> Option<f32> {
+        match name {
+            "width" | "device-width" | "inline-size" => Some(env.width),
+            "height" | "device-height" | "block-size" => Some(env.height),
+            "aspect-ratio" | "device-aspect-ratio" => Some(env.width / env.height.max(1.0)),
+            "resolution" | "-webkit-device-pixel-ratio" => Some(2.0),
+            _ => None,
+        }
+    };
+    // Range syntax: `width >= 600px`, `400px < width <= 800px`.
+    if f.contains(['<', '>', '=']) {
+        let mut parts = Vec::new();
+        let mut ops = Vec::new();
+        let mut rest = f;
+        while let Some(i) = rest.find(['<', '>', '=']) {
+            let op = if rest[i + 1..].starts_with('=') { &rest[i..i + 2] } else { &rest[i..i + 1] };
+            parts.push(rest[..i].trim());
+            ops.push(op);
+            rest = &rest[i + op.len()..];
+        }
+        parts.push(rest.trim());
+        let side = |t: &str| size(t).or_else(|| px(t));
+        return ops.iter().enumerate().all(|(k, op)| match (side(parts[k]), side(parts[k + 1])) {
+            (Some(a), Some(b)) => match *op {
+                "<" => a < b,
+                "<=" => a <= b + 0.01,
+                ">" => a > b,
+                ">=" => a + 0.01 >= b,
+                _ => (a - b).abs() < 0.5,
+            },
+            _ => false,
+        });
+    }
     let (name, value) = match f.split_once(':') {
         Some((n, v)) => (n.trim(), v.trim()),
         None => (f, ""),
     };
-    let px = |v: &str| -> Option<f32> {
-        let v = v.trim();
-        if let Some(n) = v.strip_suffix("px") {
-            n.trim().parse().ok()
-        } else if let Some(n) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
-            n.trim().parse::<f32>().ok().map(|n| n * 16.0)
-        } else {
-            v.parse().ok()
+    if let Some(n) = name.strip_prefix("min-").or_else(|| name.strip_prefix("-webkit-min-")) {
+        if let (Some(have), Some(want)) = (size(n), px(value)) {
+            return have + 0.01 >= want;
         }
-    };
+    }
+    if let Some(n) = name.strip_prefix("max-").or_else(|| name.strip_prefix("-webkit-max-")) {
+        if let (Some(have), Some(want)) = (size(n), px(value)) {
+            return have <= want + 0.01;
+        }
+    }
+    if let Some(have) = size(name) {
+        return value.is_empty() || px(value).is_some_and(|w| (have - w).abs() < 0.5);
+    }
     match name {
-        "min-width" => px(value).map(|w| env.width >= w).unwrap_or(false),
-        "max-width" => px(value).map(|w| env.width <= w).unwrap_or(false),
-        "width" => px(value).map(|w| (env.width - w).abs() < 0.5).unwrap_or(false),
         "prefers-color-scheme" => (value == "dark") == env.dark,
-        "orientation" => value == "landscape",
+        "orientation" => value == if env.width >= env.height { "landscape" } else { "portrait" },
         "hover" | "any-hover" => value == "hover" || value.is_empty(),
         "pointer" | "any-pointer" => value == "fine" || value.is_empty(),
-        "prefers-reduced-motion" => value == "no-preference",
-        "color" | "min-resolution" | "-webkit-min-device-pixel-ratio" | "min--moz-device-pixel-ratio" => true,
+        "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-contrast" | "prefers-reduced-data" => value == "no-preference",
+        "forced-colors" | "inverted-colors" => value == "none",
+        "display-mode" => value == "browser",
+        "scripting" => value == "enabled",
+        "update" => value == "fast" || value.is_empty(),
+        "color-gamut" => value == "srgb" || value == "p3",
+        "dynamic-range" | "video-dynamic-range" => value == "standard",
+        "grid" | "monochrome" => value == "0",
+        "color" | "min-color" | "min--moz-device-pixel-ratio" => true,
         _ => false,
     }
 }
@@ -295,11 +379,36 @@ pub fn absolute_urls(css: &str, base: &str) -> String {
 pub fn parse_stylesheet(css: &str) -> Vec<Rule> {
     let css = strip_comments(css);
     let mut rules = Vec::new();
-    parse_rules(&css, &mut rules, &[]);
+    parse_rules(&css, &mut rules, &Ctx::default());
     rules
 }
 
-fn parse_rules(css: &str, rules: &mut Vec<Rule>, media: &[String]) {
+/// Where rules being read sit: their `@media` conditions, cascade layer and,
+/// inside a style rule (CSS nesting), the selectors of the rule around them.
+#[derive(Clone, Default)]
+struct Ctx {
+    media: Vec<String>,
+    layer: String,
+    parent: Option<Vec<String>>,
+}
+
+/// Names anonymous layers, which are all distinct.
+static ANON_LAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn sublayer(layer: &str, name: &str) -> String {
+    let name = if name.is_empty() { format!("\0{}", ANON_LAYERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) } else { name.to_string() };
+    if layer.is_empty() {
+        name
+    } else {
+        format!("{layer}.{name}")
+    }
+}
+
+fn declare_layer(rules: &mut Vec<Rule>, cx: &Ctx, layer: String) {
+    rules.push(Rule { selectors: Vec::new(), decls: Vec::new(), media: cx.media.clone(), layer: layer.into() });
+}
+
+fn parse_rules(css: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
     let b = css.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -314,27 +423,283 @@ fn parse_rules(css: &str, rules: &mut Vec<Rule>, media: &[String]) {
         let at = i + rel;
         let prelude = css[i..at].trim();
         if b[at] == b';' {
-            i = at + 1; // @import, @charset...: nothing to do
+            // `@layer a, b;` sets the order of layers; @import, @charset...: nothing to do.
+            if let Some(names) = at_keyword(prelude, "layer") {
+                for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    declare_layer(rules, cx, sublayer(&cx.layer, name));
+                }
+            }
+            i = at + 1;
             continue;
         }
         let end = block_end(b, at);
         let body = &css[at + 1..end.saturating_sub(1).max(at + 1)];
         if let Some(at_rule) = prelude.strip_prefix('@') {
-            let (name, rest) = at_rule.split_once(|c: char| c.is_whitespace()).unwrap_or((at_rule, ""));
-            if name.eq_ignore_ascii_case("media") {
-                let mut inner = media.to_vec();
-                inner.push(rest.trim().to_string());
-                parse_rules(body, rules, &inner);
-            } else if name.eq_ignore_ascii_case("supports") || name.eq_ignore_ascii_case("layer") || name.eq_ignore_ascii_case("document") {
-                parse_rules(body, rules, media);
-            }
+            at_rule_block(at_rule, body, rules, cx);
         } else {
-            let selectors: Vec<Selector> = split_top(prelude, b',').into_iter().filter_map(parse_selector).collect();
-            if !selectors.is_empty() {
-                rules.push(Rule { selectors, decls: parse_declarations(body), media: media.to_vec() });
-            }
+            style_rule(prelude, body, rules, cx);
         }
         i = end;
+    }
+}
+
+/// What follows `@name` in an at-rule prelude, if it is that at-rule.
+fn at_keyword<'a>(prelude: &'a str, name: &str) -> Option<&'a str> {
+    let rest = prelude.strip_prefix('@')?;
+    let (n, r) = rest.split_at(rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len()));
+    n.eq_ignore_ascii_case(name).then_some(r)
+}
+
+/// A conditional or layer block (`at_rule` is its prelude without the `@`), whose
+/// contents are rules, or, inside a style rule, declarations and rules for it.
+fn at_rule_block(at_rule: &str, body: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
+    let split = at_rule.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(at_rule.len());
+    let (name, rest) = (at_rule[..split].to_ascii_lowercase(), at_rule[split..].trim());
+    let mut inner = cx.clone();
+    match name.as_str() {
+        "media" => inner.media.push(rest.to_string()),
+        "supports" => {
+            if !supports_applies(rest) {
+                return;
+            }
+        }
+        // Container queries are asked of the viewport, the outermost container.
+        "container" => {
+            let q = rest.trim_start();
+            // Style and scroll-state queries: not answered.
+            if q.contains("style(") || q.contains("scroll-state(") {
+                return;
+            }
+            let named = !q.starts_with('(') && !q.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("not ") || w.eq_ignore_ascii_case("not("));
+            let q = if named { &q[q.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(q.len())..] } else { q };
+            if q.trim().is_empty() {
+                return;
+            }
+            inner.media.push(q.trim().to_string());
+        }
+        "layer" => {
+            inner.layer = sublayer(&cx.layer, rest);
+            declare_layer(rules, cx, inner.layer.clone());
+        }
+        "document" | "-moz-document" => {}
+        _ => return,
+    }
+    match &cx.parent {
+        Some(p) => style_body(p, body, rules, &inner),
+        None => parse_rules(body, rules, &inner),
+    }
+}
+
+fn style_rule(prelude: &str, body: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
+    let sels: Vec<String> = split_top(prelude, b',')
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match &cx.parent {
+            Some(p) => nest(s, p),
+            None => s.to_string(),
+        })
+        .collect();
+    if body.contains('{') {
+        style_body(&sels, body, rules, cx);
+    } else {
+        push_rule(&sels, parse_declarations(body), rules, cx);
+    }
+}
+
+fn push_rule(sels: &[String], decls: Vec<Decl>, rules: &mut Vec<Rule>, cx: &Ctx) {
+    if decls.is_empty() {
+        return;
+    }
+    let selectors: Vec<Selector> = sels.iter().filter_map(|s| parse_selector(s)).collect();
+    if !selectors.is_empty() {
+        rules.push(Rule { selectors, decls, media: cx.media.clone(), layer: cx.layer.as_str().into() });
+    }
+}
+
+/// A style rule's body with rules nested in it: each run of declarations is a
+/// rule for `sels`, in order with the nested rules.
+fn style_body(sels: &[String], body: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
+    let b = body.as_bytes();
+    let nested = Ctx { parent: Some(sels.to_vec()), ..cx.clone() };
+    let mut decls = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b';') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        // To the next `;` or `{` outside strings and brackets.
+        let (mut j, mut quote, mut depth) = (i, 0u8, 0i32);
+        while j < b.len() {
+            let c = b[j];
+            if quote != 0 {
+                if c == b'\\' {
+                    j += 1;
+                } else if c == quote {
+                    quote = 0;
+                }
+            } else {
+                match c {
+                    b'"' | b'\'' => quote = c,
+                    b'(' | b'[' => depth += 1,
+                    b')' | b']' => depth -= 1,
+                    b';' | b'{' if depth <= 0 => break,
+                    _ => {}
+                }
+            }
+            j += 1;
+        }
+        let piece = body[i..j.min(b.len())].trim();
+        if j < b.len() && b[j] == b'{' {
+            let end = block_end(b, j);
+            if piece.starts_with("--") {
+                // A custom property whose value holds a block: on to its `;`.
+                let stop = body[end..].find(';').map(|k| end + k).unwrap_or(b.len());
+                decls.push_str(&body[i..stop]);
+                decls.push(';');
+                i = stop + 1;
+                continue;
+            }
+            push_rule(sels, parse_declarations(&decls), rules, cx);
+            decls.clear();
+            let inner = &body[j + 1..end.saturating_sub(1).max(j + 1)];
+            match piece.strip_prefix('@') {
+                Some(at_rule) => at_rule_block(at_rule, inner, rules, &nested),
+                None => style_rule(piece, inner, rules, &nested),
+            }
+            i = end;
+        } else {
+            decls.push_str(piece);
+            decls.push(';');
+            i = j + 1;
+        }
+    }
+    push_rule(sels, parse_declarations(&decls), rules, cx);
+}
+
+/// A selector nested in a rule for `parent`, as a selector of its own: `&` is
+/// the parent, and a selector without one is relative to it (a descendant).
+fn nest(sel: &str, parent: &[String]) -> String {
+    // Whether a selector is one compound, which can stand in for `&` as it is.
+    let compound = |s: &str| {
+        let (mut depth, mut quote) = (0i32, 0u8);
+        !s.contains("::")
+            && s.bytes().all(|c| {
+                if quote != 0 {
+                    if c == quote {
+                        quote = 0;
+                    }
+                    return true;
+                }
+                match c {
+                    b'"' | b'\'' => quote = c,
+                    b'(' | b'[' => depth += 1,
+                    b')' | b']' => depth -= 1,
+                    b' ' | b'\t' | b'\n' | b'>' | b'+' | b'~' if depth == 0 => return false,
+                    _ => {}
+                }
+                true
+            })
+    };
+    let single = parent.len() == 1 && compound(&parent[0]);
+    let is = || format!(":is({})", parent.join(", "));
+    if !sel.contains('&') {
+        return format!("{} {sel}", if single { parent[0].clone() } else { is() });
+    }
+    let led_by_type = single && parent[0].starts_with(|c: char| c.is_alphabetic() || c == '*');
+    let mut out = String::with_capacity(sel.len() + 16);
+    let mut prev = ' ';
+    for c in sel.chars() {
+        if c == '&' {
+            let starts_compound = matches!(prev, ' ' | '\t' | '\n' | '>' | '+' | '~' | '(' | ',');
+            if single && (starts_compound || !led_by_type) {
+                out.push_str(&parent[0]);
+            } else {
+                out.push_str(&is());
+            }
+        } else {
+            out.push(c);
+        }
+        prev = c;
+    }
+    out
+}
+
+/// Whether an `@supports` condition holds: `(property: value)`, `selector()`,
+/// `font-format()` and `font-tech()`, combined with `not`, `and` and `or`.
+pub fn supports_applies(cond: &str) -> bool {
+    let c = cond.trim();
+    if c.len() > 3 && c[..3].eq_ignore_ascii_case("not") && (c.as_bytes()[3] == b'(' || c.as_bytes()[3].is_ascii_whitespace()) {
+        return !supports_term(c[3..].trim());
+    }
+    // Terms joined by `and` or `or` (one kind, at the top level).
+    let lower = c.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let (mut depth, mut start, mut terms, mut or) = (0i32, 0, Vec::new(), false);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            w if depth == 0 && w.is_ascii_whitespace() => {
+                let rest = lower[i..].trim_start();
+                let at = b.len() - rest.len();
+                if let Some(word) = ["and", "or"].into_iter().find(|w| rest.starts_with(w) && rest[w.len()..].starts_with([' ', '\t', '\n', '('])) {
+                    terms.push(&c[start..i]);
+                    or = word == "or";
+                    i = at + word.len();
+                    start = i;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if terms.is_empty() {
+        return supports_term(c);
+    }
+    terms.push(&c[start..]);
+    if or {
+        terms.iter().any(|t| supports_term(t))
+    } else {
+        terms.iter().all(|t| supports_term(t))
+    }
+}
+
+fn supports_term(t: &str) -> bool {
+    let t = t.trim();
+    let lower = t.to_ascii_lowercase();
+    let inner = |f: &str| lower.strip_prefix(f).and_then(|r| r.strip_suffix(')')).map(|_| t[f.len()..t.len() - 1].trim());
+    if let Some(sel) = inner("selector(") {
+        return parse_selector(sel).is_some();
+    }
+    if let Some(f) = inner("font-format(") {
+        return matches!(f.to_ascii_lowercase().as_str(), "woff" | "woff2" | "truetype" | "opentype" | "collection");
+    }
+    // What the system's text drawing (Core Text) does with font files.
+    if let Some(t) = inner("font-tech(") {
+        return matches!(t.to_ascii_lowercase().as_str(), "features-opentype" | "features-aat" | "variations" | "color-colrv0" | "color-colrv1" | "color-sbix");
+    }
+    if let Some(name) = inner("at-rule(") {
+        let name = name.to_ascii_lowercase();
+        return matches!(name.strip_prefix('@').unwrap_or("-"), "media" | "supports" | "import" | "font-face" | "keyframes" | "-webkit-keyframes" | "layer" | "container" | "charset" | "namespace");
+    }
+    let Some(body) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(str::trim) else { return false };
+    let lead = body.to_ascii_lowercase();
+    if body.starts_with('(') || lead.starts_with("not ") || lead.starts_with("not(") || lead.starts_with("selector(") || lead.starts_with("font-") && !lead.contains(':') {
+        return supports_applies(body);
+    }
+    match body.split_once(':') {
+        Some((name, value)) => {
+            let value = value.trim();
+            let value = value.strip_suffix("!important").map(str::trim).unwrap_or(value);
+            !value.is_empty() && crate::style::supports_declaration(&name.trim().to_ascii_lowercase(), value)
+        }
+        None => false,
     }
 }
 
@@ -365,7 +730,8 @@ pub fn font_faces(css: &str) -> Vec<FontFace> {
             }
             let end = block_end(b, at);
             let body = &css[at + 1..end.saturating_sub(1).max(at + 1)];
-            let name = prelude.strip_prefix('@').map(|r| r.split(|c: char| c.is_whitespace()).next().unwrap_or("").to_ascii_lowercase());
+            // (The name ends at a space or a bracket: minified sheets write `@media(...)`.)
+            let name = prelude.strip_prefix('@').map(|r| r.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap_or("").to_ascii_lowercase());
             match name.as_deref() {
                 Some("font-face") => {
                     let decls = parse_declarations(body);
@@ -405,7 +771,7 @@ pub fn font_faces(css: &str) -> Vec<FontFace> {
                         out.push(FontFace { family, weight, italic, sources });
                     }
                 }
-                Some("media" | "supports" | "layer") => walk(body, out),
+                Some("media" | "supports" | "layer" | "container") => walk(body, out),
                 _ => {}
             }
             i = end;
@@ -574,14 +940,20 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                     ("not", Some(a)) => {
                         let mut list = Vec::new();
                         for part in split_top(&a, b',') {
-                            let inner = parse_selector(part)?;
-                            // Only simple and compound selectors inside :not() for now.
-                            if inner.parts.len() != 1 || inner.element.is_some() {
+                            let inner = parse_selector(part.trim())?;
+                            if inner.element.is_some() {
                                 return None;
                             }
-                            list.push(inner.parts.into_iter().next()?.0);
+                            list.push(inner);
                         }
                         Pseudo::Not(list)
+                    }
+                    ("lang", Some(a)) => Pseudo::Lang(split_top(&a, b',').into_iter().map(|l| l.trim().trim_matches(['"', '\'']).to_ascii_lowercase()).filter(|l| !l.is_empty()).collect()),
+                    ("is" | "where" | "matches", Some(a)) if !(split_top(&a, b',').len() == 1 && parse_selector(&a).is_some_and(|s| s.parts.len() == 1 && s.element.is_none())) => {
+                        // A list, or complex selectors: matched whole. (Forgiving:
+                        // the ones that don't parse are left out.)
+                        let list: Vec<Selector> = split_top(&a, b',').into_iter().filter_map(|p| parse_selector(p.trim())).filter(|s| s.element.is_none()).collect();
+                        Pseudo::Is(list, name == "where")
                     }
                     ("is" | "where" | "matches", Some(a)) => {
                         // A single compound inside :is()/:where() works like itself.
@@ -670,11 +1042,12 @@ fn compound_specificity(c: &Compound) -> (u16, u16, u16) {
     let mut spec = (c.id.is_some() as u16, (c.classes.len() + c.attrs.len()) as u16, c.tag.is_some() as u16);
     for p in &c.pseudos {
         match p {
-            // :not() counts as its most specific argument.
-            Pseudo::Not(list) => {
-                let m = list.iter().map(compound_specificity).max().unwrap_or((0, 0, 0));
+            // :not() and :is() count as their most specific argument; :where() as nothing.
+            Pseudo::Not(list) | Pseudo::Is(list, false) => {
+                let m = list.iter().map(|s| s.specificity).max().unwrap_or((0, 0, 0));
                 spec = (spec.0 + m.0, spec.1 + m.1, spec.2 + m.2);
             }
+            Pseudo::Is(_, true) => {}
             _ => spec.1 += 1,
         }
     }
@@ -782,6 +1155,41 @@ fn parse_attr(inner: &str) -> Option<(String, AttrOp)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nesting_layers_and_conditions() {
+        let r = parse_stylesheet("@media(min-width:800px){.a{color:red}} .b { color: blue; &:hover { color: red } .c & { x: 1 } > i { y: 2 } @media print { z: 3 } w: 4 }");
+        let sels: Vec<String> = r.iter().map(|r| format!("{:?}", r.decls.iter().map(|d| d.name.as_str()).collect::<Vec<_>>())).collect();
+        assert_eq!(sels, ["[\"color\"]", "[\"color\"]", "[\"color\"]", "[\"x\"]", "[\"y\"]", "[\"z\"]", "[\"w\"]"], "{r:#?}");
+        assert_eq!(r[0].media, ["(min-width:800px)"]);
+        assert_eq!(r[2].selectors[0].parts[0].0.pseudos, [Pseudo::Hover]);
+        assert_eq!(r[3].selectors[0].parts.len(), 2); // .c .b
+        assert_eq!(r[4].selectors[0].parts[0].1, Combinator::Child); // .b > i
+        assert_eq!(r[5].media, ["print"]);
+        let r = parse_stylesheet("@layer a, b; @layer b { p { color: red } } @layer { q { color: red } } @layer a { @layer x { r { color: red } } }");
+        let layers: Vec<&str> = r.iter().map(|r| &*r.layer).collect();
+        assert_eq!(layers[..4], ["a", "b", "b", "b"]);
+        assert!(layers[5].starts_with('\0') && layers.ends_with(&["a", "a.x", "a.x"]), "{layers:?}");
+        for (cond, want) in [
+            ("(display: grid)", true),
+            ("not (display: grid)", false),
+            ("(display: grid) and (gap: 1px)", true),
+            ("(backdrop-filter: blur(1px)) or (-webkit-touch-callout: none)", false),
+            ("((display: flex) or (foo: bar)) and selector(a > b)", true),
+            ("selector(:has(a))", false),
+            ("(--anything: 1)", true),
+        ] {
+            assert_eq!(supports_applies(cond), want, "{cond}");
+        }
+        let env = Env { width: 1000.0, height: 700.0, dark: false };
+        for (q, want) in [("(width >= 600px)", true), ("(400px < width < 900px)", false), ("(height: 100vh)", true), ("(min-aspect-ratio: 16/9)", false), ("(orientation: landscape)", true)] {
+            assert_eq!(media_applies(q, &env), want, "{q}");
+        }
+        // @container asks the viewport; named containers too.
+        let r = parse_stylesheet("@container card (min-width: 1px) { a { b: c } } @container style(--x: 1) { a { b: c } }");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].media, ["(min-width: 1px)"]);
+    }
 
     #[test]
     fn rules_and_declarations() {

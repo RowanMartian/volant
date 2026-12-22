@@ -180,10 +180,9 @@ pub fn one(url: &str) {
     let t = Instant::now();
     let mut sheets = Vec::new();
     for (href, media) in script::stylesheet_links(&snap.dom, &snap.url) {
-        if let Some(r) = rt.host().get_for(&href, &snap.url).filter(|r| r.success()) {
-            let text = String::from_utf8_lossy(&r.body).into_owned();
-            sheets.push(if media.is_empty() || media == "all" { text } else { format!("@media {media} {{\n{text}\n}}") });
-        }
+        // (One text per link, empty for one that failed, so each goes in its place.)
+        let text = rt.host().get_for(&href, &snap.url).filter(|r| r.success()).map(|r| String::from_utf8_lossy(&r.body).into_owned()).unwrap_or_default();
+        sheets.push(if text.is_empty() || media.is_empty() || media == "all" { text } else { format!("@media {media} {{\n{text}\n}}") });
     }
     row.ms[5] = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();

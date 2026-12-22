@@ -1688,6 +1688,57 @@ impl Interp {
                             let base = code.url.clone().unwrap_or_else(|| self.base_url.clone());
                             stack.push(self.import_meta(base));
                         }
+                        Op::DefField => {
+                            let v = pop!();
+                            let k = pop!();
+                            let k = tri!(self.key(&k));
+                            if let Value::Obj(o) = top!() {
+                                let o = o.clone();
+                                let plain = { let b = o.borrow(); b.lock == 0 && !matches!(b.kind, Kind::Proxy(..)) && b.is_configurable(&k) };
+                                if plain {
+                                    o.borrow_mut().set_own(&k, v);
+                                } else {
+                                    // A non-extensible object, a fixed property or a proxy: the full definition.
+                                    let d = self.obj(Kind::Plain);
+                                    if let Value::Obj(dob) = &d {
+                                        let mut b = dob.borrow_mut();
+                                        b.set_own("value", v);
+                                        for f in ["writable", "enumerable", "configurable"] {
+                                            b.set_own(f, Value::Bool(true));
+                                        }
+                                    }
+                                    if !tri!(crate::builtins::define_own(self, &o, &k, &d)) {
+                                        break 'inner self.error("TypeError", &format!("can't define the field \"{}\"", crate::promise::symbol_description(&k).unwrap_or_else(|| k.to_string())));
+                                    }
+                                }
+                            }
+                        }
+                        Op::ToKey => {
+                            let k = pop!();
+                            let k = tri!(self.key(&k));
+                            stack.push(Value::Str(k.into()));
+                        }
+                        Op::SetNameDyn(prefix) => {
+                            let n = stack.len();
+                            let k = tri!(self.key(&stack[n - 2]));
+                            let base = match crate::promise::symbol_description(&k) {
+                                Some(d) if d.is_empty() && !k.starts_with("\0@for:") => String::new(),
+                                Some(d) => format!("[{d}]"),
+                                None => k.to_string(),
+                            };
+                            let name = match prefix {
+                                1 => format!("get {base}"),
+                                2 => format!("set {base}"),
+                                _ => base,
+                            };
+                            stack[n - 2] = Value::Str(k.into());
+                            if let Value::Obj(o) = &stack[n - 1] {
+                                let named = matches!(o.borrow().get_own("name"), Some(Slot::Data(Value::Str(s))) if !s.is_empty());
+                                if !named {
+                                    o.borrow_mut().set_hidden("name", Value::Str(name.into()));
+                                }
+                            }
+                        }
                         Op::SetName(c) => {
                             if let Some(Value::Obj(o)) = stack.last() {
                                 let named = matches!(o.borrow().get_own("name"), Some(Slot::Data(Value::Str(s))) if !s.is_empty());

@@ -246,16 +246,18 @@ fn run(args: &[String]) -> Result<(), String> {
                     }
                     let snap = rt.snapshot();
                     // Linked style sheets, fetched too (unless given with --css).
+                    // (Each in its link's place; the sheets given go after them.)
+                    let mut linked = Vec::new();
                     if !args.iter().any(|a| a == "--css") {
                         for (href, media) in script::stylesheet_links(&snap.dom, &snap.url) {
-                            if let Some(r) = rt.host().get_for(&href, &snap.url).filter(|r| r.success()) {
-                                let text = String::from_utf8_lossy(&r.body).into_owned();
-                                sheets.push(if media.is_empty() || media == "all" { text } else { format!("@media {media} {{\n{text}\n}}") });
-                            }
+                            // (One text per link, empty for one that failed, so each goes in its place.)
+                            let text = rt.host().get_for(&href, &snap.url).filter(|r| r.success()).map(|r| String::from_utf8_lossy(&r.body).into_owned()).unwrap_or_default();
+                            linked.push(if text.is_empty() || media.is_empty() || media == "all" { text } else { format!("@media {media} {{\n{text}\n}}") });
                         }
                     }
+                    linked.extend(sheets);
                     println!("scripts: set up in {:.0} ms, ran in {:.0} ms", setup.as_secs_f64() * 1000.0, (ran - setup).as_secs_f64() * 1000.0);
-                    script::render_snapshot(&snap, &sheets, env, &volant_engine::ApproxFonts, &PreviewImages)
+                    script::render_snapshot(&snap, &linked, env, &volant_engine::ApproxFonts, &PreviewImages)
                 }
                 None => volant_engine::render_in(&doc, &sheets, env, &volant_engine::ApproxFonts, &PreviewImages),
             };

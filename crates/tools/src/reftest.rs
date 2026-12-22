@@ -178,9 +178,8 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
     let snap = rt.snapshot();
     let mut sheets = Vec::new();
     for (href, _media) in script::stylesheet_links(&snap.dom, &snap.url) {
-        if let Some(r) = host.get_for(&href, &snap.url).filter(|r| r.success()) {
-            sheets.push(volant_engine::css::absolute_urls(&volant_core::encoding::decode_html(&r.body, &r.content_type).0, &href));
-        }
+        // (One text per link, empty for one that failed, so each goes in its place.)
+        sheets.push(host.get_for(&href, &snap.url).filter(|r| r.success()).map(|r| volant_engine::css::absolute_urls(&volant_core::encoding::decode_html(&r.body, &r.content_type).0, &href)).unwrap_or_default());
     }
     // The page's pictures, by the src they're asked for with.
     let mut images = Pictures::default();

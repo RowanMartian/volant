@@ -239,6 +239,13 @@ pub enum Op {
     ImportMeta,
     /// [v → v] names an anonymous function or class: consts[i]
     SetName(u32),
+    /// [key fn] → [key' fn]: the key made a property key, and an unnamed `fn`
+    /// named after it (prefixed "get " or "set " for 1 or 2).
+    SetNameDyn(u8),
+    /// [v] → [key]: `v` made a property key (a string, symbols included).
+    ToKey,
+    /// [obj key v] → [obj]: a class field, defined on `obj` (throwing if it can't be).
+    DefField,
     Nop,
 }
 
@@ -2052,7 +2059,25 @@ impl Compiler {
         }
         let mut fields = Vec::new();
         let mut statics = Vec::new();
-        for (k, m, is_static) in members {
+        // Computed field keys are worked out once, here, in order with the
+        // methods' keys; the field initialisers read them from these bindings.
+        let field_keys: Vec<(Rc<str>, bool)> = members
+            .iter()
+            .enumerate()
+            .filter(|(_, (k, m, _))| matches!(m, Member::Field(_)) && !matches!(k, Expr::Str(_)))
+            .map(|(at, _)| (Rc::from(format!("\0fk{at}")), false))
+            .collect();
+        if !field_keys.is_empty() {
+            // Read from the initialiser functions, so they live in an
+            // environment. (Only while the block opens: whether the function
+            // itself has one was settled from its source.)
+            let added: Vec<Rc<str>> = field_keys.iter().filter(|(n, _)| self.st().captured.insert(n.clone())).map(|(n, _)| n.clone()).collect();
+            self.enter_block(&field_keys);
+            for n in added {
+                self.st().captured.remove(&n);
+            }
+        }
+        for (at, (k, m, is_static)) in members.iter().enumerate() {
             if !is_static && matches!(k, Expr::Str(n) if &**n == "constructor") {
                 continue;
             }
@@ -2078,13 +2103,25 @@ impl Compiler {
                             self.next_static = *is_static;
                             let idx = self.func_with(f, None, true, false)?;
                             self.emit(Op::Closure(idx));
+                            self.emit(Op::SetNameDyn(if flags & 2 != 0 { 1 } else if flags & 4 != 0 { 2 } else { 0 }));
                             self.emit(Op::DefMethodElem(flags));
                         }
                     }
                 }
                 Member::Field(init) => {
-                    let target = Expr::Member(Box::new(Expr::This), Box::new(k.clone()), false);
-                    let assign = Stmt::Expr(Expr::Assign("=", Box::new(target), Box::new(init.clone().unwrap_or(Expr::Undefined))));
+                    let key = match k {
+                        Expr::Str(_) => k.clone(),
+                        k => {
+                            let slot: Rc<str> = format!("\0fk{at}").into();
+                            self.expr(k)?;
+                            self.emit(Op::ToKey);
+                            self.store_name(&slot, true, true)?;
+                            Expr::Ident(slot)
+                        }
+                    };
+                    // Defined on the instance (not assigned): see FIELD.
+                    let field = Expr::Call(Box::new(Expr::Ident(FIELD.into())), vec![key, init.clone().unwrap_or(Expr::Undefined)], false);
+                    let assign = Stmt::Expr(field);
                     if *is_static {
                         statics.push(assign);
                     } else {
@@ -2106,6 +2143,9 @@ impl Compiler {
             self.emit(op);
         }
         self.emit(Op::Pop);
+        if !field_keys.is_empty() {
+            self.leave_block();
+        }
         if inner_name.is_some() {
             self.leave_block();
         }
@@ -2323,6 +2363,7 @@ impl Compiler {
     }
 
     /// An expression whose anonymous function or class takes `name`.
+    /// (`anonymous_fn` says which expressions those are.)
     fn expr_named(&mut self, e: &Expr, name: Option<&str>) -> R<()> {
         match (e, name) {
             (Expr::Func(f), Some(n)) if f.name.is_none() => {
@@ -2454,7 +2495,12 @@ impl Compiler {
                                     let idx = self.func_with(f, Some(name), false, false)?;
                                     self.emit(Op::Closure(idx));
                                 }
-                                _ => self.expr(v)?,
+                                _ => {
+                                    self.expr(v)?;
+                                    if anonymous_fn(v) {
+                                        self.emit(Op::SetNameDyn(0));
+                                    }
+                                }
                             }
                             self.set_home(v, 2);
                             self.emit(Op::InitElem);
@@ -2477,6 +2523,7 @@ impl Compiler {
                                     self.expr(k)?;
                                     let idx = self.func_with(f, None, true, false)?;
                                     self.emit(Op::Closure(idx));
+                                    self.emit(Op::SetNameDyn(if getter { 1 } else { 2 }));
                                     self.set_home(&Expr::Func(f.clone()), 2);
                                     self.emit(Op::InitAccessorElem(getter));
                                 }
@@ -2522,6 +2569,25 @@ impl Compiler {
                 self.patch(j);
                 self.expr(b)?;
                 self.patch(j2);
+            }
+            Expr::Call(callee, args, false) if args.len() == 2 && matches!(&**callee, Expr::Ident(n) if &**n == FIELD) => {
+                // A class field: `this` gets an own data property, the
+                // initialiser named after the key when it is an anonymous function.
+                self.expr(&Expr::This)?;
+                match &args[0] {
+                    Expr::Str(n) => {
+                        self.expr(&args[0])?;
+                        self.expr_named(&args[1], Some(n.strip_prefix('\0').unwrap_or(n)))?;
+                    }
+                    k => {
+                        self.expr(k)?;
+                        self.expr(&args[1])?;
+                        if anonymous_fn(&args[1]) {
+                            self.emit(Op::SetNameDyn(0));
+                        }
+                    }
+                }
+                self.emit(Op::DefField);
             }
             Expr::Member(..) | Expr::Call(..) => {
                 let mut exits = Vec::new();
@@ -3215,4 +3281,20 @@ fn finish(st: FnState, name: Option<Rc<str>>, nparams: u32, method: bool, class_
 /// A number as a property key (for constant keys).
 pub fn key_of_num(n: f64) -> Rc<str> {
     num_to_string(n).into()
+}
+
+/// The callee standing for "define this class field" in the code a class's
+/// field initialisers compile to (no source name can spell it).
+const FIELD: &str = "\0field";
+
+/// An anonymous function, arrow or class expression: one an assignment or
+/// property definition names.
+fn anonymous_fn(e: &Expr) -> bool {
+    match e {
+        Expr::Func(f) => f.name.is_none(),
+        Expr::Call(callee, args, false) => {
+            args.is_empty() && matches!(&**callee, Expr::Func(f) if f.arrow && matches!(f.body.first(), Some(Stmt::Class(c, ..)) if &**c == "_class"))
+        }
+        _ => false,
+    }
 }

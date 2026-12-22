@@ -215,7 +215,7 @@ fn normalize(src: &str) -> std::borrow::Cow<'_, str> {
 
 impl<'a> Tb<'a> {
     fn new(src: &'a str, opts: Options) -> Self {
-        let dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None };
+        let dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default() };
         Tb {
             dom,
             ns: vec![Ns::Html],
@@ -1985,7 +1985,7 @@ fn renumber(mut dom: Dom) -> Dom {
     let ns = dom.ns.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], v)).collect();
     let attr_ns = dom.attr_ns.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], v)).collect();
     let contents = dom.contents.drain().filter(|(k, _)| map[*k as usize] != u32::MAX).map(|(k, v)| (map[k as usize], map[v as usize])).collect();
-    Dom { nodes, ns, attr_ns, contents, log: None }
+    Dom { nodes, ns, attr_ns, contents, log: None, live: Default::default() }
 }
 
 /// Whether a doctype puts the document in quirks mode (13.2.6.4.1; limited quirks isn't kept apart).

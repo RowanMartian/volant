@@ -379,6 +379,8 @@ struct Listener {
     f: Value,
     capture: bool,
     once: bool,
+    /// Its preventDefault() calls are ignored.
+    passive: bool,
 }
 
 struct Protos {
@@ -460,10 +462,11 @@ pub struct State {
     protos: Option<Protos>,
     /// Bumped on every change to the document (so the app knows to lay it out again).
     pub generation: u64,
-    computed: Option<Computed>,
+    computed: HashMap<NodeId, Computed>,
     /// The page's style sheets parsed, and a hash of their text, so they're
     /// parsed again only when they change.
-    cascade: Option<(u64, Rc<style::Cascade>)>,
+    /// Each document's parsed sheets (the page's, and those of documents in frames), by its root.
+    cascade: HashMap<NodeId, (u64, Rc<style::Cascade>)>,
     /// Selector lists scripts have used (see [`parsed_selectors`]).
     selector_cache: HashMap<String, Option<Rc<Vec<css::Selector>>>>,
     /// The document's base URL, for the generation and URL it was worked out at.
@@ -964,6 +967,10 @@ fn clone_inner(dom: &mut Dom, id: NodeId, deep: bool) -> NodeId {
     }
     if let Some(a) = dom.attr_ns.get(&id).cloned() {
         dom.attr_ns.insert(copy, a);
+    }
+    // An input's copy has its value and checkedness; a textarea's its value.
+    if let Some(l) = dom.live.get(&id).filter(|_| matches!(dom.tag(id), Some("input" | "textarea"))).cloned() {
+        dom.live.insert(copy, html::Live { selected: None, ..l });
     }
     if deep {
         for c in dom.nodes[id as usize].children.clone() {
@@ -1874,6 +1881,25 @@ fn unflushed(s: &mut State, id: NodeId, data: bool, o: &Obj) -> bool {
     s.flushed.insert((id, data), mark) != Some(mark)
 }
 
+/// Whether an element's style object gives `name` (in kebab case) the important priority.
+fn is_important(o: &Obj, name: &str) -> bool {
+    matches!(hidden(o, "\0important"), Some(Value::Str(s)) if s.split(' ').any(|n| n == name))
+}
+
+fn set_important(o: &Obj, name: &str, on: bool) {
+    let old = match hidden(o, "\0important") {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => String::new(),
+    };
+    let mut names: Vec<&str> = old.split(' ').filter(|n| !n.is_empty() && *n != name).collect();
+    if on {
+        names.push(name);
+    }
+    if on || old.split(' ').any(|n| n == name) {
+        o.borrow_mut().set_own("\0important", str_val(&names.join(" ")));
+    }
+}
+
 fn flush(i: &mut Interp, st: &S) {
     let styles: Vec<(NodeId, Value)> = {
         let s = &mut *st.borrow_mut();
@@ -1892,7 +1918,9 @@ fn flush(i: &mut Interp, st: &S) {
                 _ => continue,
             };
             if !v.trim().is_empty() {
-                decls.push(format!("{}: {v}", kebab(&k)));
+                let name = kebab(&k);
+                let imp = if is_important(o, &name) { " !important" } else { "" };
+                decls.push(format!("{name}: {v}{imp}"));
             }
         }
         let text = decls.join("; ");
@@ -1982,6 +2010,9 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
         b.set_own("isTrusted", Value::Bool(true));
         b.set_own("timeStamp", Value::Num(i.now));
         b.set_own("eventPhase", Value::Num(0.0));
+        for k in ["target", "currentTarget", "srcElement"] {
+            b.set_own(k, Value::Null);
+        }
     }
     e
 }
@@ -2047,29 +2078,36 @@ fn call_listeners(i: &mut Interp, st: &S, node: NodeId, ev: &Value, phase: u8) {
     let current = if node == WINDOW { Value::Obj(i.realms[0].0.clone()) } else { wrap(i, st, node) };
     let _ = i.set(ev, "currentTarget", current.clone());
     let _ = i.set(ev, "eventPhase", Value::Num(phase as f64));
-    let list: Vec<(Value, bool)> = st
+    // (callback, once, passive, capture, an inline handler)
+    let list: Vec<(Value, bool, bool, bool, bool)> = st
         .borrow()
         .listeners
         .get(&node)
-        .map(|l| l.iter().filter(|x| x.ty == ty && (phase == 2 || x.capture == (phase == 1))).map(|x| (x.f.clone(), x.once)).collect())
+        .map(|l| l.iter().filter(|x| x.ty == ty && (phase == 2 || x.capture == (phase == 1))).map(|x| (x.f.clone(), x.once, x.passive, x.capture, false)).collect())
         .unwrap_or_default();
-    let mut fns: Vec<(Value, bool)> = list;
+    let mut fns = list;
     if phase != 1 {
         if let Some(h) = inline_handler(i, st, node, &ty) {
-            fns.push((h, false));
+            fns.push((h, false, false, false, true));
         }
     }
-    for (f, once) in fns {
+    for (f, once, passive, capture, inline) in fns {
         // A callback from a frame that's gone (or moved on) doesn't run, nor
         // do listeners on that frame's nodes.
         if !st.borrow().fully_active(Interp::realm_of(&f)) || !st.borrow().target_active(node) {
             continue;
         }
+        // One removed by an earlier listener doesn't run.
+        let same = |x: &Listener| x.ty == ty && x.capture == capture && Interp::strict_eq(&x.f, &f);
+        if !inline && !st.borrow().listeners.get(&node).is_some_and(|l| l.iter().any(same)) {
+            continue;
+        }
         if once {
             if let Some(l) = st.borrow_mut().listeners.get_mut(&node) {
-                l.retain(|x| !(x.ty == ty && Interp::strict_eq(&x.f, &f)));
+                l.retain(|x| !same(x));
             }
         }
+        let _ = i.set(ev, "\0passive", Value::Bool(passive));
         let r = if Interp::is_callable(&f) {
             i.call(&f, current.clone(), vec![ev.clone()])
         } else {
@@ -2090,6 +2128,7 @@ fn call_listeners(i: &mut Interp, st: &S, node: NodeId, ev: &Value, phase: u8) {
             }
             _ => {}
         }
+        let _ = i.set(ev, "\0passive", Value::Bool(false));
         if matches!(i.get(ev, "\0stopNow"), Ok(Value::Bool(true))) {
             break;
         }
@@ -2102,7 +2141,14 @@ pub fn dispatch(i: &mut Interp, st: &S, target: NodeId, ev: &Value) -> bool {
     // (kept hidden; the prelude's `event` accessor reads it until a page replaces it).
     let prev = i.realms[0].0.borrow().get_own("\0event").cloned();
     i.realms[0].0.borrow_mut().set_hidden("\0event", ev.clone());
+    let _ = i.set(ev, "\0dispatching", Value::Bool(true));
     let r = dispatch_path(i, st, target, ev);
+    // Done: the propagation flags clear, so the event can be dispatched again.
+    for k in ["\0dispatching", "\0stop", "\0stopNow"] {
+        let _ = i.set(ev, k, Value::Bool(false));
+    }
+    let _ = i.set(ev, "eventPhase", Value::Num(0.0));
+    let _ = i.set(ev, "currentTarget", Value::Null);
     let prev = match prev {
         Some(Slot::Data(v)) => v,
         _ => Value::Undefined,
@@ -2119,15 +2165,52 @@ fn add_listener(i: &mut Interp, st: &S, node: NodeId, a: &[Value]) -> Res<Value>
         return Ok(Value::Undefined);
     }
     let opts = arg(a, 2);
-    let (capture, once) = match &opts {
-        Value::Bool(b) => (*b, false),
-        Value::Obj(_) => (Interp::truthy(&i.get(&opts, "capture")?), Interp::truthy(&i.get(&opts, "once")?)),
-        _ => (false, false),
+    let (capture, once, passive, signal) = match &opts {
+        Value::Bool(b) => (*b, false, Value::Undefined, Value::Undefined),
+        Value::Obj(_) => (
+            Interp::truthy(&i.get(&opts, "capture")?),
+            Interp::truthy(&i.get(&opts, "once")?),
+            i.get(&opts, "passive")?,
+            i.get(&opts, "signal")?,
+        ),
+        _ => (false, false, Value::Undefined, Value::Undefined),
     };
-    let mut s = st.borrow_mut();
-    let list = s.listeners.entry(node).or_default();
-    if !list.iter().any(|l| l.ty == ty && l.capture == capture && Interp::strict_eq(&l.f, &f)) {
-        list.push(Listener { ty, f, capture, once });
+    if matches!(signal, Value::Obj(_)) && Interp::truthy(&i.get(&signal, "aborted")?) {
+        return Ok(Value::Undefined);
+    }
+    // Touch and wheel listeners on the window, document, root and body are
+    // passive unless they say otherwise.
+    let passive = match passive {
+        Value::Undefined => {
+            matches!(&*ty, "touchstart" | "touchmove" | "wheel" | "mousewheel") && {
+                let s = st.borrow();
+                node == WINDOW || node == ROOT || s.dom.nodes.get(node as usize).is_some_and(|n| n.parent == ROOT && s.dom.tag(node) == Some("html")) || s.dom.tag(node) == Some("body") && s.dom.nodes[node as usize].parent != node && s.dom.tag(s.dom.nodes[node as usize].parent) == Some("html")
+            }
+        }
+        v => Interp::truthy(&v),
+    };
+    let added = {
+        let mut s = st.borrow_mut();
+        let list = s.listeners.entry(node).or_default();
+        let fresh = !list.iter().any(|l| l.ty == ty && l.capture == capture && Interp::strict_eq(&l.f, &f));
+        if fresh {
+            list.push(Listener { ty: ty.clone(), f: f.clone(), capture, once, passive });
+        }
+        fresh
+    };
+    // An abort signal takes the listener away again.
+    if added && matches!(signal, Value::Obj(_)) {
+        let st2 = st.clone();
+        let remove = i.native(move |_i, _t, _a| {
+            if let Some(l) = st2.borrow_mut().listeners.get_mut(&node) {
+                l.retain(|x| !(x.ty == ty && x.capture == capture && Interp::strict_eq(&x.f, &f)));
+            }
+            Ok(Value::Undefined)
+        });
+        let add = i.get(&signal, "addEventListener")?;
+        if Interp::is_callable(&add) {
+            i.call(&add, signal, vec![str_val("abort"), remove])?;
+        }
     }
     Ok(Value::Undefined)
 }
@@ -2435,12 +2518,97 @@ fn is_text_field(dom: &Dom, id: NodeId) -> bool {
     }
 }
 
+/// How an input's `value` behaves (HTML's value modes).
+#[derive(PartialEq)]
+enum ValueMode {
+    /// Its own value, apart from the attribute (text fields and the like).
+    Value,
+    /// The value attribute (hidden, submit, reset, button, image).
+    Default,
+    /// The value attribute, or "on" (checkbox, radio).
+    DefaultOn,
+    /// The chosen file's name.
+    Filename,
+}
+
+fn value_mode(dom: &Dom, id: NodeId) -> ValueMode {
+    match input_type(dom, id).as_str() {
+        "hidden" | "submit" | "reset" | "button" | "image" => ValueMode::Default,
+        "checkbox" | "radio" => ValueMode::DefaultOn,
+        "file" => ValueMode::Filename,
+        _ => ValueMode::Value,
+    }
+}
+
 fn field_value(dom: &Dom, id: NodeId) -> String {
     match dom.tag(id) {
-        Some("textarea") => dom.text(id),
+        Some("textarea") => dom.live_value(id).map(str::to_string).unwrap_or_else(|| dom.text(id)),
         Some("select") => crate::forms::selected_option(dom, id).map(|o| option_value(dom, o)).unwrap_or_default(),
         Some("option") => option_value(dom, id),
+        Some("input") => match value_mode(dom, id) {
+            ValueMode::Value => dom.live_value(id).or_else(|| dom.attr(id, "value")).unwrap_or("").to_string(),
+            ValueMode::DefaultOn => dom.attr(id, "value").unwrap_or("on").to_string(),
+            ValueMode::Filename => String::new(),
+            ValueMode::Default => dom.attr(id, "value").unwrap_or("").to_string(),
+        },
         _ => dom.attr(id, "value").unwrap_or("").to_string(),
+    }
+}
+
+/// Sets a checkbox's or radio button's checkedness (a radio button turned
+/// on turns the rest of its group off).
+fn set_checked(dom: &mut Dom, id: NodeId, on: bool) {
+    if on && dom.tag(id) == Some("input") && input_type(dom, id) == "radio" {
+        for x in radio_group(dom, id) {
+            if x != id {
+                dom.live.entry(x).or_default().checked = Some(false);
+            }
+        }
+    }
+    dom.live.entry(id).or_default().checked = Some(on);
+}
+
+/// The options of the `<select>` an option is in (if any).
+fn select_of(dom: &Dom, o: NodeId) -> Option<NodeId> {
+    let p = dom.parent(o);
+    match dom.tag(p) {
+        Some("select") => Some(p),
+        Some("optgroup") if dom.tag(dom.parent(p)) == Some("select") => Some(dom.parent(p)),
+        _ => None,
+    }
+}
+
+/// Sets an option's selectedness (in a single-choice select, choosing one
+/// unchooses the rest).
+fn set_selected(dom: &mut Dom, o: NodeId, on: bool) {
+    if on {
+        if let Some(sel) = select_of(dom, o).filter(|&s| dom.attr(s, "multiple").is_none()) {
+            for x in descendants(dom, sel) {
+                if x != o && dom.tag(x) == Some("option") {
+                    dom.live.entry(x).or_default().selected = Some(false);
+                }
+            }
+        }
+    }
+    dom.live.entry(o).or_default().selected = Some(on);
+}
+
+/// form.reset() and reset buttons: a cancelable "reset" event, then the reset.
+fn reset(i: &mut Interp, st: &S, form: NodeId) {
+    let ev = make_event(i, st, "reset", true, true);
+    if dispatch(i, st, form, &ev) {
+        let mut s = st.borrow_mut();
+        reset_form(&mut s.dom, form);
+        s.generation += 1;
+    }
+}
+
+/// A form's reset: every control goes back to what its markup says.
+fn reset_form(dom: &mut Dom, form: NodeId) {
+    for x in descendants(dom, form) {
+        if matches!(dom.tag(x), Some("input" | "textarea" | "option")) {
+            dom.live.remove(&x);
+        }
     }
 }
 
@@ -2450,15 +2618,19 @@ fn option_value(dom: &Dom, o: NodeId) -> String {
 
 fn set_field_value(dom: &mut Dom, id: NodeId, v: &str) {
     match dom.tag(id) {
-        Some("textarea") => set_text(dom, id, v),
+        Some("textarea") => dom.live.entry(id).or_default().value = Some(v.replace("\r\n", "\n").replace('\r', "\n")),
+        Some("input") => match value_mode(dom, id) {
+            // An input is one line: line breaks are dropped.
+            ValueMode::Value => dom.live.entry(id).or_default().value = Some(v.replace(['\r', '\n'], "")),
+            ValueMode::Filename => {}
+            _ => set_attr(dom, id, "value", v),
+        },
         Some("select") => {
+            // Every option unchosen, then the first with this value chosen.
             let options: Vec<NodeId> = descendants(dom, id).into_iter().filter(|&o| dom.tag(o) == Some("option")).collect();
+            let pick = options.iter().copied().find(|&o| option_value(dom, o) == v);
             for o in options {
-                if option_value(dom, o) == v {
-                    set_attr(dom, o, "selected", "");
-                } else {
-                    remove_attr(dom, o, "selected");
-                }
+                dom.live.entry(o).or_default().selected = Some(Some(o) == pick);
             }
         }
         _ => set_attr(dom, id, "value", v),
@@ -2500,7 +2672,7 @@ fn submit(i: &mut Interp, st: &S, form: NodeId, submitter: Option<NodeId>) {
             }
         }
         if matches!(ty.as_str(), "checkbox" | "radio") && tag == "input" {
-            if dom.attr(f, "checked").is_none() {
+            if !dom.checked(f) {
                 continue;
             }
             pairs.push((name.to_string(), dom.attr(f, "value").unwrap_or("on").to_string()));
@@ -2690,14 +2862,101 @@ fn form_urlencode(pairs: &[(String, String)]) -> String {
     pairs.iter().map(|(k, v)| format!("{}={}", url_encode(k), url_encode(v))).collect::<Vec<_>>().join("&")
 }
 
+/// The element a click at `target` activates: the target or (for a click
+/// that bubbles) its nearest ancestor with an activation behavior.
+fn activation_target(dom: &Dom, target: NodeId, bubbles: bool) -> Option<NodeId> {
+    let has = |d: &Dom, n: NodeId| {
+        matches!(d.tag(n), Some("a" | "area")) && d.attr(n, "href").is_some() || matches!(d.tag(n), Some("button" | "input" | "select" | "textarea" | "summary" | "label"))
+    };
+    if bubbles { closest(dom, target, has) } else { has(dom, target).then_some(target) }
+}
+
+/// What a checkbox or radio button looked like before a click changed it
+/// ahead of the listeners (HTML's legacy-pre-activation behavior).
+struct PreActivation {
+    input: NodeId,
+    was: bool,
+    /// The radio buttons of its group that were checked.
+    others: Vec<NodeId>,
+}
+
+fn pre_activate(st: &S, target: NodeId, bubbles: bool) -> Option<PreActivation> {
+    let mut s = st.borrow_mut();
+    let n = activation_target(&s.dom, target, bubbles)?;
+    if s.dom.tag(n) != Some("input") {
+        return None;
+    }
+    let ty = input_type(&s.dom, n);
+    let was = s.dom.checked(n);
+    let others = match ty.as_str() {
+        "checkbox" => {
+            set_checked(&mut s.dom, n, !was);
+            Vec::new()
+        }
+        "radio" => {
+            let others: Vec<NodeId> = radio_group(&s.dom, n).into_iter().filter(|&x| x != n && s.dom.checked(x)).collect();
+            set_checked(&mut s.dom, n, true);
+            others
+        }
+        _ => return None,
+    };
+    s.generation += 1;
+    Some(PreActivation { input: n, was, others })
+}
+
+/// The other radio buttons a radio button unchecks: same name, same form (or
+/// none), same tree.
+fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let name = dom.attr(n, "name").unwrap_or("");
+    if name.is_empty() {
+        return vec![n];
+    }
+    let form_of = |x: NodeId| closest(dom, x, |d, y| d.tag(y) == Some("form"));
+    let root_of = |mut x: NodeId| {
+        while dom.nodes[x as usize].parent != x {
+            x = dom.nodes[x as usize].parent;
+        }
+        x
+    };
+    let (form, root) = (form_of(n), root_of(n));
+    descendants(dom, root)
+        .into_iter()
+        .chain(std::iter::once(root))
+        .filter(|&x| dom.tag(x) == Some("input") && dom.attr(x, "name") == Some(name) && input_type(dom, x) == "radio" && form_of(x) == form)
+        .collect()
+}
+
+/// A click: the checkbox or radio button changes first, the event goes out,
+/// then either the change is undone (cancelled) or the click's activation
+/// behavior runs. Returns false if cancelled.
+fn dispatch_click(i: &mut Interp, st: &S, target: NodeId, ev: &Value) -> bool {
+    let bubbles = matches!(i.get(ev, "bubbles"), Ok(Value::Bool(true)));
+    let pre = pre_activate(st, target, bubbles);
+    let ok = dispatch(i, st, target, ev);
+    if !ok {
+        if let Some(p) = pre {
+            let mut s = st.borrow_mut();
+            s.dom.live.entry(p.input).or_default().checked = Some(p.was);
+            for x in p.others {
+                s.dom.live.entry(x).or_default().checked = Some(true);
+            }
+            s.generation += 1;
+        }
+        return false;
+    }
+    activate(i, st, target, bubbles, pre.as_ref());
+    true
+}
+
 /// What a click does when no script cancelled it.
-fn activate(i: &mut Interp, st: &S, target: NodeId) {
+fn activate(i: &mut Interp, st: &S, target: NodeId, bubbles: bool, pre: Option<&PreActivation>) {
     enum Act {
         Link(String),
         Hash(String),
         Script(String),
         Toggle(NodeId, bool),
         Submit(NodeId, NodeId),
+        Reset(NodeId),
         Focus(NodeId),
         Select(NodeId),
         Details(NodeId),
@@ -2707,10 +2966,7 @@ fn activate(i: &mut Interp, st: &S, target: NodeId) {
     let act = {
         let s = st.borrow();
         let dom = &s.dom;
-        let el = closest(dom, target, |d, n| {
-            matches!(d.tag(n), Some("a" | "area")) && d.attr(n, "href").is_some()
-                || matches!(d.tag(n), Some("button" | "input" | "select" | "textarea" | "summary" | "label"))
-        });
+        let el = activation_target(dom, target, bubbles);
         match el {
             None => Act::None,
             Some(n) => match dom.tag(n).unwrap_or("") {
@@ -2740,6 +2996,7 @@ fn activate(i: &mut Interp, st: &S, target: NodeId) {
                         "checkbox" => Act::Toggle(n, false),
                         "radio" => Act::Toggle(n, true),
                         "submit" | "image" => form.map(|f| Act::Submit(f, n)).unwrap_or(Act::None),
+                        "reset" => form.map(Act::Reset).unwrap_or(Act::None),
                         _ if dom.tag(n) == Some("input") && is_text_field(dom, n) => Act::Focus(n),
                         _ => Act::None,
                     }
@@ -2769,37 +3026,36 @@ fn activate(i: &mut Interp, st: &S, target: NodeId) {
                 i.errors.push(e);
             }
         }
+        Act::Toggle(n, _) if pre.is_some_and(|p| p.input == n) => {
+            // Changed before the listeners ran: now say so (a radio button
+            // that was already on didn't change).
+            let p = pre.expect("pre-activation");
+            let radio = input_type(&st.borrow().dom, n) == "radio";
+            if !(radio && p.was) && connected(&st.borrow().dom, n) {
+                fire(i, st, n, "input", true);
+                fire(i, st, n, "change", true);
+            }
+        }
         Act::Toggle(n, radio) => {
             {
                 let mut s = st.borrow_mut();
-                let on = s.dom.attr(n, "checked").is_some();
-                if radio {
-                    let name = s.dom.attr(n, "name").unwrap_or("").to_string();
-                    if !name.is_empty() {
-                        let all: Vec<NodeId> = (0..s.dom.nodes.len() as NodeId).filter(|&x| s.dom.tag(x) == Some("input") && s.dom.attr(x, "name") == Some(&name)).collect();
-                        for x in all {
-                            remove_attr(&mut s.dom, x, "checked");
-                        }
-                    }
-                    set_attr(&mut s.dom, n, "checked", "");
-                } else if on {
-                    remove_attr(&mut s.dom, n, "checked");
-                } else {
-                    set_attr(&mut s.dom, n, "checked", "");
-                }
+                let on = radio || !s.dom.checked(n);
+                set_checked(&mut s.dom, n, on);
                 s.generation += 1;
             }
             fire(i, st, n, "input", true);
             fire(i, st, n, "change", true);
         }
         Act::Submit(form, by) => submit(i, st, form, Some(by)),
+        Act::Reset(form) => reset(i, st, form),
         Act::Focus(n) => focus(i, st, Some(n)),
         Act::Label(n) => {
             let is_check = matches!(input_type(&st.borrow().dom, n).as_str(), "checkbox" | "radio");
             if is_check {
-                let ev = make_event(i, st, "click", true, true);
-                if dispatch(i, st, n, &ev) {
-                    activate(i, st, n);
+                // The control's click(): nothing for a disabled one.
+                if st.borrow().dom.attr(n, "disabled").is_none() {
+                    let ev = make_event(i, st, "click", true, true);
+                    dispatch_click(i, st, n, &ev);
                 }
             } else {
                 focus(i, st, Some(n));
@@ -3063,17 +3319,37 @@ fn install(i: &mut Interp, st: &S) {
     i.realms[0].0.borrow_mut().set_own("\0@toStringTag", str_val("Window"));
 
     // ---------------------------------------------------------- events
-    def(i, &event, "preventDefault", |i, t, _a| {
-        if matches!(i.get(&t, "cancelable"), Ok(Value::Bool(true))) {
-            i.set(&t, "defaultPrevented", Value::Bool(true))?;
+    fn prevent(i: &mut Interp, t: &Value) -> Res<()> {
+        if matches!(i.get(t, "cancelable"), Ok(Value::Bool(true))) && !matches!(i.get(t, "\0passive"), Ok(Value::Bool(true))) {
+            i.set(t, "defaultPrevented", Value::Bool(true))?;
         }
+        Ok(())
+    }
+    def(i, &event, "preventDefault", |i, t, _a| {
+        prevent(i, &t)?;
         Ok(Value::Undefined)
     });
     def(i, &event, "stopPropagation", |i, t, _a| {
         i.set(&t, "\0stop", Value::Bool(true))?;
-        i.set(&t, "cancelBubble", Value::Bool(true))?;
         Ok(Value::Undefined)
     });
+    // The legacy flags: returnValue (false cancels) and cancelBubble (true stops).
+    let get = i.native(|i, t, _a| Ok(Value::Bool(!matches!(i.get(&t, "defaultPrevented"), Ok(Value::Bool(true))))));
+    let set = i.native(|i, t, a| {
+        if !Interp::truthy(&arg(&a, 0)) {
+            prevent(i, &t)?;
+        }
+        Ok(Value::Undefined)
+    });
+    event.borrow_mut().set_slot("returnValue", Slot::accessor(Some(get), Some(set)));
+    let get = i.native(|i, t, _a| Ok(Value::Bool(matches!(i.get(&t, "\0stop"), Ok(Value::Bool(true))))));
+    let set = i.native(|i, t, a| {
+        if Interp::truthy(&arg(&a, 0)) {
+            i.set(&t, "\0stop", Value::Bool(true))?;
+        }
+        Ok(Value::Undefined)
+    });
+    event.borrow_mut().set_slot("cancelBubble", Slot::accessor(Some(get), Some(set)));
     def(i, &event, "stopImmediatePropagation", |i, t, _a| {
         i.set(&t, "\0stop", Value::Bool(true))?;
         i.set(&t, "\0stopNow", Value::Bool(true))?;
@@ -3125,8 +3401,16 @@ fn install(i: &mut Interp, st: &S) {
     target_method(i, st, &node, "removeEventListener", |i, st, id, a| remove_listener(i, st, id, &a));
     target_method(i, st, &node, "dispatchEvent", |i, st, id, a| {
         let ev = arg(&a, 0);
+        if !matches!(ev, Value::Obj(_)) {
+            return i.throw("TypeError", "Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+        }
+        if matches!(i.get(&ev, "\0dispatching"), Ok(Value::Bool(true))) || matches!(i.get(&ev, "__uninit"), Ok(Value::Bool(true))) {
+            return i.throw("InvalidStateError", "Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched, or wasn't initialized.");
+        }
         let _ = i.set(&ev, "isTrusted", Value::Bool(false));
-        Ok(Value::Bool(dispatch(i, st, id, &ev)))
+        // A synthetic click (a MouseEvent) activates what it lands on, as a real one does.
+        let click = matches!(i.get(&ev, "type"), Ok(Value::Str(t)) if &*t == "click") && is_a(i, &ev, "MouseEvent");
+        Ok(Value::Bool(if click { dispatch_click(i, st, id, &ev) } else { dispatch(i, st, id, &ev) }))
     });
     let g = Value::Obj(i.realms[0].0.clone());
     let st2 = st.clone();
@@ -3881,7 +4165,7 @@ fn install(i: &mut Interp, st: &S) {
     }
     // Boolean attributes.
     for (prop, attr) in [
-        ("hidden", "hidden"), ("disabled", "disabled"), ("checked", "checked"), ("selected", "selected"), ("required", "required"),
+        ("hidden", "hidden"), ("disabled", "disabled"), ("required", "required"),
         ("readOnly", "readonly"), ("multiple", "multiple"), ("autofocus", "autofocus"), ("open", "open"), ("defer", "defer"), ("async", "async"),
         ("noValidate", "novalidate"), ("defaultChecked", "checked"), ("inert", "inert"), ("draggable", "draggable"),
     ] {
@@ -3943,10 +4227,26 @@ fn install(i: &mut Interp, st: &S) {
                     (Some("canvas"), "height") => 150.0,
                     _ => default,
                 };
-                Ok(Value::Num(s.dom.attr(id, attr).and_then(|v| v.trim().parse().ok()).unwrap_or(default)))
+                // HTML's rules for parsing integers; out of range is the default.
+                let signed = attr == "tabindex";
+                let n = s.dom.attr(id, attr).and_then(html_integer).filter(|&n| if signed { (-2147483648..=2147483647).contains(&n) } else { (0..=2147483647).contains(&n) });
+                Ok(Value::Num(n.map_or(default, |n| n as f64)))
             },
             move |i, st, id, v| {
                 let n = i.to_number(&v)?;
+                // WebIDL's long or unsigned long; an unsigned value past 2^31 - 1 sets the default.
+                let wrapped = if n.is_finite() { n.trunc().rem_euclid(4294967296.0) } else { 0.0 };
+                let n = if attr == "tabindex" {
+                    if wrapped >= 2147483648.0 { wrapped - 4294967296.0 } else { wrapped }
+                } else if wrapped > 2147483647.0 {
+                    match (st.borrow().dom.tag(id), attr) {
+                        (Some("canvas"), "width") => 300.0,
+                        (Some("canvas"), "height") => 150.0,
+                        _ => default.max(0.0),
+                    }
+                } else {
+                    wrapped
+                };
                 set_attr(&mut st.borrow_mut().dom, id, attr, &volant_js::interp::num_to_string(n));
                 changed(st);
                 // Resizing a canvas clears it.
@@ -4046,7 +4346,7 @@ fn install(i: &mut Interp, st: &S) {
         "innerText",
         |i, st, id| {
             flush(i, st);
-            Ok(str_val(&with_styles(st, |dom, style| inner_text(dom, id, style)).unwrap_or_default()))
+            Ok(str_val(&with_styles(st, id, |dom, style| inner_text(dom, id, style)).unwrap_or_default()))
         },
         |i, st, id, v| {
             let t = i.to_str(&v)?;
@@ -4253,6 +4553,44 @@ fn install(i: &mut Interp, st: &S) {
         });
         i.realms[0].0.borrow_mut().set_own("__encode", f);
     }
+    {
+        // Web Crypto natives: the system's randomness and the SHA digests.
+        let f = i.native(|_i, _t, a| {
+            let Some(view) = volant_js::typed::view_of(&arg(&a, 0)) else { return Ok(Value::Bool(false)) };
+            let mut buf = view.buffer.borrow_mut();
+            let Kind::Buffer(bytes) = &mut buf.kind else { return Ok(Value::Bool(false)) };
+            let end = (view.offset + view.byte_len()).min(bytes.len());
+            Ok(Value::Bool(view.offset <= end && volant_core::hash::os_random(&mut bytes[view.offset..end])))
+        });
+        i.realms[0].0.borrow_mut().set_own("__randomFill", f);
+        let f = i.native(|i, _t, a| {
+            let alg = i.to_str(&arg(&a, 0))?;
+            let data = volant_js::typed::bytes_of(&arg(&a, 1)).unwrap_or_default();
+            use volant_core::hash;
+            let out = match &*alg {
+                "SHA-1" => hash::sha1(&data).to_vec(),
+                "SHA-256" => hash::sha256(&data).to_vec(),
+                "SHA-384" => hash::sha384(&data).to_vec(),
+                "SHA-512" => hash::sha512(&data).to_vec(),
+                _ => return Ok(Value::Null),
+            };
+            Ok(volant_js::typed::new_buffer(i, out))
+        });
+        i.realms[0].0.borrow_mut().set_own("__digest", f);
+        // CSS.supports(property, value) and CSS.supports(condition).
+        let f = i.native(|i, _t, a| {
+            let first = i.to_str(&arg(&a, 0))?;
+            if a.len() >= 2 {
+                let value = i.to_str(&arg(&a, 1))?;
+                let name = first.trim();
+                let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+                return Ok(Value::Bool(!value.trim().is_empty() && crate::style::supports_declaration(&name, value.trim())));
+            }
+            // A bare declaration counts as if in parentheses.
+            Ok(Value::Bool(css::supports_applies(&first) || css::supports_applies(&format!("({first})"))))
+        });
+        i.realms[0].0.borrow_mut().set_own("__cssSupports", f);
+    }
     /// The element and attribute a DOMTokenList stands for.
     fn list_of(i: &Interp, this: &Value) -> Res<(NodeId, String)> {
         let id = this_node(i, this)?;
@@ -4446,6 +4784,9 @@ fn install(i: &mut Interp, st: &S) {
         if let Value::Obj(oo) = &o {
             oo.borrow_mut().proto = proto;
             for d in decls {
+                if d.important {
+                    set_important(oo, &d.name, true);
+                }
                 oo.borrow_mut().set_own(&camel(&d.name), str_val(&d.value));
             }
         }
@@ -4453,10 +4794,32 @@ fn install(i: &mut Interp, st: &S) {
         Ok(o)
     });
     def(i, &style_p, "setProperty", |i, t, a| {
-        let k = camel(&i.to_str(&arg(&a, 0))?);
+        let name = i.to_str(&arg(&a, 0))?;
+        let k = camel(&name);
         let v = arg(&a, 1);
+        let important = match arg(&a, 2) {
+            Value::Undefined | Value::Null => false,
+            p => {
+                let p = i.to_str(&p)?;
+                if !p.is_empty() && !p.eq_ignore_ascii_case("important") {
+                    return Ok(Value::Undefined); // an unknown priority: no change
+                }
+                !p.is_empty()
+            }
+        };
+        if let Value::Obj(o) = &t {
+            set_important(o, &kebab(&k), important);
+        }
         i.set(&t, &k, if matches!(v, Value::Null) { str_val("") } else { v })?;
         Ok(Value::Undefined)
+    });
+    def(i, &style_p, "getPropertyPriority", |i, t, a| {
+        let name = kebab(&camel(&i.to_str(&arg(&a, 0))?));
+        let set = matches!(i.get(&t, &camel(&name))?, Value::Str(s) if !s.is_empty());
+        Ok(str_val(match &t {
+            Value::Obj(o) if set && is_important(o, &name) => "important",
+            _ => "",
+        }))
     });
     def(i, &style_p, "getPropertyValue", |i, t, a| {
         let k = camel(&i.to_str(&arg(&a, 0))?);
@@ -4469,6 +4832,7 @@ fn install(i: &mut Interp, st: &S) {
         let k = camel(&i.to_str(&arg(&a, 0))?);
         let old = i.get(&t, &k)?;
         if let Value::Obj(o) = &t {
+            set_important(o, &kebab(&k), false);
             o.borrow_mut().delete(&k);
         }
         Ok(old)
@@ -4481,7 +4845,8 @@ fn install(i: &mut Interp, st: &S) {
             let v = i.get(&t, &k)?;
             let v = i.to_str(&v)?;
             if !v.is_empty() {
-                parts.push(format!("{}: {v};", kebab(&k)));
+                let name = kebab(&k);
+                parts.push(format!("{name}: {v}{};", if is_important(o, &name) { " !important" } else { "" }));
             }
         }
         Ok(str_val(&parts.join(" ")))
@@ -4493,13 +4858,47 @@ fn install(i: &mut Interp, st: &S) {
             for k in keys {
                 o.borrow_mut().delete(&k);
             }
+            o.borrow_mut().set_own("\0important", str_val(""));
             for d in css::parse_declarations(&text) {
+                if d.important {
+                    set_important(o, &d.name, true);
+                }
                 o.borrow_mut().set_own(&camel(&d.name), str_val(&d.value));
             }
         }
         Ok(Value::Undefined)
     });
     style_p.borrow_mut().set_slot("cssText", Slot::accessor(Some(css_text_get), Some(css_text_set)));
+    // Each property the engine takes, camel-cased and dashed: "" until set, and kept as the
+    // object's own (camel-cased) property once it is, as the inline style is read back.
+    for name in crate::style::property_names() {
+        let key: Rc<str> = camel(&name).into();
+        let k = key.clone();
+        let get = i.native(move |_i, t, _a| {
+            let Value::Obj(o) = &t else { return Ok(str_val("")) };
+            Ok(match o.borrow().get_own(&k) {
+                Some(Slot::Data(v)) => v.clone(),
+                _ => str_val(""),
+            })
+        });
+        let k = key.clone();
+        let set = i.native(move |i, t, a| {
+            let v = match arg(&a, 0) {
+                Value::Null => Rc::from(""),
+                v => i.to_str(&v)?,
+            };
+            if let Value::Obj(o) = &t {
+                o.borrow_mut().set_own(&k, str_val(&v));
+            }
+            Ok(Value::Undefined)
+        });
+        let names: Vec<String> = if name == "float" { vec!["float".into(), "cssFloat".into()] } else { vec![key.to_string(), name.clone()] };
+        for n in names {
+            if style_p.borrow().get_own(&n).is_none() {
+                style_p.borrow_mut().set_slot(&n, Slot::accessor(Some(get.clone()), Some(set.clone())));
+            }
+        }
+    }
     // dataset
     getter(i, st, &element, "dataset", |i, st, id| {
         if let Some(v) = st.borrow().datasets.get(&id) {
@@ -4538,10 +4937,52 @@ fn install(i: &mut Interp, st: &S) {
         st,
         &element,
         "defaultValue",
-        |_i, st, id| Ok(str_val(st.borrow().dom.attr(id, "value").unwrap_or(""))),
+        |_i, st, id| {
+            let s = st.borrow();
+            // A textarea's default value is its text.
+            Ok(str_val(&if s.dom.tag(id) == Some("textarea") { s.dom.text(id) } else { s.dom.attr(id, "value").unwrap_or("").to_string() }))
+        },
         |i, st, id, v| {
-            let v = i.to_str(&v)?;
-            set_attr(&mut st.borrow_mut().dom, id, "value", &v);
+            let v = i.to_str(&v)?; // null is "null" here (unlike for value)
+            {
+                let mut s = st.borrow_mut();
+                if s.dom.tag(id) == Some("textarea") {
+                    set_text(&mut s.dom, id, &v);
+                } else {
+                    set_attr(&mut s.dom, id, "value", &v);
+                }
+            }
+            changed(st);
+            Ok(())
+        },
+    );
+    // checked and selected: the control's own state, apart from the attributes
+    // (defaultChecked and defaultSelected).
+    accessor(
+        i,
+        st,
+        &html_element,
+        "checked",
+        |_i, st, id| Ok(Value::Bool(st.borrow().dom.checked(id))),
+        |_i, st, id, v| {
+            set_checked(&mut st.borrow_mut().dom, id, Interp::truthy(&v));
+            changed(st);
+            Ok(())
+        },
+    );
+    accessor(
+        i,
+        st,
+        &html_element,
+        "selected",
+        |_i, st, id| {
+            let s = st.borrow();
+            // A single-choice select with nothing chosen shows (and so has chosen) its first option.
+            let shown = select_of(&s.dom, id).filter(|&sel| s.dom.attr(sel, "multiple").is_none()).and_then(|sel| crate::forms::selected_option(&s.dom, sel));
+            Ok(Value::Bool(s.dom.selected(id) || shown == Some(id)))
+        },
+        |_i, st, id, v| {
+            set_selected(&mut st.borrow_mut().dom, id, Interp::truthy(&v));
             changed(st);
             Ok(())
         },
@@ -4570,11 +5011,7 @@ fn install(i: &mut Interp, st: &S) {
             let mut s = st.borrow_mut();
             let options: Vec<NodeId> = descendants(&s.dom, id).into_iter().filter(|&o| s.dom.tag(o) == Some("option")).collect();
             for (n, &o) in options.iter().enumerate() {
-                if n as i64 == k {
-                    set_attr(&mut s.dom, o, "selected", "");
-                } else {
-                    remove_attr(&mut s.dom, o, "selected");
-                }
+                s.dom.live.entry(o).or_default().selected = Some(n as i64 == k);
             }
             s.generation += 1;
             Ok(())
@@ -4600,7 +5037,12 @@ fn install(i: &mut Interp, st: &S) {
         submit(i, st, id, None);
         Ok(Value::Undefined)
     });
-    method(i, st, &element, "reset", |_i, _st, _id, _a| Ok(Value::Undefined));
+    method(i, st, &element, "reset", |i, st, id, _a| {
+        if st.borrow().dom.tag(id) == Some("form") {
+            reset(i, st, id);
+        }
+        Ok(Value::Undefined)
+    });
     method(i, st, &element, "checkValidity", |_i, _st, _id, _a| Ok(Value::Bool(true)));
     method(i, st, &element, "reportValidity", |_i, _st, _id, _a| Ok(Value::Bool(true)));
     method(i, st, &element, "setCustomValidity", |_i, _st, _id, _a| Ok(Value::Undefined));
@@ -4639,9 +5081,15 @@ fn install(i: &mut Interp, st: &S) {
         );
     }
     method(i, st, &element, "click", |i, st, id, _a| {
-        let ev = make_event(i, st, "click", true, true);
-        if dispatch(i, st, id, &ev) {
-            activate(i, st, id);
+        // A disabled form control ignores click().
+        let disabled = {
+            let s = st.borrow();
+            matches!(s.dom.tag(id), Some("button" | "input" | "select" | "textarea")) && s.dom.attr(id, "disabled").is_some()
+        };
+        if !disabled {
+            let ev = make_event(i, st, "click", true, true);
+            let _ = i.set(&ev, "isTrusted", Value::Bool(false));
+            dispatch_click(i, st, id, &ev);
         }
         Ok(Value::Undefined)
     });
@@ -5018,6 +5466,14 @@ fn install(i: &mut Interp, st: &S) {
             Ok(Value::Undefined)
         });
         i.realms[0].0.borrow_mut().set_own("__markScripts", f);
+        // __nativeTarget(x): a node or a window, whose listeners the engine keeps.
+        let f = i.native(move |i, _t, a| {
+            Ok(Value::Bool(match &arg(&a, 0) {
+                Value::Obj(o) => node_of(&arg(&a, 0)).is_some() || Rc::ptr_eq(o, &i.realms[0].0) || hidden(o, "\0windowNode").is_some(),
+                _ => false,
+            }))
+        });
+        i.realms[0].0.borrow_mut().set_own("__nativeTarget", f);
         // Bumped by every change to the document (live collections compare it).
         let st3 = st.clone();
         let f = i.native(move |_i, _t, _a| Ok(Value::Num(st3.borrow().generation as f64)));
@@ -5608,6 +6064,44 @@ const EVENT_HANDLERS: &[&str] = &[
     "loadstart", "loadeddata", "loadedmetadata", "canplay", "play", "pause", "ended", "timeupdate", "volumechange", "beforeinput", "copy", "cut", "paste",
 ];
 
+/// Whether `v` inherits from the window's `iface`.prototype.
+fn is_a(i: &Interp, v: &Value, iface: &str) -> bool {
+    let proto = match i.realms[0].0.borrow().get_own(iface) {
+        Some(Slot::Data(Value::Obj(c))) => match c.borrow().get_own("prototype") {
+            Some(Slot::Data(Value::Obj(p))) => p.clone(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let Value::Obj(o) = v else { return false };
+    let mut at = o.borrow().proto.clone();
+    while let Some(p) = at {
+        if Rc::ptr_eq(&p, &proto) {
+            return true;
+        }
+        at = p.borrow().proto.clone();
+    }
+    false
+}
+
+/// HTML's rules for parsing integers: leading ASCII whitespace, a sign, then
+/// digits (anything after them is ignored); None without digits.
+fn html_integer(v: &str) -> Option<i64> {
+    let v = v.trim_start_matches(['\t', '\n', '\x0c', '\r', ' ']);
+    let (neg, v) = match v.as_bytes().first() {
+        Some(b'-') => (true, &v[1..]),
+        Some(b'+') => (false, &v[1..]),
+        _ => (false, v),
+    };
+    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    // Saturates: anything that long is out of every range asked about.
+    let n = v[..digits].parse::<i64>().unwrap_or(i64::MAX);
+    Some(if neg { -n } else { n })
+}
+
 /// What HTMLElement's prototype holds itself.
 const HTML_ELEMENT_MEMBERS: &[&str] = &[
     "title", "lang", "dir", "hidden", "inert", "accessKey", "draggable", "spellcheck", "autocapitalize", "innerText", "outerText", "translate", "click", "focus",
@@ -5692,7 +6186,7 @@ fn geometry(st: &S) -> Rc<Geometry> {
             }
         }
     }
-    let cascade = cascade_of(&mut st.borrow_mut());
+    let cascade = cascade_of(&mut st.borrow_mut(), ROOT);
     let s = st.borrow();
     let (snap, _) = snapshot_of(&s);
     let styled = cascade.compute(&snap.dom);
@@ -5754,7 +6248,7 @@ fn offset_parent(st: &S, id: NodeId) -> Option<NodeId> {
     if !connected_ || matches!(tag.as_deref(), Some("html" | "body")) {
         return None;
     }
-    with_styles(st, |dom, style| {
+    with_styles(st, id, |dom, style| {
         let own = style(id);
         if own.display == style::Display::None || own.position == style::Position::Fixed {
             return None;
@@ -6098,13 +6592,13 @@ fn adjacent(dom: &mut Dom, id: NodeId, pos: &str, n: NodeId) {
 }
 
 fn computed(st: &S, id: NodeId, prop: &str) -> String {
-    with_styles(st, |dom, style| if (id as usize) < dom.nodes.len() { computed_value(&style(id), prop).unwrap_or_default() } else { String::new() }).unwrap_or_default()
+    with_styles(st, id, |dom, style| if (id as usize) < dom.nodes.len() { computed_value(&style(id), prop).unwrap_or_default() } else { String::new() }).unwrap_or_default()
 }
 
 /// Runs `f` with the document and a function from element to computed style
 /// (cached until the document or its style sheets change).
 /// The page's style sheets, parsed (kept until their text changes).
-fn cascade_of(s: &mut State) -> Rc<style::Cascade> {
+fn cascade_of(s: &mut State, root: NodeId) -> Rc<style::Cascade> {
     use std::hash::{Hash, Hasher};
     // A cheap fingerprint of the sheets' text, rather than all of it: which
     // nodes hold it, and each piece's length, buffer and ends.
@@ -6121,46 +6615,64 @@ fn cascade_of(s: &mut State) -> Rc<style::Cascade> {
         b[b.len().saturating_sub(64)..].hash(h);
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for id in 0..s.dom.nodes.len() as NodeId {
-        if s.dom.tag(id) == Some("style") && s.dom.attr(id, "disabled").is_none() {
-            id.hash(&mut h);
-            for &c in s.dom.children(id) {
-                c.hash(&mut h);
-                match &s.dom.nodes[c as usize].data {
-                    Data::Text(t) => piece(&mut h, t),
-                    _ => s.dom.text(c).hash(&mut h),
+    // The sheets in the document, in order (as `ordered_sheets` reads them).
+    let mut stack: Vec<NodeId> = s.dom.children(root).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        match s.dom.tag(id) {
+            Some("style") => {
+                if s.dom.attr(id, "disabled").is_none() {
+                    id.hash(&mut h);
+                    for &c in s.dom.children(id) {
+                        c.hash(&mut h);
+                        match &s.dom.nodes[c as usize].data {
+                            Data::Text(t) => piece(&mut h, t),
+                            _ => s.dom.text(c).hash(&mut h),
+                        }
+                    }
                 }
+                continue;
             }
+            Some("link") if crate::is_stylesheet_link(&s.dom, id) => (u32::MAX, id).hash(&mut h),
+            Some("template") => continue,
+            _ => {}
         }
+        stack.extend(s.dom.children(id).iter().rev());
     }
-    for x in &s.sheets {
+    // (Linked sheets are the page's.)
+    let linked: &[String] = if root == ROOT { &s.sheets } else { &[] };
+    for x in linked {
         piece(&mut h, x);
     }
     s.env.width.to_bits().hash(&mut h);
     s.env.height.to_bits().hash(&mut h);
     s.env.dark.hash(&mut h);
     let key = h.finish();
-    match &s.cascade {
+    match s.cascade.get(&root) {
         Some((k, c)) if *k == key => c.clone(),
         _ => {
-            let mut all = crate::style_sheets(&s.dom);
-            all.extend(s.sheets.iter().filter(|x| !x.is_empty()).cloned());
+            let all = crate::ordered_sheets_in(&s.dom, root, linked);
             let c = Rc::new(style::Cascade::new(&all, &s.env));
-            s.cascade = Some((key, c.clone()));
+            if s.cascade.len() >= 16 {
+                s.cascade.clear(); // (documents of frames long gone)
+            }
+            s.cascade.insert(root, (key, c.clone()));
             c
         }
     }
 }
 
-fn with_styles<R>(st: &S, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId) -> style::Style) -> R) -> Option<R> {
+/// Styles come from the sheets of the document `of` is in.
+fn with_styles<R>(st: &S, of: NodeId, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId) -> style::Style) -> R) -> Option<R> {
     let mut s = st.borrow_mut();
     let generation = s.generation;
-    if s.computed.as_ref().map(|c| c.generation) != Some(generation) {
-        let cascade = cascade_of(&mut s);
-        s.computed = Some(Computed { generation, cascade, memo: HashMap::new() });
+    let root = tree_root(&s.dom, of);
+    if s.computed.get(&root).map(|c| c.generation) != Some(generation) {
+        s.computed.retain(|_, c| c.generation == generation);
+        let cascade = cascade_of(&mut s, root);
+        s.computed.insert(root, Computed { generation, cascade, memo: HashMap::new() });
     }
     let state = &mut *s;
-    let c = state.computed.as_mut()?;
+    let c = state.computed.get_mut(&root)?;
     let cascade = c.cascade.clone();
     let memo = &mut c.memo;
     let dom = &state.dom;
@@ -6523,8 +7035,8 @@ impl Runtime {
             host,
             protos: None,
             generation: 1,
-            computed: None,
-            cascade: None,
+            computed: HashMap::new(),
+            cascade: HashMap::new(),
             selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
             charset: "UTF-8",
@@ -6659,9 +7171,7 @@ impl Runtime {
         let ev = make_event(i, &self.state, "click", true, true);
         let _ = i.set(&ev, "button", Value::Num(0.0));
         let _ = i.set(&ev, "detail", Value::Num(1.0));
-        if dispatch(i, &self.state, target, &ev) {
-            activate(i, &self.state, target);
-        }
+        dispatch_click(i, &self.state, target, &ev);
         let focusable = {
             let s = self.state.borrow();
             closest(&s.dom, target, |d, n| matches!(d.tag(n), Some("input" | "textarea" | "select" | "button" | "a")))
@@ -6869,9 +7379,8 @@ impl Runtime {
             }
             let before = crate::forms::selected_option(&s.dom, select);
             for &o in &options {
-                remove_attr(&mut s.dom, o, "selected");
+                s.dom.live.entry(o).or_default().selected = Some(o == pick);
             }
-            set_attr(&mut s.dom, pick, "selected", "");
             s.generation += 1;
             before != Some(pick)
         };
@@ -6929,8 +7438,7 @@ impl Runtime {
     fn hover_matters(&mut self, old: &[NodeId], new: &[NodeId]) -> bool {
         let rules = {
             let mut s = self.state.borrow_mut();
-            let mut all = crate::style_sheets(&s.dom);
-            all.extend(s.sheets.iter().cloned());
+            let all = crate::ordered_sheets(&s.dom, &s.sheets);
             let key = all.iter().map(|t| t.len()).sum::<usize>() ^ (all.len() << 48);
             match &s.hover_rules {
                 Some((k, r)) if *k == key => r.clone(),
@@ -7024,7 +7532,7 @@ impl Runtime {
 /// and the (copy, original) pairs of its canvases.
 fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
     {
-        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None };
+        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default() };
         let mut map = vec![ROOT];
         // Interaction states, marked on the copy for `:hover`, `:focus`, `:focus-within` and `:target`.
         let mut marks: HashMap<NodeId, Vec<&'static str>> = HashMap::new();
@@ -7076,6 +7584,9 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             if let Some(ns) = c.src.ns.get(&sid) {
                 dst.ns.insert(id, ns.clone());
             }
+            if let Some(l) = c.src.live.get(&sid) {
+                dst.live.insert(id, l.clone());
+            }
             if c.src.tag(sid) == Some("canvas") {
                 c.canvases.push((id, sid));
             }
@@ -7109,8 +7620,7 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
 
 /// Renders a snapshot: the document's own `<style>`s plus `sheets`.
 pub fn render_snapshot(snap: &Snapshot, sheets: &[String], env: Env, fonts: &dyn crate::Fonts, images: &dyn crate::Images) -> crate::Page {
-    let mut all = crate::style_sheets(&snap.dom);
-    all.extend(sheets.iter().filter(|s| !s.is_empty()).cloned());
+    let all = crate::ordered_sheets(&snap.dom, sheets);
     let styled = style::compute(&snap.dom, &all, &env);
     crate::layout::layout(&snap.dom, &styled, env.width, env.height, fonts, images)
 }
@@ -7146,11 +7656,37 @@ fn load_font(st: &S, family: &str, weight: (u16, u16), italic: bool, sources: &[
 }
 
 /// The `<link rel=stylesheet>` URLs of a document, absolute, in order, with their media.
+/// The root of the tree a node is in: a document, or a node out of any.
+fn tree_root(dom: &Dom, mut n: NodeId) -> NodeId {
+    if (n as usize) >= dom.nodes.len() {
+        return ROOT;
+    }
+    loop {
+        let p = dom.parent(n);
+        if p == n {
+            return n;
+        }
+        n = p;
+    }
+}
+
+fn in_template(dom: &Dom, mut n: NodeId) -> bool {
+    loop {
+        let p = dom.parent(n);
+        if p == n {
+            return false;
+        }
+        if dom.tag(p) == Some("template") {
+            return true;
+        }
+        n = p;
+    }
+}
+
 pub fn stylesheet_links(dom: &Dom, base: &str) -> Vec<(String, String)> {
     descendants(dom, ROOT)
         .into_iter()
-        .filter(|&n| dom.tag(n) == Some("link") && dom.attr(n, "rel").map(|r| r.to_ascii_lowercase().split_whitespace().any(|w| w == "stylesheet")).unwrap_or(false))
-        .filter(|&n| dom.attr(n, "disabled").is_none())
+        .filter(|&n| crate::is_stylesheet_link(dom, n) && !in_template(dom, n))
         .filter_map(|n| dom.attr(n, "href").map(|h| (resolve_url(base, h), dom.attr(n, "media").unwrap_or("").to_string())))
         .collect()
 }

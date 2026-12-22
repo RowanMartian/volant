@@ -19,7 +19,7 @@
 //!   their tallest cell, captions.
 
 use crate::fonts::{Font, Fonts};
-use crate::style::{self as css_style, BorderStyle, Align, Fit, AlignItems, Clear, Color, Display, Float, Justify, Len, ListStyle, Position, Sizing, Space, Style, AlignContent, Area, BgLayer, BgSize, BgPos, Rep, Track, Transform, VAlign};
+use crate::style::{self as css_style, BorderStyle, Align, Fit, AlignItems, Clear, Color, Display, Float, GridLine, Justify, Len, ListStyle, Position, Sizing, Space, Style, AlignContent, Area, BgLayer, BgSize, BgPos, Rep, Track, Transform, VAlign};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use volant_core::html::{Data, Dom, NodeId};
@@ -370,9 +370,13 @@ impl Builder<'_> {
 
     /// A flex or grid container's `::before` or `::after`: an item of its own,
     /// or (with `display: contents`) text joining the run beside it.
-    fn generated_item(&mut self, map: &HashMap<NodeId, NodeId>, id: NodeId, items: &mut Vec<BlockBox>, run: &mut Vec<Inline>) {
+    fn generated_item(&mut self, map: &HashMap<NodeId, NodeId>, id: NodeId, items: &mut Vec<BlockBox>, abs: &mut Vec<BlockBox>, run: &mut Vec<Inline>) {
         let Some(&ps) = map.get(&id) else { return };
         let Some(pieces) = self.pseudo_inline(ps, None) else { return };
+        if let [Inline::Abs(_)] = pieces.as_slice() {
+            abs.extend(pieces.into_iter().filter_map(|p| if let Inline::Abs(b) = p { Some(*b) } else { None }));
+            return;
+        }
         if self.styles[ps as usize].contents {
             run.extend(pieces);
             return;
@@ -382,7 +386,11 @@ impl Builder<'_> {
             items.push(b);
         }
         run.clear();
-        let text = pieces.into_iter().filter(|p| matches!(p, Inline::Text { .. })).collect();
+        let text = pieces.into_iter().flat_map(|p| match p {
+            Inline::Block(b, _) => b.children.into_iter().flat_map(|c| if let Child::Inline(v) = c { v } else { Vec::new() }).collect(),
+            Inline::Text { .. } => vec![p],
+            _ => Vec::new(),
+        }).collect();
         items.push(BlockBox { node: ps, ordinal: 0, kind: BoxKind::Flow, children: vec![Child::Inline(text)], abs: Vec::new() });
     }
 
@@ -393,7 +401,7 @@ impl Builder<'_> {
         let Some(pieces) = self.pseudo_inline(ps, link) else { return };
         // (A flex or grid container with only text in it lays out like a block.)
         let s = &self.styles[ps as usize];
-        if matches!(s.display, Display::Block | Display::ListItem | Display::Flex | Display::Grid) && !s.contents {
+        if matches!(s.display, Display::Block | Display::ListItem | Display::Flex | Display::Grid) && !s.contents && !matches!(s.position, Position::Absolute | Position::Fixed) {
             let text = pieces.into_iter().filter(|p| matches!(p, Inline::Text { .. })).collect();
             let b = BlockBox { node: ps, ordinal: 0, kind: BoxKind::Flow, children: vec![Child::Inline(text)], abs: Vec::new() };
             if s.float != Float::None {
@@ -414,6 +422,14 @@ impl Builder<'_> {
             return None;
         }
         let text = Inline::Text { text: s.content.clone()?, style: ps, link };
+        // An absolutely positioned one, or an inline-block, is a box of its own.
+        let own = || Box::new(BlockBox { node: ps, ordinal: 0, kind: BoxKind::Flow, children: vec![Child::Inline(vec![Inline::Text { text: s.content.clone().unwrap_or_default(), style: ps, link }])], abs: Vec::new() });
+        if !s.contents && matches!(s.position, Position::Absolute | Position::Fixed) {
+            return Some(vec![Inline::Abs(own())]);
+        }
+        if !s.contents && s.display == Display::InlineBlock {
+            return Some(vec![Inline::Block(own(), link)]);
+        }
         Some(if needs_box(s) && !s.contents { vec![Inline::Open(ps), text, Inline::Close(ps)] } else { vec![text] })
     }
 
@@ -433,7 +449,7 @@ impl Builder<'_> {
         let mut abs = Vec::new();
         let mut run = Vec::new();
         let has_text = |run: &Vec<Inline>| run.iter().any(|i| matches!(i, Inline::Text { text, .. } if !text.trim().is_empty()));
-        self.generated_item(self.before, id, &mut items, &mut run);
+        self.generated_item(self.before, id, &mut items, &mut abs, &mut run);
         for c in self.kids(id) {
             if let Some(g) = self.pseudo_text(c, None) {
                 run.extend(g);
@@ -460,7 +476,7 @@ impl Builder<'_> {
                 Data::Document => {}
             }
         }
-        self.generated_item(self.after, id, &mut items, &mut run);
+        self.generated_item(self.after, id, &mut items, &mut abs, &mut run);
         if has_text(&run) {
             let b = self.anonymous(id, run);
             items.push(b);
@@ -1152,6 +1168,8 @@ struct Ctx<'a> {
     /// Containing blocks for absolutely positioned boxes: (x, y, width) of each
     /// positioned ancestor's padding box, the viewport first.
     cbs: Vec<(f32, f32, f32)>,
+    /// The height of each of those padding boxes, when it's known before its content is laid out.
+    cb_hs: Vec<Option<f32>>,
     layers: Vec<Layer>,
     /// Positioned boxes, to be painted in stacking order at the end.
     segs: Vec<Seg>,
@@ -1190,8 +1208,13 @@ struct Pending {
     items: (usize, usize),
     links: (usize, usize),
     hits: (usize, usize),
-    /// Where its margin box's bottom must go, up from the containing block's bottom.
+    /// Where its margin box's bottom must go, up from the containing block's bottom
+    /// (`bottom`, plus `frac` of the containing block's height)…
     bottom: f32,
+    frac: f32,
+    /// …or its margin box's top, down from the containing block's top (padding box, at `cb_y`).
+    top: Option<f32>,
+    cb_y: f32,
     /// Where its border box was laid out, and its height.
     y: f32,
     h: f32,
@@ -1256,6 +1279,157 @@ struct ColItem<'b> {
     mb: f32,
     auto_t: bool,
     auto_b: bool,
+}
+
+/// Sizes grid tracks: fixed ones as given; content-sized ones to the items
+/// in them (`items`: first track, span, min-content and max-content sizes),
+/// giving way down to their min-content when there isn't room; `fr` ones
+/// share the rest of `avail` (none smaller than what's in it), or, with no
+/// room given (`basis` None), as much each as the biggest needs.
+/// `stretch`: with no fr tracks, content-sized ones share what's left.
+fn size_tracks(tracks: &[Track], items: &[(usize, usize, f32, f32)], avail: f32, gap: f32, basis: Option<f32>, skip: &[bool], stretch: bool) -> Vec<f32> {
+    let n = tracks.len();
+    let mut size = vec![0f32; n];
+    let mut fr = vec![0f32; n];
+    let mut floor = vec![0f32; n];
+    let mut content = vec![false; n];
+    let mut cap = vec![f32::INFINITY; n];
+    for (i, t) in tracks.iter().enumerate() {
+        if skip[i] {
+            continue;
+        }
+        match *t {
+            Track::Len(l) => size[i] = l.resolve(basis.unwrap_or(0.0)),
+            Track::Fr(f) => fr[i] = f,
+            Track::FrMin(m, f) => {
+                fr[i] = f;
+                floor[i] = m;
+                size[i] = m;
+            }
+            Track::FitContent(limit) => {
+                content[i] = true;
+                cap[i] = limit;
+            }
+            Track::Auto | Track::AutoFill { .. } => content[i] = true,
+        }
+    }
+    let plain_fr: Vec<bool> = tracks.iter().map(|t| matches!(t, Track::Fr(_))).collect();
+    // Items in one track.
+    let mut min_c = vec![0f32; n];
+    for &(t, span, lo, hi) in items {
+        if span != 1 || t >= n {
+            continue;
+        }
+        min_c[t] = min_c[t].max(lo);
+        if content[t] {
+            size[t] = size[t].max(hi.min(cap[t]).max(lo));
+        }
+        if plain_fr[t] {
+            floor[t] = floor[t].max(lo);
+        }
+    }
+    // Items across several: what they need beyond their tracks goes to the content-sized ones.
+    for &(t, span, _, hi) in items {
+        if span < 2 || t + span > n || (t..t + span).any(|i| fr[i] > 0.0) {
+            continue;
+        }
+        let have: f32 = size[t..t + span].iter().sum::<f32>() + gap * (span - 1) as f32;
+        let grow: Vec<usize> = (t..t + span).filter(|&i| content[i]).collect();
+        if hi > have && !grow.is_empty() {
+            for &i in &grow {
+                size[i] += (hi - have) / grow.len() as f32;
+            }
+        }
+    }
+    let total_fr: f32 = fr.iter().sum();
+    if basis.is_some() {
+        // Content-sized tracks give way, down to their min-content, when there isn't room.
+        let fixed: f32 = (0..n).map(|i| if fr[i] > 0.0 { floor[i] } else { size[i] }).sum();
+        if fixed > avail {
+            let give: f32 = (0..n).filter(|&i| content[i]).map(|i| (size[i] - min_c[i]).max(0.0)).sum();
+            if give > 0.0 {
+                let k = ((fixed - avail) / give).min(1.0);
+                for i in (0..n).filter(|&i| content[i]) {
+                    size[i] -= (size[i] - min_c[i]).max(0.0) * k;
+                }
+            }
+        }
+    }
+    if total_fr > 0.0 {
+        match basis {
+            Some(_) => {
+                // Shares of what's left; a track whose share is less than its floor keeps its floor.
+                let mut frozen = vec![false; n];
+                loop {
+                    let rest: f32 = avail - (0..n).filter(|&i| fr[i] == 0.0 || frozen[i]).map(|i| size[i]).sum::<f32>();
+                    let flex: f32 = (0..n).filter(|&i| fr[i] > 0.0 && !frozen[i]).map(|i| fr[i]).sum();
+                    if flex <= 0.0 {
+                        break;
+                    }
+                    let unit = rest.max(0.0) / flex.max(1.0);
+                    let mut again = false;
+                    for i in 0..n {
+                        if fr[i] > 0.0 && !frozen[i] && unit * fr[i] < floor[i] {
+                            size[i] = floor[i];
+                            frozen[i] = true;
+                            again = true;
+                        }
+                    }
+                    if !again {
+                        for i in (0..n).filter(|&i| fr[i] > 0.0 && !frozen[i]) {
+                            size[i] = unit * fr[i];
+                        }
+                        break;
+                    }
+                }
+            }
+            None => {
+                // No room given: an fr is as much as the biggest share needs.
+                // (A factor under 1 counts as 1 here.)
+                let unit = (0..n).filter(|&i| fr[i] > 0.0).map(|i| floor[i].max(size[i]) / fr[i].max(1.0)).fold(0.0, f32::max);
+                for i in (0..n).filter(|&i| fr[i] > 0.0) {
+                    size[i] = (unit * fr[i]).max(floor[i]);
+                }
+            }
+        }
+    } else if stretch && basis.is_some() {
+        let left = avail - size.iter().sum::<f32>();
+        let grow: Vec<usize> = (0..n).filter(|&i| content[i]).collect();
+        if left > 0.0 && !grow.is_empty() {
+            for &i in &grow {
+                size[i] += left / grow.len() as f32;
+            }
+        }
+    }
+    // Rows across several still short: the last content-sized row (or the last one) takes it.
+    for &(t, span, _, hi) in items {
+        if span < 2 || t + span > n {
+            continue;
+        }
+        let have: f32 = size[t..t + span].iter().sum::<f32>() + gap * (span - 1) as f32;
+        if hi > have {
+            let i = (t..t + span).rev().find(|&i| content[i]).unwrap_or(t + span - 1);
+            if !matches!(tracks[i], Track::Len(_)) {
+                size[i] += hi - have;
+            }
+        }
+    }
+    size
+}
+
+/// justify-content (or align-content) for tracks: (offset of the first, extra between each).
+fn distribute(j: Justify, left: f32, n: usize) -> (f32, f32) {
+    if left <= 0.0 {
+        return (0.0, 0.0);
+    }
+    match j {
+        Justify::Center => (left / 2.0, 0.0),
+        Justify::End => (left, 0.0),
+        Justify::Between if n > 1 => (0.0, left / (n - 1) as f32),
+        Justify::Around => (left / n as f32 / 2.0, left / n as f32),
+        Justify::Evenly => (left / (n + 1) as f32, left / (n + 1) as f32),
+        _ => (0.0, 0.0),
+    }
 }
 
 fn vmargins(s: &Style, cb_w: f32) -> (f32, f32) {
@@ -1367,7 +1541,8 @@ impl<'r> Ctx<'_> {
 
     /// An image's size in px: CSS width/height, then attributes, then its
     /// intrinsic size, keeping the aspect ratio; `max-width` scales it down.
-    fn replaced_size(&self, node: NodeId, img: &Img, cb_w: f32) -> Option<(f32, f32)> {
+    /// `cb_h`: the containing block's height, when it's definite (for percentage heights).
+    fn replaced_size(&self, node: NodeId, img: &Img, cb_w: f32, cb_h: Option<f32>) -> Option<(f32, f32)> {
         let s = &self.styles[node as usize];
         let nat = self.natural(&img.src);
         let intrinsic = nat.and_then(|n| Some((n.w?, n.h?)));
@@ -1385,8 +1560,10 @@ impl<'r> Ctx<'_> {
             Len::Pct(p) if cb_w > 0.0 => Some(cb_w * p / 100.0),
             _ => None,
         };
-        let mut h = match s.height {
-            Len::Px(v) => Some(v),
+        let mut h = match (s.height, cb_h) {
+            (Len::Px(v), _) => Some(v),
+            (Len::Pct(p), Some(ch)) => Some(ch * p / 100.0),
+            (Len::Mix(v, p), Some(ch)) => Some((v + ch * p / 100.0).max(0.0)),
             _ => None,
         };
         if w.is_none() && h.is_none() {
@@ -1489,7 +1666,7 @@ impl<'r> Ctx<'_> {
         let (mt, mb) = vmargins(&s, width);
         let frame = s.padding[1].resolve(width) + s.padding[3].resolve(width) + s.border_width[1] + s.border_width[3];
         let border_w = match &b.kind {
-            BoxKind::Image(img) => self.replaced_size(b.node, img, width).map(|(w, _)| w).unwrap_or(0.0) + frame,
+            BoxKind::Image(img) => self.replaced_size(b.node, img, width, None).map(|(w, _)| w).unwrap_or(0.0) + frame,
             _ => match s.width {
                 Len::Auto => {
                     let (min, max) = self.intrinsic(b);
@@ -1598,7 +1775,7 @@ impl<'r> Ctx<'_> {
         let ratio_w = self.ratio_width(&s, frame);
         let (min, max) = match &b.kind {
             BoxKind::Image(img) => {
-                let w = self.replaced_size(b.node, img, 0.0).map(|(w, _)| w).unwrap_or(0.0);
+                let w = self.replaced_size(b.node, img, 0.0, None).map(|(w, _)| w).unwrap_or(0.0);
                 (w, w)
             }
             BoxKind::Table(t) => {
@@ -2091,7 +2268,7 @@ impl<'r> Ctx<'_> {
             }
         };
         let replaced = match &b.kind {
-            BoxKind::Image(img) => Some(self.replaced_size(b.node, img, cb_w - ml - mr - frame).unwrap_or((0.0, 0.0))),
+            BoxKind::Image(img) => Some(self.replaced_size(b.node, img, cb_w - ml - mr - frame, self.avail_h).unwrap_or((0.0, 0.0))),
             _ => None,
         };
         let table_w = match &b.kind {
@@ -2174,14 +2351,23 @@ impl<'r> Ctx<'_> {
         let resolve_h = |l: Len| match l {
             Len::Px(v) => Some(v),
             Len::Pct(p) => parent_h.map(|h| h * p / 100.0),
-            _ => None,
+            Len::Mix(v, p) => parent_h.map(|h| (v + h * p / 100.0).max(0.0)),
+            Len::Auto => None,
         };
         let to_content = |h: f32| if s.border_box { (h - vframe).max(0.0) } else { h };
         // (A flex container's word on the height wins; it's a border-box height.)
+        // (`height: stretch` fills the containing block's height, margins and all.)
+        let stretch_h = || {
+            let (mt, mb) = vmargins(&s, cb_w);
+            parent_h.filter(|_| s.height_kw == Some(Sizing::Stretch)).map(|h| {
+                let bb = (h - mt - mb).max(0.0);
+                if s.border_box { bb } else { (bb - vframe).max(0.0) }
+            })
+        };
         let fixed_h = match opts.height {
             Some(h) => Some(if s.border_box { h } else { (h - vframe).max(0.0) }),
             None if opts.content => None,
-            None => resolve_h(s.height),
+            None => resolve_h(s.height).or_else(stretch_h),
         }
         .filter(|_| replaced.is_none());
         // The height this box's children see: its own, when fixed (a cell's grows, so it isn't).
@@ -2204,6 +2390,10 @@ impl<'r> Ctx<'_> {
             }
             resolve_h(s.min_height).map_or(c, |m| c.max(to_content(m)))
         });
+        if positioned {
+            let h = if b.node == 0 { parent_h } else { self.avail_h };
+            self.cb_hs.push(h.map(|h| h + pad[0] + pad[2]));
+        }
         // A box stretched to a known height (a flex item, a cell in its row) is that tall for its children.
         if self.avail_h.is_none() && s.height == Len::Auto && opts.min_h > 0.0 && replaced.is_none() {
             self.avail_h = Some((opts.min_h - vframe).max(0.0));
@@ -2214,6 +2404,8 @@ impl<'r> Ctx<'_> {
         match &b.kind {
             BoxKind::Image(img) => {
                 let (w, h) = replaced.unwrap_or((0.0, 0.0));
+                // Stretched across a flex line: an image with a set width takes the line's height.
+                let h = if opts.min_h > 0.0 && s.height == Len::Auto && s.width != Len::Auto { h.max(opts.min_h - vframe) } else { h };
                 if w > 0.0 && h > 0.0 && !img.src.is_empty() && !s.hidden {
                     let drawn = self.image_items(&s, content_x, content_y, w, h, &img.src);
                     self.items.extend(drawn);
@@ -2411,12 +2603,18 @@ impl<'r> Ctx<'_> {
             while k < self.pending.len() {
                 if self.pending[k].depth == depth {
                     let p = self.pending.remove(k);
-                    self.shift_range(p.items, p.links, p.hits, cb_bottom - p.bottom - p.h - p.y);
+                    let ch = cb_bottom - p.cb_y;
+                    let to = match p.top {
+                        Some(off) => p.cb_y + off + p.frac * ch,
+                        None => cb_bottom - p.bottom - p.frac * ch - p.h,
+                    };
+                    self.shift_range(p.items, p.links, p.hits, to - p.y);
                 } else {
                     k += 1;
                 }
             }
             self.cbs.pop();
+            self.cb_hs.pop();
         }
         self.hits.push(Hit { x: box_x, y, w: border_w, h: height, node: b.node });
         // overflow: the content (not the box's own background and borders) is clipped to the padding box.
@@ -2619,8 +2817,20 @@ impl<'r> Ctx<'_> {
     fn place_abs(&mut self, b: &BlockBox, sx: f32, sy: f32) {
         let st = self.styles[b.node as usize].clone();
         let (cx, cy, cw) = if st.position == Position::Fixed { self.cbs[0] } else { *self.cbs.last().expect("the viewport") };
+        let cb_h = if st.position == Position::Fixed { Some(self.view_h).filter(|h| *h > 0.0) } else { self.cb_hs.last().copied().flatten() };
         let inset = |i: usize| (st.inset[i] != Len::Auto).then(|| st.inset[i].resolve(cw));
-        let (top, right, left) = (inset(0), inset(1), inset(3));
+        // (Vertical insets' percentages are of the containing block's height: until that's
+        // known, a box placed by them waits.)
+        let vinset = |i: usize| match st.inset[i] {
+            Len::Auto => None,
+            Len::Px(v) => Some((v, 0.0)),
+            Len::Pct(p) => Some((0.0, p / 100.0)),
+            Len::Mix(v, p) => Some((v, p / 100.0)),
+        };
+        let resolved = |v: Option<(f32, f32)>| v.map(|(px, f)| px + f * cb_h.unwrap_or(0.0));
+        let (top, right, left) = (resolved(vinset(0)), inset(1), inset(3));
+        let bottom_v = vinset(2);
+        let top_waits = vinset(0).is_some_and(|(_, f)| f != 0.0) && cb_h.is_none();
         let (ml, mr) = (px_only(st.margin[3]), px_only(st.margin[1]));
         let mt = px_only(st.margin[0]);
         let frame = st.padding[1].resolve(cw) + st.padding[3].resolve(cw) + st.border_width[1] + st.border_width[3];
@@ -2641,17 +2851,66 @@ impl<'r> Ctx<'_> {
         let y = top.map(|t| cy + t + mt).unwrap_or(sy + mt);
         let floats = std::mem::take(&mut self.floats);
         let (items_at, hits_at, links_at) = (self.items.len(), self.hits.len(), self.links.len());
-        // (The containing block's height isn't known here: percentage heights stay auto.)
-        let avail_h = self.avail_h.take();
-        let h = self.block(b, x, y, border_w, Opts { width: Some(border_w), bfc: true, ..Default::default() });
+        // Between a top and a bottom (or stretched), it's as tall as the containing block
+        // leaves, when that's known; percentage heights resolve against it (or stay auto).
+        let bottom_inset = resolved(bottom_v);
+        let between = match (st.height, top, bottom_inset, cb_h) {
+            (Len::Auto, t, bt, Some(ch)) if (t.is_some() && bt.is_some() && st.height_kw.is_none()) || st.height_kw == Some(Sizing::Stretch) => {
+                Some((ch - t.unwrap_or(0.0) - bt.unwrap_or(0.0) - mt - px_only(st.margin[2])).max(0.0))
+            }
+            _ => None,
+        }
+        .filter(|_| !matches!(b.kind, BoxKind::Image(_) | BoxKind::Table(_)) && st.aspect.is_none());
+        // (Within its min and max heights, and no taller than its content for `max-height: fit-content`.)
+        let between = between.map(|h| {
+            let vframe = st.padding[0].resolve(cw) + st.padding[2].resolve(cw) + st.border_width[0] + st.border_width[2];
+            let ch = cb_h.unwrap_or(0.0);
+            let bb = |l: Len| match l {
+                Len::Px(v) => Some(v),
+                Len::Pct(p) => Some(ch * p / 100.0),
+                Len::Mix(v, p) => Some(v + ch * p / 100.0),
+                Len::Auto => None,
+            }
+            .map(|v| v + if st.border_box { 0.0 } else { vframe });
+            let mut h = h;
+            if let Some(m) = bb(st.max_height) {
+                h = h.min(m);
+            }
+            if let Some(m) = bb(st.min_height) {
+                h = h.max(m);
+            }
+            h
+        });
+        let between = match between {
+            Some(h) if st.max_height_content => Some(h.min(self.measure_block(b, border_w))),
+            h => h,
+        };
+        let avail_h = std::mem::replace(&mut self.avail_h, cb_h);
+        let h = self.block(b, x, y, border_w, Opts { width: Some(border_w), height: between, bfc: true, ..Default::default() });
         self.avail_h = avail_h;
         self.floats = floats;
-        // With `top: auto`, `bottom` places it once the containing block's height is known.
+        // With `top: auto`, `bottom` places it once the containing block's height is known
+        // (and so does a percentage `top`).
         let depth = self.cbs.len();
-        if let (None, false, true, true) = (top, st.position == Position::Fixed, st.inset[2] != Len::Auto, depth > 1) {
-            let bottom = st.inset[2].resolve(cw) + px_only(st.margin[2]);
-            let span = |a: usize, b: usize| (a, b);
-            self.pending.push(Pending { depth, items: span(items_at, self.items.len()), links: span(links_at, self.links.len()), hits: span(hits_at, self.hits.len()), bottom, y, h });
+        let span = |a: usize, b: usize| (a, b);
+        let (items, links, hits) = (span(items_at, self.items.len()), span(links_at, self.links.len()), span(hits_at, self.hits.len()));
+        let mb = px_only(st.margin[2]);
+        if st.position != Position::Fixed {
+            match (top, bottom_v) {
+                (Some(_), _) if top_waits && depth > 1 => {
+                    let (off, frac) = vinset(0).unwrap_or((0.0, 0.0));
+                    self.pending.push(Pending { depth, items, links, hits, bottom: 0.0, frac, top: Some(off + mt), cb_y: cy, y, h });
+                }
+                (None, Some((px, frac))) => match cb_h {
+                    Some(ch) => {
+                        let to = cy + ch - (px + frac * ch) - mb - h;
+                        self.shift_range(items, links, hits, to - y);
+                    }
+                    None if depth > 1 => self.pending.push(Pending { depth, items, links, hits, bottom: px + mb, frac, top: None, cb_y: cy, y, h }),
+                    None => {}
+                },
+                _ => {}
+            }
         }
         // position: fixed stays where it is in the window as the page scrolls.
         if st.position == Position::Fixed {
@@ -3323,128 +3582,304 @@ impl<'r> Ctx<'_> {
     }
 
     /// Lays out a grid container's items into its columns, row by row.
+    /// Lays out a grid container's items (CSS Grid): places them (named areas,
+    /// line numbers, spans, then auto-placement by rows or columns, sparse or
+    /// dense), sizes the tracks (fixed, content-sized, fr), and aligns each item
+    /// in its area. Gives the height the rows take.
     fn grid(&mut self, items: &[BlockBox], s: &Style, x: f32, y: f32, width: f32) -> f32 {
-        let gap = s.column_gap;
-        let mut tracks = s.columns.clone();
-        if let Some(min) = tracks.iter().find_map(|t| if let Track::AutoFill(m) = t { Some(*m) } else { None }) {
-            let n = (((width + gap) / (min + gap)).floor() as usize).clamp(1, 64);
-            tracks = vec![Track::Fr(1.0); n];
+        let (cgap, rgap) = (s.column_gap, s.row_gap);
+        // The container's own height, when it's fixed (for fr and percentage rows).
+        let definite_h = match s.height {
+            Len::Px(h) if s.border_box => Some((h - s.padding[0].resolve(width) - s.padding[2].resolve(width) - s.border_width[0] - s.border_width[2]).max(0.0)),
+            Len::Px(h) => Some(h),
+            _ => None,
+        };
+        // The explicit columns, with auto-fill and auto-fit repeats counted out.
+        let mut col_tracks: Vec<Track> = Vec::new();
+        let mut fit_range = None;
+        for t in &s.columns {
+            let Track::AutoFill { min, stretch, fit } = *t else {
+                col_tracks.push(*t);
+                continue;
+            };
+            let others: Vec<&Track> = s.columns.iter().filter(|t| !matches!(t, Track::AutoFill { .. })).collect();
+            let fixed: f32 = others
+                .iter()
+                .map(|t| match t {
+                    Track::Len(l) => l.resolve(width),
+                    Track::FrMin(m, _) => *m,
+                    _ => 0.0,
+                })
+                .sum::<f32>()
+                + cgap * others.len() as f32;
+            let n = (((width - fixed + cgap) / (min + cgap)).floor() as i64).clamp(1, 256) as usize;
+            let start = col_tracks.len();
+            col_tracks.extend(std::iter::repeat_n(if stretch { Track::FrMin(min, 1.0) } else { Track::Len(Len::Px(min)) }, n));
+            if fit {
+                fit_range = Some((start, start + n));
+            }
         }
-        let area_cols = s.areas.iter().map(|r| r.len()).max().unwrap_or(0);
-        while tracks.len() < area_cols.max(1) {
-            tracks.push(Track::Fr(1.0));
+        let explicit_cols = col_tracks.len().max(s.areas.iter().map(|r| r.len()).max().unwrap_or(0));
+        let explicit_rows = s.rows.len().max(s.areas.len());
+        // A named area: (first row, row after, first column, column after).
+        let area = |name: &str| -> Option<(usize, usize, usize, usize)> {
+            let mut r = (usize::MAX, 0, usize::MAX, 0);
+            for (ri, row) in s.areas.iter().enumerate() {
+                for (ci, cell) in row.iter().enumerate() {
+                    if cell == name {
+                        r = (r.0.min(ri), r.1.max(ri + 1), r.2.min(ci), r.3.max(ci + 1));
+                    }
+                }
+            }
+            (r.1 > 0).then_some(r)
+        };
+        // One axis of an item's place: (first track, or None to place it automatically; span).
+        fn resolve(lines: &[GridLine; 2], explicit: usize, area: &dyn Fn(&str) -> Option<(usize, usize)>) -> (Option<usize>, usize) {
+            let line = |l: &GridLine, end: bool| -> Option<i64> {
+                match l {
+                    GridLine::Line(n) => Some(if *n > 0 { *n as i64 - 1 } else { explicit as i64 + 1 + *n as i64 }),
+                    GridLine::Area(name) => area(name).map(|(a, b)| if end { b as i64 } else { a as i64 }),
+                    _ => None,
+                }
+            };
+            let span = |l: &GridLine| if let GridLine::Span(k) = l { Some(*k as usize) } else { None };
+            match (line(&lines[0], false), line(&lines[1], true)) {
+                (Some(a), Some(b)) => (Some(a.min(b).max(0) as usize), (a - b).unsigned_abs().max(1) as usize),
+                (Some(a), None) => (Some(a.max(0) as usize), span(&lines[1]).unwrap_or(1)),
+                (None, Some(b)) => {
+                    let k = span(&lines[0]).unwrap_or(1);
+                    (Some((b - k as i64).max(0) as usize), k)
+                }
+                (None, None) => (None, span(&lines[0]).or(span(&lines[1])).unwrap_or(1)),
+            }
         }
-        let n = tracks.len();
-        let avail = (width - gap * (n - 1) as f32).max(0.0);
-        let fixed: f32 = tracks.iter().map(|t| if let Track::Len(l) = t { l.resolve(width) } else { 0.0 }).sum();
-        let frs: f32 = tracks.iter().map(|t| if let Track::Fr(f) = t { *f } else { 0.0 }).sum();
-        let cols: Vec<f32> = tracks
+        // Placement, along the flow (major: rows, or columns for `grid-auto-flow: column`).
+        let flow_col = s.flow_column;
+        let cells: Vec<(Option<usize>, usize, Option<usize>, usize)> = items
             .iter()
-            .map(|t| match t {
-                Track::Len(l) => l.resolve(width),
-                Track::Fr(f) => ((avail - fixed).max(0.0) * f / frs.max(f32::MIN_POSITIVE)).max(0.0),
-                Track::AutoFill(_) => 0.0,
+            .map(|b| {
+                let st = &self.styles[b.node as usize];
+                let (r, rs) = resolve(&st.grid_row, explicit_rows, &|n| area(n).map(|a| (a.0, a.1)));
+                let (c, cs) = resolve(&st.grid_column, explicit_cols, &|n| area(n).map(|a| (a.2, a.3)));
+                let (rs, cs) = (rs.min(1000), cs.min(1000));
+                if flow_col {
+                    (c, cs, r, rs)
+                } else {
+                    (r, rs, c, cs)
+                }
             })
             .collect();
-        let col_x = |c: usize| -> f32 { cols[..c].iter().sum::<f32>() + gap * c as f32 };
-        let span_w = |c: usize, span: usize| -> f32 { cols[c..c + span].iter().sum::<f32>() + gap * (span - 1) as f32 };
-        // Placement: named areas and explicit columns first, then everything
-        // else in the first free cells, row by row.
         let mut taken: Vec<Vec<bool>> = Vec::new();
-        let occupy = |taken: &mut Vec<Vec<bool>>, r: usize, c: usize, span: usize| {
-            while taken.len() <= r {
-                taken.push(vec![false; n]);
-            }
-            for k in c..(c + span).min(n) {
-                taken[r][k] = true;
+        let free = |taken: &Vec<Vec<bool>>, ma: usize, ms: usize, mi: usize, mis: usize| (ma..ma + ms).all(|r| taken.get(r).is_none_or(|row| (mi..mi + mis).all(|c| !row.get(c).copied().unwrap_or(false))));
+        let occupy = |taken: &mut Vec<Vec<bool>>, ma: usize, ms: usize, mi: usize, mis: usize| {
+            for r in ma..ma + ms {
+                if taken.len() <= r {
+                    taken.resize(r + 1, Vec::new());
+                }
+                let row = &mut taken[r];
+                if row.len() < mi + mis {
+                    row.resize(mi + mis, false);
+                }
+                row[mi..mi + mis].iter_mut().for_each(|t| *t = true);
             }
         };
-        let free = |taken: &Vec<Vec<bool>>, r: usize, c: usize, span: usize| -> bool { taken.get(r).map(|row| row[c..(c + span).min(n)].iter().all(|t| !t)).unwrap_or(true) };
-        let mut placed_at: Vec<Option<(usize, usize, usize)>> = vec![None; items.len()];
-        for (k, b) in items.iter().enumerate() {
-            let st = &self.styles[b.node as usize];
-            if let Some(name) = &st.grid_area {
-                let cells: Vec<(usize, usize)> =
-                    s.areas.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().filter(|(_, x)| *x == name).map(move |(c, _)| (r, c))).collect();
-                if let (Some(&(r0, _)), Some(c0), Some(c1)) = (cells.first(), cells.iter().map(|x| x.1).min(), cells.iter().map(|x| x.1).max()) {
-                    for &(r, c) in &cells {
-                        occupy(&mut taken, r, c, 1);
+        let mut at: Vec<Option<(usize, usize)>> = vec![None; items.len()];
+        // Items placed on both axes, then those held to a row (column) of the flow.
+        for (k, &(ma, ms, mi, mis)) in cells.iter().enumerate() {
+            if let (Some(ma), Some(mi)) = (ma, mi) {
+                occupy(&mut taken, ma, ms, mi, mis);
+                at[k] = Some((ma, mi));
+            }
+        }
+        for (k, &(ma, ms, mi, mis)) in cells.iter().enumerate() {
+            if let (Some(ma), None) = (ma, mi) {
+                let mut mi = 0;
+                while !free(&taken, ma, ms, mi, mis) {
+                    mi += 1;
+                }
+                occupy(&mut taken, ma, ms, mi, mis);
+                at[k] = Some((ma, mi));
+            }
+        }
+        let minor_explicit = if flow_col { explicit_rows } else { explicit_cols };
+        let minor_n = cells.iter().map(|c| c.2.unwrap_or(0) + c.3).chain(at.iter().flatten().map(|p| p.1 + 1)).max().unwrap_or(0).max(minor_explicit).max(1);
+        let (mut cma, mut cmi) = (0usize, 0usize);
+        for (k, &(_, ms, fixed_mi, mis)) in cells.iter().enumerate() {
+            if at[k].is_some() {
+                continue;
+            }
+            if s.dense {
+                (cma, cmi) = (0, 0);
+            }
+            match fixed_mi {
+                Some(mi) => {
+                    if mi < cmi {
+                        cma += 1;
                     }
-                    placed_at[k] = Some((r0, c0, c1 - c0 + 1));
+                    cmi = mi;
+                    while !free(&taken, cma, ms, mi, mis) {
+                        cma += 1;
+                    }
                 }
+                None => loop {
+                    if cmi + mis > minor_n {
+                        cma += 1;
+                        cmi = 0;
+                    }
+                    if free(&taken, cma, ms, cmi, mis) {
+                        break;
+                    }
+                    cmi += 1;
+                },
+            }
+            occupy(&mut taken, cma, ms, cmi, mis);
+            at[k] = Some((cma, cmi));
+        }
+        // (row, row span, column, column span) of each item.
+        let pos: Vec<(usize, usize, usize, usize)> = cells
+            .iter()
+            .zip(&at)
+            .map(|(&(_, ms, _, mis), p)| {
+                let (ma, mi) = p.unwrap_or((0, 0));
+                if flow_col {
+                    (mi, mis, ma, ms)
+                } else {
+                    (ma, ms, mi, mis)
+                }
+            })
+            .collect();
+        let nrows = pos.iter().map(|p| p.0 + p.1).max().unwrap_or(0).max(explicit_rows);
+        let ncols = pos.iter().map(|p| p.2 + p.3).max().unwrap_or(0).max(explicit_cols).max(1);
+        let track = |i: usize, given: &[Track], explicit: usize, auto: &[Track]| -> Track {
+            match given.get(i) {
+                Some(t) => *t,
+                None if i < explicit || auto.is_empty() => Track::Auto,
+                None => auto[(i - explicit) % auto.len()],
+            }
+        };
+        // Intrinsic widths of the items, (min-content, max-content), with margins.
+        let mut contrib = Vec::with_capacity(items.len());
+        for b in items {
+            let m = {
+                let st = &self.styles[b.node as usize];
+                px_only(st.margin[1]) + px_only(st.margin[3])
+            };
+            let (lo, hi) = self.intrinsic(b);
+            contrib.push((lo + m, hi + m));
+        }
+        // Column widths. Auto-fit's empty repeats fold away.
+        let collapsed: Vec<bool> = (0..ncols).map(|i| fit_range.is_some_and(|(a, b)| i >= a && i < b) && !pos.iter().any(|p| p.2 <= i && i < p.2 + p.3)).collect();
+        let live = collapsed.iter().filter(|c| !**c).count().max(1);
+        let avail = (width - cgap * (live - 1) as f32).max(0.0);
+        let col_t: Vec<Track> = (0..ncols).map(|i| track(i, &col_tracks, explicit_cols, &s.auto_columns)).collect();
+        let span_items: Vec<(usize, usize, f32, f32)> = pos.iter().zip(&contrib).map(|(p, c)| (p.2, p.3, c.0, c.1)).collect();
+        let mut cols = size_tracks(&col_t, &span_items, avail, cgap, Some(width), &collapsed, s.justify == Justify::Start);
+        for (i, c) in collapsed.iter().enumerate() {
+            if *c {
+                cols[i] = 0.0;
             }
         }
+        // Where each column starts, with justify-content's share of what's left.
+        let used: f32 = cols.iter().sum::<f32>() + cgap * (live - 1) as f32;
+        let left = (width - used).max(0.0);
+        let (start, extra) = distribute(s.justify, left, live);
+        let mut col_x = Vec::with_capacity(ncols);
+        let mut cx = start;
+        for i in 0..ncols {
+            col_x.push(cx);
+            cx += cols[i];
+            if !collapsed[i] {
+                cx += cgap + extra;
+            }
+        }
+        let area_w = |c: usize, cs: usize| (col_x[c + cs - 1] + cols[c + cs - 1] - col_x[c]).max(0.0);
+        // Each item's width and its place across its area.
+        let mut boxes = Vec::with_capacity(items.len());
         for (k, b) in items.iter().enumerate() {
-            if placed_at[k].is_some() {
+            let (_, _, c, cs) = pos[k];
+            let aw = area_w(c, cs);
+            let st = self.styles[b.node as usize].clone();
+            let image = matches!(b.kind, BoxKind::Image(_));
+            let (ml, mr) = (st.margin[3].resolve(aw), st.margin[1].resolve(aw));
+            let (auto_l, auto_r) = (st.margin[3] == Len::Auto, st.margin[1] == Len::Auto);
+            let js = st.justify_self.unwrap_or(s.justify_items);
+            let frame = st.padding[1].resolve(aw) + st.padding[3].resolve(aw) + st.border_width[1] + st.border_width[3];
+            let outer = |l: Len| l.resolve(aw) + if st.border_box { 0.0 } else { frame };
+            let room = (aw - ml - mr).max(0.0);
+            let fit = || (contrib[k].1 - px_only(st.margin[1]) - px_only(st.margin[3])).min(room).max(contrib[k].0 - px_only(st.margin[1]) - px_only(st.margin[3]));
+            let stretch = js == AlignItems::Stretch && !image && !auto_l && !auto_r;
+            let mut w = match st.width {
+                Len::Auto if stretch => room,
+                Len::Auto => fit(),
+                l => outer(l),
+            };
+            if !matches!(st.max_width, Len::Auto) {
+                w = w.min(outer(st.max_width));
+            }
+            if let Len::Px(_) | Len::Pct(_) = st.min_width {
+                w = w.max(outer(st.min_width));
+            }
+            let dx = match (auto_l, auto_r) {
+                (true, true) => ml + (room - w).max(0.0) / 2.0,
+                (true, false) => aw - mr - w,
+                (false, true) => ml,
+                _ => match js {
+                    AlignItems::Center => ml + (room - w) / 2.0,
+                    AlignItems::End | AlignItems::LastBaseline => aw - mr - w,
+                    _ => ml,
+                },
+            };
+            let (mt, mb) = vmargins(&st, aw);
+            let h = self.measure_block(b, w);
+            boxes.push((w, dx, mt, mb, h));
+        }
+        // Row heights: items in one row first, then those across several.
+        let row_t: Vec<Track> = (0..nrows)
+            .map(|i| match track(i, &s.rows, explicit_rows, &s.auto_rows) {
+                Track::Len(Len::Px(p)) => Track::Len(Len::Px(p)),
+                Track::Len(l) => definite_h.map(|h| Track::Len(Len::Px(l.resolve(h)))).unwrap_or(Track::Auto),
+                t => t,
+            })
+            .collect();
+        let row_items: Vec<(usize, usize, f32, f32)> = pos.iter().zip(&boxes).map(|(p, bx)| (p.0, p.1, bx.4 + bx.2 + bx.3, bx.4 + bx.2 + bx.3)).collect();
+        let avail_h = definite_h.map(|h| (h - rgap * nrows.saturating_sub(1) as f32).max(0.0));
+        let no_collapse = vec![false; nrows];
+        let rows = size_tracks(&row_t, &row_items, avail_h.unwrap_or(0.0), rgap, avail_h, &no_collapse, definite_h.is_some() && s.align_content == AlignContent::Stretch);
+        let mut row_y = Vec::with_capacity(nrows);
+        let mut ry = 0.0;
+        for h in &rows {
+            row_y.push(ry);
+            ry += h + rgap;
+        }
+        let total = if nrows == 0 { 0.0 } else { ry - rgap };
+        for (k, b) in items.iter().enumerate() {
+            let (r, rs, c, cs) = pos[k];
+            if rs == 0 || cs == 0 || r + rs > nrows {
                 continue;
             }
+            let (w, dx, mt, mb, h) = boxes[k];
+            let ah = row_y[r + rs - 1] + rows[r + rs - 1] - row_y[r];
             let st = &self.styles[b.node as usize];
-            if let Some((a, e)) = st.grid_column {
-                let line = |v: i32| if v > 0 { v } else { n as i32 + 2 + v };
-                let start = line(a).clamp(1, n as i32);
-                let end = if e == 0 { start + st.column_span as i32 } else { line(e) };
-                let (c, span) = ((start - 1) as usize, ((end - start).max(1) as usize).min(n - (start - 1) as usize));
-                let mut r = 0;
-                while !free(&taken, r, c, span) {
-                    r += 1;
-                }
-                occupy(&mut taken, r, c, span);
-                placed_at[k] = Some((r, c, span));
-            }
+            let image = matches!(b.kind, BoxKind::Image(_));
+            let als = st.align_self.unwrap_or(s.align_items);
+            let (auto_t, auto_b) = (st.margin[0] == Len::Auto, st.margin[2] == Len::Auto);
+            // (A box with an aspect ratio takes its height from its width instead.)
+            let stretch = als == AlignItems::Stretch && st.height == Len::Auto && st.aspect.is_none() && !image && !auto_t && !auto_b;
+            let room = (ah - mt - mb).max(0.0);
+            let dy = match (auto_t, auto_b) {
+                (true, true) => mt + (room - h).max(0.0) / 2.0,
+                (true, false) => ah - mb - h,
+                (false, true) => mt,
+                _ => match als {
+                    AlignItems::Center => mt + (room - h) / 2.0,
+                    AlignItems::End | AlignItems::LastBaseline => ah - mb - h,
+                    _ => mt,
+                },
+            };
+            let min_h = if stretch { room } else { 0.0 };
+            self.block(b, x + col_x[c] + dx, y + row_y[r] + dy, w, Opts { width: Some(w), min_h, bfc: true, ..Default::default() });
         }
-        let (mut r, mut c) = (0usize, 0usize);
-        for (k, b) in items.iter().enumerate() {
-            if placed_at[k].is_some() {
-                continue;
-            }
-            let span = self.styles[b.node as usize].column_span.min(n);
-            loop {
-                if c + span > n {
-                    r += 1;
-                    c = 0;
-                }
-                if free(&taken, r, c, span) {
-                    break;
-                }
-                c += 1;
-            }
-            occupy(&mut taken, r, c, span);
-            placed_at[k] = Some((r, c, span));
-            c += span;
-        }
-        let nrows = placed_at.iter().flatten().map(|p| p.0 + 1).max().unwrap_or(0);
-        let mut rows: Vec<Vec<(&BlockBox, usize, usize)>> = vec![Vec::new(); nrows];
-        for (k, b) in items.iter().enumerate() {
-            if let Some((r, c, span)) = placed_at[k] {
-                rows[r].push((b, c, span));
-            }
-        }
-        let mut top = y;
-        let mut first_row = true;
-        for row in rows.iter().filter(|r| !r.is_empty()) {
-            if !first_row {
-                top += s.row_gap;
-            }
-            first_row = false;
-            let mut placed = Vec::new();
-            let mut row_h = 0f32;
-            for &(b, c, span) in row {
-                let st = self.styles[b.node as usize].clone();
-                let w = span_w(c, span);
-                let (ml, mr) = (st.margin[3].resolve(w), st.margin[1].resolve(w));
-                let (mt, mb) = vmargins(&st, w);
-                let iw = (w - ml - mr).max(0.0);
-                let h = self.measure_block(b, iw);
-                row_h = row_h.max(h + mt + mb);
-                placed.push((b, x + col_x(c) + ml, iw, mt, mb, st.height == Len::Auto && st.align_self.unwrap_or(s.align_items) == AlignItems::Stretch));
-            }
-            for (b, bx, iw, mt, mb, stretch) in placed {
-                let min_h = if stretch { row_h - mt - mb } else { 0.0 };
-                self.block(b, bx, top + mt, iw, Opts { width: Some(iw), min_h, bfc: true, ..Default::default() });
-            }
-            top += row_h;
-        }
-        top - y
+        total
     }
 
     // ------------------------------------------------------------ inline content
@@ -3505,7 +3940,7 @@ impl<'r> Ctx<'_> {
                     inside = Rc::from(stack.clone());
                 }
                 Inline::Image { node, img, link } => {
-                    if let Some((w, h)) = self.replaced_size(*node, img, cb_w) {
+                    if let Some((w, h)) = self.replaced_size(*node, img, cb_w, self.avail_h) {
                         let s = &self.styles[*node as usize];
                         let (ml, mr) = (s.margin[3].resolve(cb_w), s.margin[1].resolve(cb_w));
                         // The atom holds the border box; the picture is inset by the padding and borders.
@@ -4073,7 +4508,7 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
         (_, Some(b)) if painted(b) => b,
         _ => NodeId::MAX,
     };
-    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
+    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], cb_hs: vec![(view_h > 0.0).then_some(view_h)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
     // The canvas takes the root's background, or else the body's.
     let background = styles.get(canvas_node as usize).map(|s| s.background).filter(|c| c.a > 0).unwrap_or(Color::rgb(255, 255, 255));
     let height = ctx.block(&root, 0.0, 0.0, width, Opts { bfc: true, ..Default::default() });

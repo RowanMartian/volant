@@ -808,3 +808,21 @@ fn proxy_descriptor_and_define_traps() {
          false"
     );
 }
+
+#[test]
+fn computed_keys_name_functions_and_fields_are_defined() {
+    let src = r#"
+        const k = 'Foo', s = Symbol('sy')
+        const o = { [k]: function () {}, [k + 'A']: () => {}, [s]: function () {}, [k + 'M']() {}, get [k + 'G']() { return 1 }, [Symbol()]: class {} }
+        console.log([o.Foo.name, o.FooA.name, o[s].name, o.FooM.name, Object.getOwnPropertyDescriptor(o, 'FooG').get.name, JSON.stringify(o[Object.getOwnPropertySymbols(o)[1]].name)].join())
+        let n = 0
+        const key = () => 'K' + n++
+        class P { set x(v) { console.log('setter ran') } }
+        class D extends P { x = 1; static f = function () {}; g = () => {}; #h = function () {}; [key()] = 1; static [key()] = class {}; h() { return this.#h.name } }
+        const d = new D(), d2 = new D()
+        console.log([D.f.name, d.g.name, d.h(), Object.keys(d), Object.keys(d2), D.K1.name, n, Object.getOwnPropertyDescriptor(d, 'x').value].join(' '))
+        class E extends class { constructor() { return Object.preventExtensions({}) } } { z = 1 }
+        try { new E() } catch (e) { console.log(e.name) }
+    "#;
+    assert_eq!(out(src), "Foo,FooA,[sy],FooM,get FooG,\"\"\nf g #h x,g,K0 x,g,K0 K1 2 1\nTypeError");
+}

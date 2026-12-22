@@ -39,8 +39,51 @@ pub use style::{Color, Family};
 
 /// The `<style>` sheets in a document, in order.
 pub fn style_sheets(dom: &volant_core::html::Dom) -> Vec<String> {
-    // (A sheet a script turned off, `style.disabled = true`, doesn't apply.)
-    (0..dom.nodes.len() as u32).filter(|&id| dom.tag(id) == Some("style") && dom.attr(id, "disabled").is_none()).map(|id| dom.text(id)).collect()
+    ordered_sheets(dom, &[])
+}
+
+/// Whether a node is a `<link>` to a style sheet that applies.
+pub fn is_stylesheet_link(dom: &volant_core::html::Dom, n: u32) -> bool {
+    dom.tag(n) == Some("link")
+        && dom.attr(n, "rel").is_some_and(|r| r.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("stylesheet")))
+        && dom.attr(n, "disabled").is_none()
+        && dom.attr(n, "href").is_some()
+}
+
+/// A document's style sheets in cascade order: its `<style>` sheets and, each in
+/// its place, its linked ones, whose texts `linked` holds in the order of the
+/// document's stylesheet links (any more go last). Only sheets in the document
+/// count, and not one a script turned off (`style.disabled = true`).
+pub fn ordered_sheets(dom: &volant_core::html::Dom, linked: &[String]) -> Vec<String> {
+    ordered_sheets_in(dom, 0, linked)
+}
+
+/// [`ordered_sheets`] of the document (or other tree) whose root is `root`.
+pub fn ordered_sheets_in(dom: &volant_core::html::Dom, root: u32, linked: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    let mut stack: Vec<u32> = dom.children(root).iter().rev().copied().collect();
+    while let Some(n) = stack.pop() {
+        match dom.tag(n) {
+            Some("style") => {
+                if dom.attr(n, "disabled").is_none() {
+                    out.push(dom.text(n));
+                }
+                continue;
+            }
+            Some("link") if is_stylesheet_link(dom, n) => {
+                if let Some(t) = linked.get(k).filter(|t| !t.is_empty()) {
+                    out.push(t.clone());
+                }
+                k += 1;
+            }
+            Some("template") => continue,
+            _ => {}
+        }
+        stack.extend(dom.children(n).iter().rev());
+    }
+    out.extend(linked.iter().skip(k).filter(|t| !t.is_empty()).cloned());
+    out
 }
 
 /// Parses `html`, styles it with its own `<style>` sheets plus `extra_css`

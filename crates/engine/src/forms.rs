@@ -24,7 +24,7 @@ pub fn selected_option(dom: &Dom, select: NodeId) -> Option<NodeId> {
         }
     }
     walk(dom, select, &mut options);
-    options.iter().copied().find(|&o| dom.attr(o, "selected").is_some()).or(options.first().copied())
+    options.iter().copied().find(|&o| dom.selected(o)).or(options.first().copied())
 }
 
 /// Adds the shown text to every form control in `dom`.
@@ -55,11 +55,11 @@ pub fn prepare_with(dom: &mut Dom, caret_at: Option<(NodeId, usize)>) {
         match tag {
             "input" => {
                 let ty = dom.attr(id, "type").unwrap_or("text").to_ascii_lowercase();
-                let value = dom.attr(id, "value").map(str::to_string);
+                let value = dom.live_value(id).or_else(|| dom.attr(id, "value")).map(str::to_string);
                 let (text, placeholder) = match ty.as_str() {
                     "hidden" | "range" | "color" => continue,
-                    "checkbox" => (if dom.attr(id, "checked").is_some() { "✓".to_string() } else { String::new() }, false),
-                    "radio" => (if dom.attr(id, "checked").is_some() { "•".to_string() } else { String::new() }, false),
+                    "checkbox" => (if dom.checked(id) { "✓".to_string() } else { String::new() }, false),
+                    "radio" => (if dom.checked(id) { "•".to_string() } else { String::new() }, false),
                     "submit" => (value.unwrap_or_else(|| "Submit".into()), false),
                     "reset" => (value.unwrap_or_else(|| "Reset".into()), false),
                     "button" => (value.unwrap_or_default(), false),
@@ -91,10 +91,19 @@ pub fn prepare_with(dom: &mut Dom, caret_at: Option<(NodeId, usize)>) {
                 }
             }
             "textarea" => {
-                if let Some((_, at)) = caret_at.filter(|(c, _)| *c == id) {
-                    let text = dom.text(id);
+                // What was typed replaces the markup's text.
+                let live = dom.live_value(id).map(str::to_string);
+                let caret_here = caret_at.filter(|(c, _)| *c == id);
+                if live.is_some() || caret_here.is_some() {
+                    let text = live.unwrap_or_else(|| dom.text(id));
                     dom.nodes[id as usize].children.clear();
-                    text_with_caret(dom, id, &text, at);
+                    match caret_here {
+                        Some((_, at)) => text_with_caret(dom, id, &text, at),
+                        None if !text.is_empty() => {
+                            add(dom, id, Data::Text(text));
+                        }
+                        None => {}
+                    }
                 }
             }
             "select" => {

@@ -662,3 +662,264 @@ fn markup_made_scripts_stay_inert() {
     rt.tick();
     assert_eq!(console(&mut rt), ",,3,,6,");
 }
+
+#[test]
+fn web_crypto_digests_and_randomness() {
+    let mut rt = page(r#"<body><script>
+        const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 8)
+        const out = [crypto instanceof Crypto, String(crypto.subtle), crypto.getRandomValues(new Uint32Array(64)).some(x => x > 0xffff),
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID())]
+        try { crypto.getRandomValues(new Float32Array(1)) } catch (e) { out.push(e.name) }
+        Promise.all(['SHA-1', 'SHA-256', 'sha-384', { name: 'SHA-512' }].map(a => crypto.subtle.digest(a, new TextEncoder().encode('abc')).then(hex)))
+            .then(h => crypto.subtle.digest('MD5', new Uint8Array(0)).catch(e => console.log(out.concat(h, e.name).join())))
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "true,[object SubtleCrypto],true,true,TypeMismatchError,a9993e36,ba7816bf,cb00753f,ddaf35a1,NotSupportedError");
+}
+
+#[test]
+fn event_flags_passive_listeners_and_signals() {
+    let mut rt = page(r#"<body><div id=d></div><script>
+        const d = document.getElementById('d'), out = []
+        const e = new Event('x', { cancelable: true })
+        out.push(e.returnValue, e.cancelBubble, Event.AT_TARGET, e.BUBBLING_PHASE)
+        d.addEventListener('x', ev => { ev.returnValue = false; out.push(ev.eventPhase) })
+        out.push(d.dispatchEvent(e), e.returnValue, e.eventPhase, e.currentTarget)
+        e.stopPropagation(); out.push(e.cancelBubble); e.initEvent('x', true, true); out.push(e.cancelBubble, e.defaultPrevented)
+        document.body.addEventListener('wheel', ev => ev.preventDefault())
+        d.addEventListener('wheel', ev => ev.preventDefault(), { passive: true })
+        out.push(d.dispatchEvent(new Event('wheel', { cancelable: true, bubbles: true })))
+        const ac = new AbortController(); let n = 0
+        d.addEventListener('y', () => n++, { signal: ac.signal })
+        d.dispatchEvent(new Event('y')); ac.abort(); d.dispatchEvent(new Event('y'))
+        const t = new EventTarget(), ac2 = new AbortController()
+        t.addEventListener('y', () => n++, { signal: ac2.signal }); t.addEventListener('y', () => n += 10, { once: true })
+        t.dispatchEvent(new Event('y')); ac2.abort(); t.dispatchEvent(new Event('y'))
+        out.push(n)
+        try { d.dispatchEvent(null) } catch (x) { out.push(x.name) }
+        try { d.dispatchEvent(document.createEvent('Event')) } catch (x) { out.push(x.name) }
+        out.push(window instanceof Window, window instanceof EventTarget, window.constructor.name)
+        console.log(out.join())
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "true,false,2,3,2,false,false,0,,true,false,false,true,12,TypeError,InvalidStateError,true,true,Window");
+}
+
+#[test]
+fn checkboxes_change_before_click_listeners() {
+    let mut rt = page(r#"<body><input type=checkbox id=c><input type=radio name=r id=r1 checked><input type=radio name=r id=r2><script>
+        const c = document.getElementById('c'), r1 = document.getElementById('r1'), r2 = document.getElementById('r2'), out = []
+        c.onclick = () => out.push('in:' + c.checked)
+        c.onchange = () => out.push('change')
+        c.click(); out.push(c.checked)
+        c.addEventListener('click', ev => ev.preventDefault(), { once: true })
+        c.click(); out.push(c.checked)
+        c.dispatchEvent(new MouseEvent('click', { bubbles: true })); out.push(c.checked)
+        c.dispatchEvent(new Event('click', { bubbles: true })); out.push(c.checked)
+        r2.addEventListener('click', ev => { out.push(r1.checked + '/' + r2.checked); ev.preventDefault() })
+        r2.click(); out.push(r1.checked + '/' + r2.checked)
+        c.disabled = true; c.click(); out.push(c.checked)
+        console.log(out.join())
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "in:true,change,true,in:false,true,in:false,change,false,in:false,false,false/true,true/false,false");
+}
+
+#[test]
+fn reflected_numbers_follow_html_rules() {
+    let mut rt = page(r#"<body><script>
+        const out = [], img = document.createElement('img'), cv = document.createElement('canvas'), fr = document.createElement('iframe')
+        img.width = 2147483648; out.push(img.getAttribute('width'))
+        cv.setAttribute('width', '\v7'); out.push(cv.width); cv.setAttribute('width', ' 12px'); out.push(cv.width)
+        fr.setAttribute('width', '50%'); out.push(fr.width, typeof fr.height)
+        const td = document.createElement('td'); td.setAttribute('colspan', '2147483648'); out.push(td.colSpan)
+        const p = document.createElement('progress'); out.push(p.max); p.max = -1; out.push(p.max); p.max = 3; out.push(p.max)
+        const m = document.createElement('meter'); m.setAttribute('min', '5'); m.setAttribute('value', '9'); out.push(m.max, m.value, m.low, m.high, m.optimum)
+        const l = document.createElement('link'); l.setAttribute('as', 'SCRIPT'); out.push(l.as); l.crossOrigin = 'x'; l.crossOrigin = undefined; out.push(l.getAttribute('crossorigin'))
+        const o = document.createElement('option'); o.text = 'hi'; out.push(o.label); o.label = ''; out.push(JSON.stringify(o.getAttribute('label')))
+        const s = document.createElement('script'); s.setAttribute('nonce', 'a'); s.nonce = 'b'; out.push(s.nonce, s.getAttribute('nonce'))
+        console.log(out.join())
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "0,300,12,50%,string,1000,1,1,3,5,5,5,5,5,script,,hi,\"\",b,a");
+}
+
+#[test]
+fn selector_lists_inside_is_where_not_and_lang() {
+    let mut rt = page(r#"<html lang=en-GB><head><style>
+        :where(#a, #b) { color: red } p { color: blue }
+        :is(#a, .x) { width: 5px } .x { width: 7px }
+        section :is(h1, h2) + p { height: 3px }
+    </style></head><body><section><h2>t</h2><p id=a class=x>a</p><p id=b lang=fr>b</p></section><script>
+        const q = s => document.querySelectorAll(s).length, cs = id => getComputedStyle(document.getElementById(id))
+        console.log([q(':is(h1, h2, #b)'), q('p:not(#a, [lang])'), q('p:not(section > p)'), q(':is(section h2) + p'), q(':lang(en)'), q('p:lang(fr)'),
+            q(':where(.nope, #a)'), cs('a').color, cs('a').width, cs('a').height, cs('b').height !== '3px'].join())
+    </script></body></html>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "2,0,0,1,8,1,1,rgb(0, 0, 255),5px,3px,true");
+}
+
+#[test]
+fn form_controls_keep_their_state_apart_from_their_markup() {
+    let mut rt = page(r#"<body><form id=f><input id=t value=start><input type=checkbox id=c checked><textarea id=ta>orig</textarea>
+        <select id=s><option>a<option value=bee>b<option>c</select><input type=radio name=r id=r1 checked><input type=radio name=r id=r2></form><script>
+        const $ = id => document.getElementById(id), out = []
+        new MutationObserver(r => out.push('mut:' + r.length)).observe(document.body, { attributes: true, subtree: true, childList: true, characterData: true })
+        const t = $('t'), c = $('c'), ta = $('ta'), s = $('s')
+        t.value = 'typed'; out.push(t.value, t.getAttribute('value'), t.defaultValue, document.querySelectorAll('[value=typed]').length)
+        c.checked = false; out.push(c.checked, c.hasAttribute('checked'), c.defaultChecked, document.querySelectorAll(':checked').length)
+        ta.value = 'new'; out.push(ta.value, ta.textContent, ta.defaultValue)
+        s.value = 'bee'; out.push(s.selectedIndex, s.options[1].selected, s.options[1].hasAttribute('selected'), s.options[0].selected)
+        $('r2').checked = true; out.push($('r1').checked)
+        t.defaultValue = 'dflt'; out.push(t.value, t.cloneNode().value)
+        $('f').addEventListener('reset', () => out.push('reset'))
+        setTimeout(() => {
+            $('f').reset(); out.push(t.value, c.checked, ta.value, s.value, $('r1').checked)
+            const x = document.createElement('input'); x.type = 'checkbox'; out.push(x.value)
+            console.log(out.join('|'))
+        })
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "typed|start|start|0|false|true|true|2|new|orig|orig|1|true|false|false|false|typed|typed|mut:1|reset|dflt|true|orig|a|true|on");
+}
+
+#[test]
+fn nesting_layers_supports_container_queries_and_viewport_units() {
+    let mut rt = page(r#"<style>
+@layer base, theme;
+@layer theme { .l { color: rgb(0, 0, 255) } }
+@layer base { .l { color: rgb(255, 0, 0); padding-left: 3px } }
+.l2 { color: rgb(0, 128, 0) }
+@layer base { .l2 { color: rgb(255, 0, 0) !important } }
+@layer theme { .l2 { color: rgb(0, 0, 255) !important } }
+.card { margin-top: 1px;
+  .title { margin-top: 2px; }
+  &.big { margin-left: 7px }
+  > p { margin-top: 3px }
+  @media (min-width: 100px) { padding-top: 4px }
+  margin-bottom: 9px;
+  .x & { margin-right: 5px }
+}
+.a, .b { & + & { margin-top: 6px } }
+@supports (display: grid) { .s1 { margin-top: 1px } }
+@supports not (display: grid) { .s1 { margin-top: 2px } }
+@supports (backdrop-filter: blur(2px)) or (-webkit-touch-callout: none) { .s2 { margin-top: 2px } }
+@supports selector(:is(a)) and (gap: 1px) { .s3 { margin-top: 3px } }
+@container (width > 100px) { .c { margin-top: 4px } }
+@container card (min-width: 99999px) { .c { margin-left: 4px } }
+@media (400px <= width <= 5000px) { .m { margin-top: 2px } }
+.v { width: 50vw; height: 10vh; margin-top: clamp(1px, 1vw, 100px) }
+</style>
+<div class=l id=l1>x</div><div class=l2 id=l2>x</div>
+<div class="card big" id=card><div class=title id=title>t</div><p id=p>p</p></div>
+<div class=x><div class=card id=card2></div></div>
+<div class=a id=a1></div><div class=b id=b1></div>
+<div class=s1 id=s1></div><div class=s2 id=s2></div><div class=s3 id=s3></div><div class=c id=c></div><div class=m id=m></div><div class=v id=v></div>
+<script>
+const cs = id => getComputedStyle(document.getElementById(id))
+console.log([cs('l1').color, cs('l1').paddingLeft, cs('l2').color, cs('card').marginTop, cs('title').marginTop, cs('card').marginLeft, cs('p').marginTop, cs('card').paddingTop, cs('card').marginBottom, cs('card2').marginRight, cs('card').marginRight, cs('b1').marginTop, cs('a1').marginTop,
+ cs('s1').marginTop, cs('s2').marginTop, cs('s3').marginTop, cs('c').marginTop, cs('c').marginLeft, cs('m').marginTop, cs('v').width, cs('v').height, cs('v').marginTop,
+ CSS.supports('display', 'grid'), CSS.supports('display: flex'), CSS.supports('(display: grid) and (not (display: inline-grid))'), CSS.supports('backdrop-filter', 'blur(1px)'), CSS.supports('--x', '1'), CSS.supports('selector(:has(a))'), CSS.supports('selector(a:hover)')].join('|'))
+</script>"#);
+    rt.tick();
+    assert_eq!(
+        console(&mut rt),
+        "rgb(0, 0, 255)|3px|rgb(255, 0, 0)|1px|2px|7px|3px|4px|9px|5px|0px|6px|0px|1px|0px|3px|4px|0px|2px|400px|60px|8px|true|true|false|false|true|false|true"
+    );
+}
+
+#[test]
+fn sheets_apply_in_document_order_and_only_while_in_it() {
+    let mut rt = page(r#"<div id=t>x</div><script>
+        const out = [], add = (text, before) => { const e = document.createElement('style'); e.textContent = text; document.head.insertBefore(e, before || null); return e }
+        const a = add('#t { color: rgb(0, 128, 0) }')
+        const b = add('#t { color: rgb(255, 0, 0) }', a)
+        out.push(getComputedStyle(t).color)
+        a.remove(); out.push(getComputedStyle(t).color)
+        b.remove(); out.push(getComputedStyle(t).color)
+        console.log(out.join('|'))
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "rgb(0, 128, 0)|rgb(255, 0, 0)|rgb(0, 0, 0)");
+}
+
+#[test]
+fn grid_tracks_placement_and_alignment() {
+    let mut rt = page(r#"<style>
+body { margin: 0; font: 16px/20px sans-serif }
+.g { display: grid; width: 600px }
+.g > div { background: #eee }
+#a { grid-template-columns: auto 1fr; } #a .side { width: 120px }
+#b { grid-template-columns: repeat(3, 100px); grid-template-rows: 50px 30px; gap: 10px }
+#b .x { grid-row: 1 / 3; grid-column: 2 }
+#c { grid-template-areas: "h h" "s m"; grid-template-columns: 200px 1fr; grid-template-rows: 40px auto }
+#c .h { grid-area: h } #c .s { grid-area: s } #c .m { grid-area: m }
+#d { grid-template-columns: repeat(auto-fill, 150px); }
+#e { grid-template-columns: 1fr 1fr; place-items: center; grid-auto-rows: 100px }
+#e div { width: 50px; height: 20px }
+#f { grid-auto-flow: column; grid-template-rows: repeat(2, 30px) }
+#h { grid: auto-flow 25px / 1fr 2fr }
+#i { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)) }
+#j { grid-template-columns: 1fr 1fr 1fr; grid-auto-rows: 1fr } #j .tall { height: 60px }
+</style>
+<div class=g id=a><div class=side>s</div><div>main</div></div>
+<div class=g id=b><div>1</div><div class=x>x</div><div>3</div><div>4</div><div>5</div></div>
+<div class=g id=c><div class=m>m</div><div class=h>h</div><div class=s>s</div></div>
+<div class=g id=d><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>
+<div class=g id=e><div>c</div><div>c</div></div>
+<div class=g id=f><div>1</div><div>2</div><div>3</div></div>
+<div class=g id=h><div>1</div><div>2</div><div>3</div></div>
+<div class=g id=i><div>1</div><div>2</div></div>
+<div class=g id=j><div class=tall>1</div><div>2</div><div>3</div><div>4</div></div>
+<script>
+const out = []
+for (const g of document.querySelectorAll('.g')) {
+  const o = g.getBoundingClientRect()
+  out.push(g.id + ': ' + [...g.children].map(c => { const r = c.getBoundingClientRect(); return [r.left - o.left, r.top - o.top, r.width, r.height].map(Math.round).join(',') }).join(' | '))
+}
+console.log(out.join('\n'))
+</script>"#);
+    rt.tick();
+    assert_eq!(
+        console(&mut rt),
+        "a: 0,0,120,20 | 120,0,480,20
+b: 0,0,100,50 | 110,0,100,90 | 220,0,100,50 | 0,60,100,30 | 220,60,100,30
+c: 200,40,400,20 | 0,0,600,40 | 0,40,200,20
+d: 0,0,150,20 | 150,0,150,20 | 300,0,150,20 | 450,0,150,20 | 0,20,150,20
+e: 125,40,50,20 | 425,40,50,20
+f: 0,0,300,30 | 0,30,300,30 | 300,0,300,30
+h: 0,0,200,25 | 200,0,400,25 | 0,25,200,25
+i: 0,0,300,20 | 300,0,300,20
+j: 0,0,200,60 | 200,0,200,60 | 400,0,200,60 | 0,60,200,60"
+    );
+}
+
+#[test]
+fn generated_boxes_and_vertical_insets() {
+    // Empty generated content still makes its box: a block, an inline-block, an
+    // absolutely positioned overlay and a clearfix. Vertical inset percentages are of
+    // the containing block's height (waiting for it when it isn't fixed), `bottom`
+    // works against the viewport, and `height: stretch` fills the containing block.
+    let mut rt = page(r#"<style>body{margin:0}
+.b::before{content:"";display:block;height:30px}
+.i::before{content:"";display:inline-block;width:20px;height:20px;vertical-align:top}
+.o{position:relative;height:40px}.o::before{content:"";position:absolute;inset:5px}
+.f::after{content:"";display:table;clear:both}
+.r{position:relative;width:200px}.a{position:absolute;width:10px;height:10px}
+.s{height:stretch;margin:5px}
+</style>
+<div class=b id=b></div><div class=i id=i></div><div class=o></div>
+<div class=f id=f><div style="float:left;height:10px;width:10px"></div></div>
+<div class=r style="height:100px"><div class=a id=a1 style="top:50%"></div><div class=a id=a2 style="bottom:10%"></div></div>
+<div class=r id=r2><div style="height:80px"></div><div class=a id=a3 style="top:calc(50% - 5px)"></div><div class=a id=a4 style="bottom:25%"></div></div>
+<div class=a id=a6 style="bottom:0"></div>
+<div style="height:60px"><div class=s id=s></div></div>
+<script>
+const h = id => document.getElementById(id).getBoundingClientRect().height
+const t = id => document.getElementById(id).getBoundingClientRect().top - (id == 'a3' || id == 'a4' ? document.getElementById('r2').getBoundingClientRect().top : 0)
+console.log([h('b'), h('i'), h('f'), t('a1'), t('a2'), t('a3'), t('a4'), t('a6'), h('s')].join(','))
+</script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "30,20,10,150,180,35,50,590,50");
+}
+

@@ -41,6 +41,20 @@ pub struct Dom {
     /// Changes to the tree, recorded while this is on (scripts' live ranges
     /// and mutation observers read them).
     pub log: Option<Vec<Change>>,
+    /// Form controls' state apart from their markup: what was typed into
+    /// them and what was checked or chosen (the attributes stay the defaults).
+    pub live: std::collections::HashMap<NodeId, Live>,
+}
+
+/// A form control's own state, once something changed it.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    /// An input's or textarea's value (its "dirty value").
+    pub value: Option<String>,
+    /// A checkbox's or radio button's checkedness.
+    pub checked: Option<bool>,
+    /// An option's selectedness.
+    pub selected: Option<bool>,
 }
 
 /// One change to a document's tree.
@@ -66,6 +80,21 @@ impl Dom {
             Data::Element { name, .. } => Some(name),
             _ => None,
         }
+    }
+
+    /// Whether a checkbox or radio button is checked (as changed, else as marked up).
+    pub fn checked(&self, id: NodeId) -> bool {
+        self.live.get(&id).and_then(|l| l.checked).unwrap_or_else(|| self.attr(id, "checked").is_some())
+    }
+
+    /// Whether an option is selected (as changed, else as marked up).
+    pub fn selected(&self, id: NodeId) -> bool {
+        self.live.get(&id).and_then(|l| l.selected).unwrap_or_else(|| self.attr(id, "selected").is_some())
+    }
+
+    /// What was typed into (or set on) an input or textarea, if anything.
+    pub fn live_value(&self, id: NodeId) -> Option<&str> {
+        self.live.get(&id).and_then(|l| l.value.as_deref())
     }
 
     pub fn attr(&self, id: NodeId, key: &str) -> Option<&str> {

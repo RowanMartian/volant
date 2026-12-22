@@ -68,6 +68,9 @@
   }
   const MODS = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }
   eventClass('Event', null, {})
+  for (const [k, v] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) {
+    for (const o of [g.Event, g.Event.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true })
+  }
   eventClass('CustomEvent', 'Event', { detail: null })
   eventClass('UIEvent', 'Event', { view: null, detail: 0, which: 0 })
   eventClass('FocusEvent', 'UIEvent', { relatedTarget: null })
@@ -131,31 +134,67 @@
     if (!C) throw new DOMException("The provided event type ('" + name + "') is invalid.", 'NotSupportedError')
     const e = new g[C]('')
     e.isTrusted = false
-    e.__uninit = true
+    Object.defineProperty(e, '__uninit', { value: true, configurable: true, writable: true })
     return e
   }
-  EventProto.initEvent = function (type, bubbles, cancelable) { this.type = type; this.bubbles = !!bubbles; this.cancelable = !!cancelable }
+  // initEvent starts the event afresh (but not while it's being dispatched).
+  EventProto.initEvent = function (type, bubbles, cancelable) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present.")
+    if (this['\0dispatching']) return
+    this['\0stop'] = this['\0stopNow'] = false
+    delete this.__uninit
+    this.defaultPrevented = false; this.isTrusted = false; this.target = null
+    this.type = String(type); this.bubbles = !!bubbles; this.cancelable = !!cancelable
+  }
   EventProto.initCustomEvent = function (type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.detail = detail }
 
+  // EventTarget for objects that aren't nodes (AbortSignal, XMLHttpRequest,
+  // new EventTarget()...): the same listener rules as the native one.
+  const targetListeners = new WeakMap()
+  const captureOf = opts => typeof opts === 'boolean' ? opts : !!(opts && typeof opts === 'object' && opts.capture)
   class EventTarget {
     addEventListener(type, f, opts) {
       if (!f) return
-      const l = this.__listeners || (this.__listeners = {})
-      ;(l[type] || (l[type] = [])).push({ f, once: !!(opts && opts.once) })
+      type = String(type)
+      const capture = captureOf(opts), o = opts && typeof opts === 'object' ? opts : {}
+      if (o.signal && o.signal.aborted) return
+      let all = targetListeners.get(this)
+      if (!all) targetListeners.set(this, all = new Map())
+      const l = all.get(type) || (all.set(type, []), all.get(type))
+      if (l.some(x => x.f === f && x.capture === capture)) return
+      l.push({ f, capture, once: !!o.once, passive: !!o.passive })
+      if (o.signal) o.signal.addEventListener('abort', () => this.removeEventListener(type, f, { capture }))
     }
-    removeEventListener(type, f) {
-      const l = this.__listeners && this.__listeners[type]
-      if (l) this.__listeners[type] = l.filter(x => x.f !== f)
+    removeEventListener(type, f, opts) {
+      const all = targetListeners.get(this), l = all && all.get(String(type))
+      if (!l) return
+      const capture = captureOf(opts), at = l.findIndex(x => x.f === f && x.capture === capture)
+      if (at >= 0) { l[at].removed = true; l.splice(at, 1) }
     }
     dispatchEvent(e) {
-      try { e.target = this; e.currentTarget = this } catch (_) {}
-      const h = this['on' + e.type]
-      if (typeof h === 'function' && g.__fullyActive(h)) h.call(this, e)
-      const l = (this.__listeners && this.__listeners[e.type]) || []
-      for (const x of l.slice()) {
-        if (x.once) this.removeEventListener(e.type, x.f)
-        if (typeof x.f === 'function') { if (g.__fullyActive(x.f)) x.f.call(this, e) }
-        else if (x.f && x.f.handleEvent) { const he = x.f.handleEvent; if (g.__fullyActive(he)) he.call(x.f, e) }
+      if (e === null || typeof e !== 'object') throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.")
+      if (e['\0dispatching'] || e.__uninit) throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched, or wasn't initialized.", 'InvalidStateError')
+      try { e.isTrusted = false; e.target = this; e.srcElement = this; e.currentTarget = this; e.eventPhase = 2 } catch (_) {}
+      e['\0dispatching'] = true
+      try {
+        const h = this['on' + e.type]
+        if (typeof h === 'function' && g.__fullyActive(h)) {
+          if (h.call(this, e) === false) e.preventDefault()
+        }
+        const all = targetListeners.get(this), l = (all && all.get(e.type)) || []
+        for (const x of l.slice()) {
+          if (e['\0stopNow']) break
+          if (x.removed) continue
+          if (x.once) this.removeEventListener(e.type, x.f, { capture: x.capture })
+          e['\0passive'] = x.passive
+          try {
+            if (typeof x.f === 'function') { if (g.__fullyActive(x.f)) x.f.call(this, e) }
+            else if (x.f && typeof x.f.handleEvent === 'function') { const he = x.f.handleEvent; if (g.__fullyActive(he)) he.call(x.f, e) }
+          } catch (err) { if (g.reportError) g.reportError(err); else setTimeout(() => { throw err }) } finally { e['\0passive'] = false }
+        }
+      } finally {
+        e['\0dispatching'] = e['\0stop'] = e['\0stopNow'] = false
+        try { e.eventPhase = 0; e.currentTarget = null } catch (_) {}
       }
       return !e.defaultPrevented
     }
@@ -432,7 +471,8 @@
         if (k === 'parentRule') return null
         if (k === 'cssFloat') return get('float')
         if (/^\d+$/.test(k)) return (computedNames ||= __computedNames())[+k]
-        if (k in t || k === 'constructor' || k === 'toString' || k === 'then') return t[k]
+        // (The prototype's methods; its properties are the computed values here.)
+        if ((k in t && typeof t[k] === 'function') || k === 'constructor' || k === 'toString' || k === 'then') return t[k]
         return get(k)
       },
       set() { return true },
@@ -450,8 +490,15 @@
     clear() { this._d.clear() }
   }
   g.Storage = Storage
-  g.localStorage = new Storage()
-  g.sessionStorage = new Storage()
+  // Window's attributes are accessors on the window itself (scripts read
+  // Object.getOwnPropertyDescriptor(window, 'localStorage').get).
+  {
+    const local = new Storage(), session = new Storage()
+    Object.defineProperties(g, {
+      localStorage: { get: Object.getOwnPropertyDescriptor({ get localStorage() { return local } }, 'localStorage').get, enumerable: true, configurable: true },
+      sessionStorage: { get: Object.getOwnPropertyDescriptor({ get sessionStorage() { return session } }, 'sessionStorage').get, enumerable: true, configurable: true },
+    })
+  }
 
 
   // ---------------------------------------------------------------- network
@@ -1457,15 +1504,42 @@
     [Symbol.iterator]() { return this.entries() }
   }
   g.FormData = FormData
-  g.crypto = {
-    getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a },
-    randomUUID() {
-      const h = '0123456789abcdef'
-      let s = ''
-      for (let i = 0; i < 36; i++) s += i === 8 || i === 13 || i === 18 || i === 23 ? '-' : i === 14 ? '4' : i === 19 ? h[8 + Math.floor(Math.random() * 4)] : h[Math.floor(Math.random() * 16)]
-      return s
-    },
-    subtle: undefined,
+  // Web Crypto: random values from the operating system, and SubtleCrypto's
+  // digests (its other operations are refused as not supported).
+  {
+    const ctorOnly = name => { const C = { [name]: function () { throw new TypeError('Illegal constructor') } }[name]; return C }
+    const Crypto = ctorOnly('Crypto'), SubtleCrypto = ctorOnly('SubtleCrypto')
+    const integerView = a => ArrayBuffer.isView(a) && !(a instanceof DataView) && !(a instanceof Float32Array) && !(a instanceof Float64Array) &&
+      !(typeof Float16Array === 'function' && a instanceof Float16Array)
+    Crypto.prototype.getRandomValues = function getRandomValues(a) {
+      if (!integerView(a)) throw new DOMException("The provided ArrayBufferView is not an integer array type.", 'TypeMismatchError')
+      if (a.byteLength > 65536) throw new DOMException(`The ArrayBufferView's byte length (${a.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`, 'QuotaExceededError')
+      if (!__randomFill(a)) throw new DOMException('The system has no randomness to give.', 'OperationError')
+      return a
+    }
+    Crypto.prototype.randomUUID = function randomUUID() {
+      const r = new Uint8Array(16); this.getRandomValues(r)
+      r[6] = (r[6] & 0x0f) | 0x40; r[8] = (r[8] & 0x3f) | 0x80
+      const h = [...r].map(x => x.toString(16).padStart(2, '0')).join('')
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+    }
+    const subtle = Object.create(SubtleCrypto.prototype)
+    SubtleCrypto.prototype.digest = function digest(alg, data) {
+      return new Promise(resolve => {
+        const name = String(alg !== null && typeof alg === 'object' ? alg.name : alg).toUpperCase()
+        if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw new TypeError("Failed to execute 'digest' on 'SubtleCrypto': parameter 2 is not of type '(ArrayBuffer or ArrayBufferView)'.")
+        const out = __digest(name, data)
+        if (out === null) throw new DOMException('Unrecognized algorithm name', 'NotSupportedError')
+        resolve(out)
+      })
+    }
+    for (const m of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'deriveKey', 'deriveBits', 'importKey', 'exportKey', 'wrapKey', 'unwrapKey']) {
+      SubtleCrypto.prototype[m] = { [m]() { return Promise.reject(new DOMException('The operation is not supported.', 'NotSupportedError')) } }[m]
+    }
+    Object.defineProperty(Crypto.prototype, 'subtle', { get: Object.getOwnPropertyDescriptor({ get subtle() { return subtle } }, 'subtle').get, enumerable: true, configurable: true })
+    for (const C of [Crypto, SubtleCrypto]) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true })
+    g.Crypto = Crypto; g.SubtleCrypto = SubtleCrypto
+    g.crypto = Object.create(Crypto.prototype)
   }
   const registry = new Map()
   g.customElements = {
@@ -1531,7 +1605,8 @@
     }
   }
   g.XMLSerializer = class XMLSerializer { serializeToString(n) { return n.outerHTML || n.textContent || '' } }
-  g.CSS = { supports: () => true, escape: s => String(s).replace(/([^\w-])/g, '\\$1') }
+  const cssSupports = g.__cssSupports; delete g.__cssSupports
+  g.CSS = { supports(...a) { if (!a.length) throw new TypeError('CSS.supports needs an argument'); return cssSupports(...a.slice(0, 2)) }, escape: s => String(s).replace(/([^\w-])/g, '\\$1') }
   g.trustedTypes = undefined
   // ---------------------------------------------------------------- Intl
   // Number and date formatting as pages show it: English patterns, the
@@ -2846,6 +2921,17 @@
   // Nodes are EventTargets; window, navigator, history, screen and location are
   // instances of their interfaces, whose prototypes hold their members.
   Object.setPrototypeOf(Node.prototype, EventTarget.prototype)
+  // As in browsers, the listener methods are EventTarget.prototype's and work
+  // on any target: the engine keeps nodes' and windows' listeners, the class
+  // above everyone else's (workers, XHR...). Scripts that save and wrap
+  // these (consent managers) call them on all kinds of targets.
+  for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
+    const nat = Object.getOwnPropertyDescriptor(Node.prototype, k).value, js = EventTarget.prototype[k]
+    const m = { [k](...a) { return this == null || g.__nativeTarget(this) ? nat.apply(this, a) : js.apply(this, a) } }[k]
+    Object.defineProperty(m, 'length', { value: k === 'dispatchEvent' ? 1 : 2 })
+    Object.defineProperty(EventTarget.prototype, k, { value: m, writable: true, enumerable: true, configurable: true })
+    delete Node.prototype[k]
+  }
   const iface = (name, obj, parent) => {
     const C = function () { throw new TypeError('Illegal constructor') }
     Object.defineProperty(C, 'name', { value: name })
@@ -2878,6 +2964,8 @@
   iface('Screen', g.screen)
   iface('Location', g.location)
   iface('Window', null, EventTarget)
+  // The window is a Window (and so an EventTarget), as pages check.
+  if (Object.getPrototypeOf(g) === Object.prototype) Object.setPrototypeOf(g, g.Window.prototype)
   g.HTMLCollection = g.NodeList
 
   // ------------------------------------------------- tree walking
@@ -4100,10 +4188,10 @@
   const LINK = [['target', 's'], ['download', 's'], ['ping', 's'], ['rel', 's'], ['relList', 't', 'rel'], ['hreflang', 's'], ['type', 's'], ['referrerPolicy', 'e', 0, REF]]
   const REFLECT = {
     HTMLElement: [['title', 's'], ['lang', 's'], ['accessKey', 's'], ['dir', 'e', 0, { k: ['ltr', 'rtl', 'auto'] }], ['hidden', 'b'], ['inert', 'b'], ['autofocus', 'b'],
-      ['nonce', 's'], ['enterKeyHint', 'e', 0, { k: ['enter', 'done', 'go', 'next', 'previous', 'search', 'send'] }],
+      ['enterKeyHint', 'e', 0, { k: ['enter', 'done', 'go', 'next', 'previous', 'search', 'send'] }],
       ['inputMode', 'e', 0, { k: ['none', 'text', 'tel', 'url', 'email', 'numeric', 'decimal', 'search'] }]],
     HTMLAnchorElement: LINK.concat([['coords', 's'], ['charset', 's'], ['name', 's'], ['rev', 's'], ['shape', 's']]),
-    HTMLAreaElement: LINK.filter(a => a[0] !== 'hreflang' && a[0] !== 'type').concat([['alt', 's'], ['coords', 's'], ['shape', 's'], ['noHref', 'b']]),
+    HTMLAreaElement: LINK.concat([['alt', 's'], ['coords', 's'], ['shape', 's'], ['noHref', 'b']]),
     HTMLBaseElement: [['target', 's']],
     HTMLQuoteElement: [['cite', 'u']],
     HTMLModElement: [['cite', 'u'], ['dateTime', 's']],
@@ -4150,7 +4238,8 @@
     HTMLLIElement: [['value', 'l'], ['type', 's']],
     HTMLLinkElement: [['href', 'u'], ['crossOrigin', 'e', 'crossorigin', CORS], ['rel', 's'], ['relList', 't', 'rel'], ['media', 's'], ['integrity', 's'], ['hreflang', 's'],
       ['type', 's'], ['sizes', 't'], ['referrerPolicy', 'e', 0, REF], ['charset', 's'], ['rev', 's'], ['target', 's'], ['imageSrcset', 's', 'imagesrcset'],
-      ['imageSizes', 's', 'imagesizes'], ['blocking', 't']],
+      ['imageSizes', 's', 'imagesizes'], ['blocking', 't'],
+      ['as', 'e', 0, { k: ['fetch', 'audio', 'document', 'embed', 'font', 'image', 'manifest', 'object', 'report', 'script', 'sharedworker', 'style', 'track', 'video', 'worker', 'xslt'], m: '', i: '' }]],
     HTMLMapElement: [['name', 's']],
     HTMLMetaElement: [['name', 's'], ['httpEquiv', 's', 'http-equiv'], ['content', 's'], ['media', 's'], ['scheme', 's']],
     HTMLObjectElement: [['data', 'u'], ['type', 's'], ['name', 's'], ['useMap', 's', 'usemap'], ['width', 's'], ['height', 's'], ['align', 's'], ['archive', 's'], ['code', 's'],
@@ -4158,6 +4247,8 @@
     HTMLOListElement: [['reversed', 'b'], ['start', 'l', 0, 1], ['type', 's'], ['compact', 'b']],
     HTMLOptGroupElement: [['disabled', 'b'], ['label', 's']],
     HTMLOptionElement: [['disabled', 'b'], ['defaultSelected', 'b', 'selected']],
+    HTMLProgressElement: [['max', 'dp', 0, 1]],
+    HTMLMeterElement: ['value', 'min', 'max', 'low', 'high', 'optimum'].map(p => [p, 'dm']),
     HTMLOutputElement: [['htmlFor', 't', 'for'], ['name', 's']],
     HTMLParagraphElement: [['align', 's']],
     HTMLParamElement: [['name', 's'], ['value', 's'], ['type', 's'], ['valueType', 's', 'valuetype']],
@@ -4183,11 +4274,11 @@
     HTMLTrackElement: [['kind', 'e', 0, { k: ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'], m: 'subtitles', i: 'metadata' }], ['src', 'u'],
       ['srclang', 's'], ['label', 's'], ['default', 'b']],
     HTMLUListElement: [['compact', 'b'], ['type', 's']],
-    HTMLVideoElement: [['width', 'ul'], ['height', 'ul'], ['poster', 'u'], ['playsInline', 'b', 'playsinline'], ['loading', 'e', 0, LOADING]],
+    HTMLVideoElement: [['width', 'ul'], ['height', 'ul'], ['poster', 'u'], ['playsInline', 'b', 'playsinline']],
   }
   for (const m of ['HTMLVideoElement', 'HTMLAudioElement']) REFLECT[m] = (REFLECT[m] || []).concat([['src', 'u'], ['crossOrigin', 'e', 'crossorigin', CORS],
     ['autoplay', 'b'], ['loop', 'b'], ['controls', 'b'], ['defaultMuted', 'b', 'muted'],
-    ['preload', 'e', 0, { k: ['none', 'metadata', 'auto'], m: 'metadata', i: 'metadata', a: { '': 'auto' } }]])
+    ['preload', 'e', 0, { k: ['none', 'metadata', 'auto'], m: 'metadata', i: 'metadata', a: { '': 'auto' } }], ['loading', 'e', 0, LOADING]])
   {
     const MAX = 2147483647
     const lower = v => v.replace(/[A-Z]/g, c => c.toLowerCase())
@@ -4216,11 +4307,31 @@
         set(v) { let n = +v >>> 0; if (n === 0) throw new DOMException('the value must be greater than zero', 'IndexSizeError'); if (n > MAX) n = def; this.setAttribute(a, String(n)) },
       }),
       cl: (a, [min, max, def]) => ({
-        get() { const n = int(str(this, a)); return n === null || n < 0 || n > MAX ? def : Math.min(max, Math.max(min, n)) },
+        get() { const n = int(str(this, a)); return n === null || n < 0 ? def : Math.min(max, Math.max(min, n)) },
         set(v) { let n = +v >>> 0; if (n > MAX) n = def; this.setAttribute(a, String(n)) },
       }),
       d: (a, def = 0) => ({
         get() { const n = float(str(this, a)); return n === null ? def : n },
+        set(v) { const n = +v; if (!isFinite(n)) throw new TypeError('the value must be finite'); this.setAttribute(a, String(n)) },
+      }),
+      // A double limited to positive numbers: others are ignored on setting.
+      dp: (a, def = 1) => ({
+        get() { const n = float(str(this, a)); return n === null || n <= 0 ? def : n },
+        set(v) { const n = +v; if (!isFinite(n)) throw new TypeError('the value must be finite'); if (n > 0) this.setAttribute(a, String(n)) },
+      }),
+      // A meter's numbers, each kept within the others as HTML says.
+      dm: (a) => ({
+        get() {
+          const num = (k, d) => { const n = float(str(this, k)); return n === null ? d : n }
+          const min = num('min', 0), max = Math.max(min, num('max', 1))
+          const within = n => Math.min(max, Math.max(min, n))
+          if (a === 'min') return min
+          if (a === 'max') return max
+          if (a === 'value') return within(num('value', 0))
+          if (a === 'optimum') return within(num('optimum', (min + max) / 2))
+          const low = within(num('low', min))
+          return a === 'low' ? low : Math.max(low, within(num('high', max)))
+        },
         set(v) { const n = +v; if (!isFinite(n)) throw new TypeError('the value must be finite'); this.setAttribute(a, String(n)) },
       }),
       e: (a, spec) => ({
@@ -4232,7 +4343,7 @@
           if (spec.k.includes(k)) return k
           return spec.i === undefined ? '' : spec.i
         },
-        set(v) { if (spec.n && v === null) this.removeAttribute(a); else this.setAttribute(a, String(v)) },
+        set(v) { if (spec.n && v == null) this.removeAttribute(a); else this.setAttribute(a, String(v)) },
       }),
       t: (a) => ({ get() { return __tokenList(this, a) }, set(v) { this.setAttribute(a, String(v)) } }),
       // A long limited to non-negative numbers (maxLength, minLength).
@@ -4263,17 +4374,42 @@
       'Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly ' +
       'Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText').split(' ')
       .filter(n => n !== 'ActiveDescendant').map(n => ['aria' + n, 'ns', 'aria-' + n.toLowerCase()])]
-    // Native accessors that already reflect the attribute exactly stay as they are.
+    // Native accessors that already reflect the attribute exactly stay as they
+    // are (not a native width or height, which is a number where these are strings).
     const plain = { s: 1, u: 1, b: 1 }
     for (const iface in REFLECT) {
       const C = g[iface]
       if (!C || !C.prototype) continue
       for (const [prop, type, attrName, extra] of REFLECT[iface]) {
-        if (plain[type] && Object.getOwnPropertyDescriptor(C.prototype, prop)) continue
+        if (plain[type] && prop !== 'width' && prop !== 'height' && Object.getOwnPropertyDescriptor(C.prototype, prop)) continue
         const d = kinds[type](attrName || prop.toLowerCase(), extra)
         Object.defineProperty(C.prototype, prop, { get: d.get, set: d.set, configurable: true, enumerable: true })
       }
     }
+    // text: script's and title's child text, a link's text content, an
+    // option's text with its white space collapsed; setting it replaces the text.
+    {
+      const childText = el => Array.prototype.filter.call(el.childNodes, n => n.nodeType === 3).map(n => n.data).join('')
+      const text = (C, get) => { if (C) Object.defineProperty(C.prototype, 'text', { get, set(v) { this.textContent = String(v) }, configurable: true, enumerable: true }) }
+      text(g.HTMLScriptElement, function () { return childText(this) })
+      text(g.HTMLTitleElement, function () { return childText(this) })
+      text(g.HTMLAnchorElement, function () { return this.textContent })
+      text(g.HTMLOptionElement, function () { return this.textContent.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '') })
+    }
+    // An option's label: its label attribute, or else its text.
+    Object.defineProperty(g.HTMLOptionElement.prototype, 'label', {
+      get() { const v = this.getAttribute('label'); return v === null ? this.text : v },
+      set(v) { this.setAttribute('label', String(v)) },
+      configurable: true, enumerable: true,
+    })
+    // nonce: setting it keeps the value away from the attribute (so style
+    // selectors can't read it back); changing the attribute takes over again.
+    const nonces = new WeakMap()
+    const nonce = {
+      get() { const e = nonces.get(this), at = this.getAttribute('nonce'); return e && e[1] === at ? e[0] : at === null ? '' : at },
+      set(v) { nonces.set(this, [String(v), this.getAttribute('nonce')]) },
+    }
+    for (const C of [g.HTMLElement, g.SVGElement, g.MathMLElement]) if (C) Object.defineProperty(C.prototype, 'nonce', { get: nonce.get, set: nonce.set, configurable: true, enumerable: true })
   }
 
   // ---------------------------------------------------------------- performance
@@ -4763,5 +4899,16 @@
     }
     // Frames already in the page when it was parsed: they load before the window's load event.
     g.__startFrames = () => { for (const el of document.getElementsByTagName('iframe')) if (!frames.has(el)) start(el) }
+  }
+  // el.style = 'color: red' sets its cssText ([PutForwards=cssText]).
+  {
+    const seen = new Set()
+    for (const I of ['HTMLElement', 'SVGElement', 'MathMLElement', 'Element']) {
+      for (let P = g[I] && g[I].prototype; P && !seen.has(P); P = Object.getPrototypeOf(P)) {
+        seen.add(P)
+        const d = Object.getOwnPropertyDescriptor(P, 'style')
+        if (d && d.get && !d.set) Object.defineProperty(P, 'style', { get: d.get, set(v) { this.style.cssText = v }, configurable: true, enumerable: d.enumerable })
+      }
+    }
   }
 })(window)
