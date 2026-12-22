@@ -447,7 +447,7 @@ fn is_word(c: char) -> bool {
 }
 
 fn is_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}' || c == '\u{a0}'
+    crate::interp::is_js_space(c)
 }
 
 fn fold(c: char) -> char {

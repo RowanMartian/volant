@@ -95,6 +95,13 @@ pub struct PropEntry {
 const HIDDEN: u8 = 1;
 /// Can't be assigned to (a global `const`, or a frozen property).
 const READONLY: u8 = 2;
+/// Can't be deleted or redefined (defineProperty's default, and sealed objects').
+const NOCONFIG: u8 = 4;
+
+/// [`Object::lock`]: how far an object has been locked down.
+pub const NON_EXTENSIBLE: u8 = 1;
+pub const SEALED: u8 = 2;
+pub const FROZEN: u8 = 3;
 
 /// Objects with more own properties than this keep a hash index of them.
 const INDEX_AT: usize = 12;
@@ -109,11 +116,69 @@ pub struct Object {
     /// Bumped by every change to its own properties, so a host can tell
     /// cheaply whether an object it mirrors (an `el.style`) was written since.
     pub writes: u32,
+    /// 0, or [`NON_EXTENSIBLE`], [`SEALED`] or [`FROZEN`] (`Object.freeze` and
+    /// friends); for an array, its elements are locked to the same degree.
+    pub lock: u8,
+    /// An array whose `length` was made read-only: it can't grow or shrink.
+    pub fixed_len: bool,
 }
 
 impl Object {
     pub fn new(proto: Option<Obj>, kind: Kind) -> Self {
-        Object { props: Vec::new(), index: None, proto, kind, writes: 0 }
+        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false }
+    }
+
+    /// Own property `k` and whether it's read-only (one lookup).
+    pub fn get_own_flagged(&self, k: &str) -> Option<(&Slot, bool)> {
+        self.find(k, 0).map(|i| (&self.props[i].slot, self.props[i].flags & READONLY != 0))
+    }
+    /// Whether own property `k` (if there is one) can't be assigned to.
+    pub fn is_readonly(&self, k: &str) -> bool {
+        self.find(k, 0).map(|i| self.props[i].flags & READONLY != 0).unwrap_or(false)
+    }
+    /// Whether own property `k` (if there is one) can be deleted and redefined.
+    pub fn is_configurable(&self, k: &str) -> bool {
+        self.find(k, 0).map(|i| self.props[i].flags & NOCONFIG == 0).unwrap_or(true)
+    }
+    pub fn set_configurable(&mut self, k: &str, yes: bool) {
+        if let Some(i) = self.find(k, 0) {
+            let f = &mut self.props[i].flags;
+            *f = if yes { *f & !NOCONFIG } else { *f | NOCONFIG };
+        }
+    }
+    /// `Object.preventExtensions`, `seal` or `freeze` (by `level`). Internal
+    /// slots (keys starting with a NUL, symbols aside) stay as they are.
+    pub fn lock_down(&mut self, level: u8) {
+        self.lock = self.lock.max(level);
+        if level < SEALED {
+            return;
+        }
+        for e in &mut self.props {
+            if e.key.starts_with('\0') && !e.key.starts_with("\0@") {
+                continue;
+            }
+            e.flags |= NOCONFIG;
+            if level >= FROZEN && matches!(e.slot, Slot::Data(_)) {
+                e.flags |= READONLY;
+            }
+        }
+    }
+    /// `Object.isSealed` (`level` [`SEALED`]) or `isFrozen` ([`FROZEN`]).
+    pub fn is_locked(&self, level: u8) -> bool {
+        if self.lock == 0 {
+            return false;
+        }
+        let elements = match &self.kind {
+            // An array's length stays writable until it is frozen.
+            Kind::Array(_) if level >= FROZEN => self.lock >= FROZEN,
+            Kind::Array(a) => a.is_empty() || self.lock >= level,
+            Kind::Typed(t) if !t.data_view => t.len == 0 || level < FROZEN,
+            _ => true,
+        };
+        elements
+            && self.props.iter().filter(|e| !e.key.starts_with('\0') || e.key.starts_with("\0@")).all(|e| {
+                e.flags & NOCONFIG != 0 && (level < FROZEN || e.flags & READONLY != 0 || !matches!(e.slot, Slot::Data(_)))
+            })
     }
 
     /// Where the own property `k` is: `hint` first (where it was last time).
@@ -175,6 +240,12 @@ impl Object {
         if let Some(i) = self.find(k, 0) {
             let f = &mut self.props[i].flags;
             *f = if yes { *f & !HIDDEN } else { *f | HIDDEN };
+        }
+    }
+    /// Makes every own property non-enumerable (as built-ins' all are).
+    pub fn hide_all_props(&mut self) {
+        for e in &mut self.props {
+            e.flags |= HIDDEN;
         }
     }
     pub fn is_enumerable(&self, k: &str) -> bool {
@@ -426,6 +497,8 @@ pub struct Interp {
     pub promise_proto: Obj,
     /// The intrinsic `Promise` (subclasses take the slower, spec-shaped paths).
     pub promise_ctor: Value,
+    /// The intrinsic Array (to tell when an array's species is just Array).
+    pub array_ctor: Value,
     pub generator_proto: Obj,
     pub iterator_proto: Obj,
     /// What the built-in collections' iterators share (`next`), under %IteratorPrototype%.
@@ -440,6 +513,12 @@ pub struct Interp {
     pub output: Vec<String>,
     /// Uncaught exceptions from callbacks (timers, promise jobs, events).
     pub errors: Vec<String>,
+    /// Set when an assignment was refused (a read-only property, a frozen or
+    /// non-extensible object): strict code turns that into a TypeError.
+    pub set_refused: bool,
+    /// While set (the engine's own setup), defineProperty leaves a new
+    /// property writable and configurable unless told otherwise.
+    pub lax_define: bool,
     /// Promise reactions and queueMicrotask callbacks.
     pub microtasks: std::collections::VecDeque<(Value, Vec<Value>)>,
     /// setTimeout / setInterval, on a virtual clock.
@@ -512,6 +591,7 @@ impl Interp {
             regexp_proto: mk(Kind::Plain),
             promise_proto: mk(Kind::Plain),
             promise_ctor: Value::Undefined,
+            array_ctor: Value::Undefined,
             generator_proto: mk(Kind::Plain),
             iterator_proto: mk(Kind::Plain),
             list_iter_proto: mk(Kind::Plain),
@@ -525,6 +605,8 @@ impl Interp {
             function_proto,
             output: Vec::new(),
             errors: Vec::new(),
+            set_refused: false,
+            lax_define: false,
             microtasks: Default::default(),
             timers: Vec::new(),
             now: 0.0,
@@ -548,6 +630,8 @@ impl Interp {
             profile_at: None,
         };
         crate::builtins::install(&mut i);
+        crate::builtins::native_lengths(&mut i);
+        crate::builtins::hide_builtins(&i);
         i
     }
 
@@ -690,6 +774,16 @@ impl Interp {
 
     /// ToPrimitive, preferring strings (`valueOf` for numbers first when `number`).
     pub fn to_primitive(&mut self, v: &Value, number: bool) -> Res<Value> {
+        self.to_primitive_hint(v, if number { Hint::Number } else { Hint::String })
+    }
+
+    /// ToPrimitive with no hint, as `+` and `==` use: valueOf first, but dates prefer their string.
+    pub fn to_primitive_default(&mut self, v: &Value) -> Res<Value> {
+        self.to_primitive_hint(v, Hint::Default)
+    }
+
+    fn to_primitive_hint(&mut self, v: &Value, hint: Hint) -> Res<Value> {
+        let number = hint == Hint::Number;
         let Value::Obj(o) = v else {
             return Ok(v.clone());
         };
@@ -697,17 +791,23 @@ impl Interp {
             return Ok(p.clone());
         }
         if let Kind::Date(t) = &o.borrow().kind {
-            return Ok(if number { Value::Num(*t) } else { Value::Str(crate::builtins::date_string(*t).into()) });
+            // A date's string form is its toString() ("Thu Jan 01 1970 ..."), as `${date}` shows.
+            return Ok(if number { Value::Num(*t) } else { Value::Str(crate::builtins::human(*t, 0).into()) });
         }
         let exotic = self.get(v, "\0@toPrimitive")?;
         if Self::is_callable(&exotic) {
-            let hint = Value::Str(if number { "number" } else { "string" }.into());
+            let hint = Value::Str(match hint { Hint::Number => "number", Hint::String => "string", Hint::Default => "default" }.into());
             let r = self.call(&exotic, v.clone(), vec![hint])?;
             if matches!(r, Value::Obj(_)) {
                 return self.throw("TypeError", "Cannot convert object to primitive value");
             }
             return Ok(r);
         }
+        self.ordinary_to_primitive(v, hint != Hint::String)
+    }
+
+    /// OrdinaryToPrimitive: valueOf then toString (or the other way round for a string hint).
+    pub fn ordinary_to_primitive(&mut self, v: &Value, number: bool) -> Res<Value> {
         let order = if number { ["valueOf", "toString"] } else { ["toString", "valueOf"] };
         for m in order {
             let f = self.get(v, m)?;
@@ -776,7 +876,7 @@ impl Interp {
             Value::Null => "null".into(),
             Value::Bool(b) => if *b { "true" } else { "false" }.into(),
             Value::Num(n) => num_to_string(*n).into(),
-            Value::Str(s) if s.starts_with("\0@") => format!("Symbol({})", crate::promise::symbol_description(s).unwrap_or_default()).into(),
+            Value::Str(s) if s.starts_with("\0@") => return self.throw("TypeError", "can't convert a Symbol value to a string"),
             Value::Str(s) => s.clone(),
             Value::BigInt(b) => b.to_string_radix(10).into(),
             Value::Obj(_) => {
@@ -808,6 +908,33 @@ impl Interp {
         }
     }
 
+    /// ToObject: an object as is, a primitive in its wrapper (a TypeError for
+    /// undefined and null).
+    pub fn to_object(&mut self, v: &Value) -> Res<Value> {
+        let proto = match v {
+            Value::Obj(_) => return Ok(v.clone()),
+            Value::Undefined | Value::Null => return self.throw("TypeError", "can't convert undefined or null to an object"),
+            Value::Str(s) if s.starts_with("\0@") => self.symbol_proto.clone(),
+            Value::Str(_) => self.string_proto.clone(),
+            Value::Num(_) => self.number_proto.clone(),
+            Value::BigInt(_) => self.bigint_proto.clone(),
+            Value::Bool(_) => self.boolean_proto.clone(),
+        };
+        let o = self.obj(Kind::Boxed(v.clone()));
+        if let Value::Obj(ob) = &o {
+            ob.borrow_mut().proto = Some(proto);
+        }
+        Ok(o)
+    }
+
+    /// SameValue (Object.is): NaN is NaN, and 0 isn't -0.
+    pub fn same_value(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Num(x), Value::Num(y)) => (x.is_nan() && y.is_nan()) || (x == y && x.is_sign_negative() == y.is_sign_negative()),
+            _ => Self::strict_eq(a, b),
+        }
+    }
+
     /// SameValueZero (Map keys, includes()): like === but NaN equals NaN.
     pub fn same_value_zero(a: &Value, b: &Value) -> bool {
         match (a, b) {
@@ -829,18 +956,18 @@ impl Interp {
             (Value::BigInt(x), Value::Bool(t)) | (Value::Bool(t), Value::BigInt(x)) => **x == crate::bigint::BigInt::from_u64(*t as u64),
             (Value::Num(_), Value::Str(_)) | (Value::Str(_), Value::Num(_)) | (Value::Bool(_), _) | (_, Value::Bool(_)) => {
                 if let (Value::Obj(_), _) | (_, Value::Obj(_)) = (a, b) {
-                    let (pa, pb) = (self.to_primitive(a, true)?, self.to_primitive(b, true)?);
+                    let (pa, pb) = (self.to_primitive_default(a)?, self.to_primitive_default(b)?);
                     return self.loose_eq(&pa, &pb);
                 }
                 self.to_number(a)? == self.to_number(b)?
             }
             (Value::Obj(_), Value::Obj(_)) => Self::strict_eq(a, b),
             (Value::Obj(_), _) => {
-                let p = self.to_primitive(a, true)?;
+                let p = self.to_primitive_default(a)?;
                 self.loose_eq(&p, b)?
             }
             (_, Value::Obj(_)) => {
-                let p = self.to_primitive(b, true)?;
+                let p = self.to_primitive_default(b)?;
                 self.loose_eq(a, &p)?
             }
             _ => Self::strict_eq(a, b),
@@ -983,20 +1110,37 @@ impl Interp {
                         return Ok(());
                     }
                 }
-                Kind::Array(a) => {
+                Kind::Array(_) => {
+                    let (lock, fixed) = (b.lock, b.fixed_len);
+                    let Kind::Array(a) = &mut b.kind else { unreachable!() };
                     if k == "length" {
                         let n = match &val {
-                            Value::Num(n) if *n >= 0.0 && n.fract() == 0.0 => *n as usize,
-                            _ => {
+                            Value::Num(n) if *n >= 0.0 && n.fract() == 0.0 && *n <= u32::MAX as f64 => *n as usize,
+                            Value::Num(_) => {
                                 drop(b);
                                 return self.throw("RangeError", "invalid array length");
                             }
+                            // ToNumber, which has to come out a whole uint32.
+                            other => {
+                                let other = other.clone();
+                                drop(b);
+                                let n = self.to_number(&other)?;
+                                return self.set_hint(v, k, Value::Num(if n.fract() == 0.0 { n } else { -1.0 }), ic);
+                            }
                         };
+                        if (fixed && n != a.len()) || lock >= FROZEN || (lock >= SEALED && n < a.len()) || (lock >= NON_EXTENSIBLE && n > a.len()) {
+                            self.set_refused = true;
+                            return Ok(());
+                        }
                         a.resize(n, Value::Undefined);
                         return Ok(());
                     }
                     if let Some(i) = index_of(k) {
                         if i < 10_000_000 {
+                            if lock >= FROZEN || ((lock >= NON_EXTENSIBLE || fixed) && i >= a.len()) {
+                                self.set_refused = true;
+                                return Ok(());
+                            }
                             if i >= a.len() {
                                 a.resize(i + 1, Value::Undefined);
                             }
@@ -1013,6 +1157,10 @@ impl Interp {
                 if let Some(c) = ic {
                     c.set(i as u32);
                 }
+                if b.readonly_at(i) {
+                    self.set_refused = true;
+                    return Ok(());
+                }
                 if let Slot::Data(d) = b.slot_at_mut(i) {
                     *d = val;
                     return Ok(());
@@ -1027,20 +1175,32 @@ impl Interp {
             }
             return Ok(());
         }
-        // A setter anywhere up the chain runs; otherwise it's a new own data property.
+        // A setter anywhere up the chain runs (an inherited read-only property
+        // refuses); otherwise it's a new own data property.
         let mut cur = Some(o.clone());
         while let Some(c) = cur {
-            let setter = match c.borrow().get_own(k) {
-                Some(Slot::Accessor(_, s)) => Some(s.clone()),
+            let setter = match c.borrow().get_own_flagged(k) {
+                Some((Slot::Accessor(_, s), _)) => Some(s.clone()),
+                Some((Slot::Data(_), true)) => {
+                    self.set_refused = true;
+                    return Ok(());
+                }
                 _ => None,
             };
             if let Some(s) = setter {
+                // A getter with no setter ignores the write, even in strict code
+                // (where the spec throws): the DOM here lacks a few setters
+                // ([PutForwards] ones like `el.style = ...`) that pages use.
                 if let Some(s) = s {
                     self.call(&Value::Obj(s), v.clone(), vec![val])?;
                 }
                 return Ok(());
             }
             cur = c.borrow().proto.clone();
+        }
+        if o.borrow().lock != 0 {
+            self.set_refused = true;
+            return Ok(());
         }
         let i = o.borrow_mut().set_own_rc(&Rc::from(k), val, 0);
         if let Some(c) = ic {
@@ -1053,6 +1213,7 @@ impl Interp {
         match &o.borrow().kind {
             Kind::Array(a) if k == "length" || k.parse::<usize>().map(|i| i < a.len()).unwrap_or(false) => return true,
             Kind::Typed(t) if !t.data_view && k.parse::<usize>().map(|i| i < t.len).unwrap_or(false) => return true,
+            Kind::Boxed(Value::Str(s)) if k == "length" || (is_index(k) && k.parse::<usize>().is_ok_and(|i| i < s.chars().count())) => return true,
             _ => {}
         }
         let mut cur = Some(o.clone());
@@ -1279,6 +1440,56 @@ impl Interp {
         }
     }
 
+    /// Steps through an iterable one item at a time, as the spec's iteration
+    /// does: `f` sees each value before the next is asked for, and if `f`
+    /// throws, the iterator's `return()` is called before the error goes on.
+    /// Arrays, strings and the built-in collections take [`Interp::iterate`]'s path.
+    pub fn iterate_each(&mut self, v: &Value, f: &mut dyn FnMut(&mut Interp, Value) -> Res<()>) -> Res<()> {
+        let custom = match v {
+            Value::Obj(o) => {
+                let plain = matches!(o.borrow().kind, Kind::Array(_) | Kind::Set(_) | Kind::Map(_))
+                    || matches!(&o.borrow().kind, Kind::Typed(t) if !t.data_view)
+                    || crate::promise::is_list_iter(o);
+                if plain {
+                    None
+                } else {
+                    let it_fn = self.get(v, crate::promise::SYM_ITERATOR)?;
+                    Self::is_callable(&it_fn).then_some(it_fn)
+                }
+            }
+            _ => None,
+        };
+        let Some(it_fn) = custom else {
+            for x in self.iterate(v)? {
+                f(self, x)?;
+            }
+            return Ok(());
+        };
+        let it = self.call(&it_fn, v.clone(), vec![])?;
+        if !matches!(it, Value::Obj(_)) {
+            return self.throw("TypeError", "the iterator isn't an object");
+        }
+        let next = self.get(&it, "next")?;
+        loop {
+            let r = self.call(&next, it.clone(), vec![])?;
+            if !matches!(r, Value::Obj(_)) {
+                return self.throw("TypeError", "the iterator result isn't an object");
+            }
+            if Self::truthy(&self.get(&r, "done")?) {
+                return Ok(());
+            }
+            let x = self.get(&r, "value")?;
+            if let Err(e) = f(self, x) {
+                if let Ok(ret) = self.get(&it, "return") {
+                    if Self::is_callable(&ret) {
+                        let _ = self.call(&ret, it.clone(), vec![]);
+                    }
+                }
+                return Err(e);
+            }
+        }
+    }
+
     // ------------------------------------------------------------ calls
 
     pub fn call(&mut self, f: &Value, this: Value, args: Vec<Value>) -> Res<Value> {
@@ -1420,9 +1631,17 @@ impl Interp {
                 return Ok(Self::truthy(&r));
             }
         }
+        self.ordinary_has_instance(v, f)
+    }
+
+    /// OrdinaryHasInstance: whether `f.prototype` is on `v`'s prototype chain.
+    pub fn ordinary_has_instance(&mut self, v: &Value, f: &Value) -> Res<bool> {
+        if !Self::is_callable(f) {
+            return Ok(false);
+        }
         let Value::Obj(o) = v else { return Ok(false) };
         let Value::Obj(p) = self.get(f, "prototype")? else {
-            return Ok(false);
+            return self.throw("TypeError", "the function's prototype is not an object");
         };
         let mut cur = o.borrow().proto.clone();
         while let Some(c) = cur {
@@ -1657,13 +1876,29 @@ pub fn to_u32(n: f64) -> u32 {
     t.rem_euclid(4_294_967_296.0) as u32
 }
 
+/// JavaScript's WhiteSpace and LineTerminator: Unicode's White_Space less
+/// U+0085, plus the byte order mark.
+pub fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// `s` without JavaScript whitespace at either end.
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
+
 pub fn str_to_number(s: &str) -> f64 {
-    let t = s.trim();
+    let t = js_trim(s);
     if t.is_empty() {
         return 0.0;
     }
-    if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return u64::from_str_radix(h, 16).map(|v| v as f64).unwrap_or(f64::NAN);
+    for (p, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(h) = t.strip_prefix(p) {
+            if h.is_empty() || !h.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return h.chars().fold(0.0, |n, c| n * radix as f64 + c.to_digit(radix).unwrap_or(0) as f64);
+        }
     }
     match t {
         "Infinity" | "+Infinity" => f64::INFINITY,
@@ -1671,4 +1906,12 @@ pub fn str_to_number(s: &str) -> f64 {
         _ if t.contains(|c: char| c.is_ascii_alphabetic() && c != 'e' && c != 'E') => f64::NAN,
         _ => t.parse().unwrap_or(f64::NAN),
     }
+}
+
+/// The hint ToPrimitive passes on to `[Symbol.toPrimitive]`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hint {
+    Default,
+    Number,
+    String,
 }

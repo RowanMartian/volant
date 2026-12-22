@@ -17,7 +17,8 @@
     SECURITY_ERR: 18, NETWORK_ERR: 19, ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23, INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25 }
   function DOMException(message, name) {
     if (!new.target) throw new TypeError("Constructor DOMException requires 'new'")
-    const e = Object.create(DOMException.prototype)
+    // Made as an Error (Error.isError, structuredClone), with new.target's prototype.
+    const e = Reflect.construct(Error, [], new.target)
     Object.defineProperty(e, 'message', { value: message === undefined ? '' : String(message), writable: true, configurable: true })
     Object.defineProperty(e, 'name', { value: name === undefined ? 'Error' : String(name), writable: true, configurable: true })
     Object.defineProperty(e, 'code', { value: DOM_CODES[e.name] || 0, writable: true, configurable: true })
@@ -26,6 +27,7 @@
   }
   DOMException.prototype = Object.create(Error.prototype)
   Object.defineProperty(DOMException.prototype, 'constructor', { value: DOMException, writable: true, configurable: true })
+  Object.defineProperty(DOMException.prototype, Symbol.toStringTag, { value: 'DOMException', configurable: true })
   Object.defineProperty(DOMException.prototype, 'toString', { value: function () { return this.name + (this.message ? ': ' + this.message : '') }, writable: true, configurable: true })
   for (const k in DOM_CONSTANTS) {
     Object.defineProperty(DOMException, k, { value: DOM_CONSTANTS[k], enumerable: true })
@@ -303,6 +305,12 @@
     })
   })
   Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL', configurable: true })
+  // WebIDL operations are enumerable, and their length counts required arguments only.
+  for (const k of ['canParse', 'parse', 'createObjectURL', 'revokeObjectURL']) Object.defineProperty(URL, k, { enumerable: true })
+  Object.defineProperty(URL.canParse, 'length', { value: 1 })
+  Object.defineProperty(URL.parse, 'length', { value: 1 })
+  Object.defineProperty(URL.createObjectURL, 'length', { value: 1 })
+  Object.defineProperty(URL.revokeObjectURL, 'length', { value: 1 })
   g.URL = URL
   g.webkitURL = URL
 
@@ -673,27 +681,33 @@
 
   // ---------------------------------------------------------------- data
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  g.btoa = s => {
+  // Window's btoa and atob (forgiving base64), with the spec's errors.
+  g.btoa = function btoa(s) {
+    if (!arguments.length) throw new TypeError("Window.btoa: At least 1 argument required, but only 0 passed")
     s = String(s)
-    let out = ''
+    const out = []
     for (let i = 0; i < s.length; i += 3) {
       const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2)
-      if (a > 255 || b > 255 || c > 255) throw new Error('InvalidCharacterError')
+      if (a > 255 || b > 255 || c > 255) throw new DOMException('The string contains characters outside of the Latin1 range.', 'InvalidCharacterError')
       const n = (a << 16) | ((b || 0) << 8) | (c || 0)
-      out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '=')
+      out.push(B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '='))
     }
-    return out
+    return out.join('')
   }
-  g.atob = s => {
-    s = String(s).replace(/[\s=]/g, '')
-    let out = '', bits = 0, n = 0
-    for (const ch of s) {
-      const v = B64.indexOf(ch)
-      if (v < 0) throw new Error('InvalidCharacterError')
-      n = (n << 6) | v; bits += 6
-      if (bits >= 8) { bits -= 8; out += String.fromCharCode((n >> bits) & 255) }
+  g.atob = function atob(s) {
+    if (!arguments.length) throw new TypeError("Window.atob: At least 1 argument required, but only 0 passed")
+    s = String(s).replace(/[\t\n\f\r ]/g, '')
+    if (s.length % 4 === 0) s = s.replace(/==?$/, '')
+    if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw new DOMException('The string to be decoded is not correctly encoded.', 'InvalidCharacterError')
+    const out = []
+    let bits = 0, n = 0
+    for (let i = 0; i < s.length; i++) {
+      n = ((n << 6) | B64.indexOf(s[i])) & 0xffffff; bits += 6
+      if (bits >= 8) { bits -= 8; out.push((n >> bits) & 255) }
     }
-    return out
+    let r = ''
+    for (let i = 0; i < out.length; i += 8192) r += String.fromCharCode.apply(null, out.slice(i, i + 8192))
+    return r
   }
   g.TextEncoder = class TextEncoder {
     get encoding() { return 'utf-8' }
@@ -1867,55 +1881,11 @@
     return out
   }
   {
-    const SP = Set.prototype
-    const other = o => { if (o == null || typeof o.has !== 'function' || typeof o.keys !== 'function') throw new TypeError('expected a set-like object'); return o }
-    const def = (k, f) => { if (!SP[k]) Object.defineProperty(SP, k, { value: f, writable: true, configurable: true }) }
-    def('union', function (o) { other(o); const r = new Set(this); for (const x of o.keys()) r.add(x); return r })
-    def('intersection', function (o) { other(o); const r = new Set(); for (const x of this) if (o.has(x)) r.add(x); return r })
-    def('difference', function (o) { other(o); const r = new Set(); for (const x of this) if (!o.has(x)) r.add(x); return r })
-    def('symmetricDifference', function (o) { other(o); const r = new Set(this); for (const x of o.keys()) { if (this.has(x)) r.delete(x); else r.add(x) } return r })
-    def('isSubsetOf', function (o) { other(o); for (const x of this) if (!o.has(x)) return false; return true })
-    def('isSupersetOf', function (o) { other(o); for (const x of o.keys()) if (!this.has(x)) return false; return true })
-    def('isDisjointFrom', function (o) { other(o); for (const x of this) if (o.has(x)) return false; return true })
-  }
-  {
-    // Iterator helpers (lazy, as the spec has them), on %IteratorPrototype%.
-    const IP = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))
-    const fn = f => { if (typeof f !== 'function') throw new TypeError(f + ' is not a function') }
-    const def = (k, f) => { if (!IP[k]) Object.defineProperty(IP, k, { value: f, writable: true, configurable: true }) }
-    def('map', function (f) { fn(f); const it = this; let i = 0; return (function* () { for (let r; !(r = it.next()).done;) yield f(r.value, i++) })() })
-    def('filter', function (f) { fn(f); const it = this; let i = 0; return (function* () { for (let r; !(r = it.next()).done;) if (f(r.value, i++)) yield r.value })() })
-    def('take', function (n) { n = Number(n); if (!(n >= 0)) throw new RangeError(n + ' must be positive'); const it = this; return (function* () { for (let k = 0; k < n; k++) { const r = it.next(); if (r.done) return; yield r.value } if (typeof it.return === 'function') it.return() })() })
-    def('drop', function (n) { n = Number(n); if (!(n >= 0)) throw new RangeError(n + ' must be positive'); const it = this; return (function* () { for (let k = 0; k < n; k++) if (it.next().done) return; for (let r; !(r = it.next()).done;) yield r.value })() })
-    def('flatMap', function (f) { fn(f); const it = this; let i = 0; return (function* () { for (let r; !(r = it.next()).done;) yield* f(r.value, i++) })() })
-    def('reduce', function (f, ...init) { fn(f); let acc, i = 0, r; if (init.length) acc = init[0]; else { r = this.next(); if (r.done) throw new TypeError('Reduce of empty iterator with no initial value'); acc = r.value; i = 1 } while (!(r = this.next()).done) acc = f(acc, r.value, i++); return acc })
-    def('toArray', function () { const out = []; for (let r; !(r = this.next()).done;) out.push(r.value); return out })
-    def('forEach', function (f) { fn(f); let i = 0; for (let r; !(r = this.next()).done;) f(r.value, i++) })
-    def('some', function (f) { fn(f); let i = 0; for (let r; !(r = this.next()).done;) if (f(r.value, i++)) { if (this.return) this.return(); return true } return false })
-    def('every', function (f) { fn(f); let i = 0; for (let r; !(r = this.next()).done;) if (!f(r.value, i++)) { if (this.return) this.return(); return false } return true })
-    def('find', function (f) { fn(f); let i = 0; for (let r; !(r = this.next()).done;) if (f(r.value, i++)) { if (this.return) this.return(); return r.value } })
-  }
-  {
     const S2 = String.prototype
     for (const [a, b] of [['trimLeft', 'trimStart'], ['trimRight', 'trimEnd']]) if (!S2[a]) Object.defineProperty(S2, a, { value: S2[b], writable: true, configurable: true })
     for (const [k, tag, attr] of [['link', 'a', 'href'], ['big', 'big'], ['bold', 'b'], ['italics', 'i'], ['small', 'small'], ['strike', 'strike'], ['sub', 'sub'], ['sup', 'sup'], ['fixed', 'tt'], ['fontcolor', 'font', 'color'], ['fontsize', 'font', 'size']])
       if (!S2[k]) Object.defineProperty(S2, k, { value: function (v) { return '<' + tag + (attr ? ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '"' : '') + '>' + this + '</' + tag + '>' }, writable: true, configurable: true })
   }
-  const A = Array.prototype
-  A.findLast = A.findLast || function (f, t) { for (let i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return this[i] }
-  A.findLastIndex = A.findLastIndex || function (f, t) { for (let i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return i; return -1 }
-  A.toSorted = A.toSorted || function (f) { return this.slice().sort(f) }
-  A.toReversed = A.toReversed || function () { return this.slice().reverse() }
-  A.toSpliced = A.toSpliced || function (...a) { const c = this.slice(); c.splice(...a); return c }
-  A.with = A.with || function (i, v) { const c = this.slice(); c[i < 0 ? c.length + i : i] = v; return c }
-  A.item = A.item || function (i) { return this.at(i) }
-  A.copyWithin = A.copyWithin || function (t, s, e) { const part = this.slice(s, e); for (let i = 0; i < part.length && t + i < this.length; i++) this[t + i] = part[i]; return this }
-  const N = Number.prototype
-  N.toPrecision = N.toPrecision || function (p) { if (p === undefined) return String(this); const n = Number(this); if (n === 0) return (0).toFixed(p - 1); const e = Math.floor(Math.log10(Math.abs(n))); return e < -6 || e >= p ? n.toExponential ? n.toExponential(p - 1) : String(n) : n.toFixed(Math.max(0, p - 1 - e)) }
-  N.toExponential = N.toExponential || function (d) { const n = Number(this); if (n === 0) return '0e+0'; const e = Math.floor(Math.log10(Math.abs(n))); const m = n / Math.pow(10, e); return (d === undefined ? String(m) : m.toFixed(d)) + 'e' + (e < 0 ? '-' : '+') + Math.abs(e) }
-  const S = String.prototype
-  S.normalize = S.normalize || function () { return String(this) }
-  S.anchor = S.anchor || function (n) { return '<a name="' + n + '">' + this + '</a>' }
   String.raw = String.raw || function (strs, ...subs) { let out = ''; const raw = strs.raw || strs; for (let i = 0; i < raw.length; i++) { out += raw[i]; if (i < subs.length) out += subs[i] } return out }
   String.fromCodePoint = String.fromCodePoint || function (...cps) { return cps.map(c => c > 0xffff ? String.fromCharCode(0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff)) : String.fromCharCode(c)).join('') }
   Object.is = Object.is || ((a, b) => (a === b ? a !== 0 || 1 / a === 1 / b : a !== a && b !== b))
@@ -1931,7 +1901,7 @@
     ownKeys: o => Object.getOwnPropertyNames(o), has: (o, k) => k in o, get: (o, k) => o[k], set: (o, k, v) => { o[k] = v; return true },
     apply: (f, t, a) => f.apply(t, a), construct: (F, a) => new F(...a), defineProperty: (o, k, d) => { Object.defineProperty(o, k, d); return true },
     getPrototypeOf: o => Object.getPrototypeOf(o), setPrototypeOf: (o, p) => { Object.setPrototypeOf(o, p); return true },
-    deleteProperty: (o, k) => delete o[k], getOwnPropertyDescriptor: (o, k) => Object.getOwnPropertyDescriptor(o, k), isExtensible: () => true,
+    deleteProperty: (o, k) => delete o[k], getOwnPropertyDescriptor: (o, k) => Object.getOwnPropertyDescriptor(o, k), isExtensible: o => Object.isExtensible(o),
   }
   Math.imul = Math.imul || ((a, b) => ((a | 0) * (b | 0)) | 0)
   Math.clz32 = Math.clz32 || (x => { x = x >>> 0; if (x === 0) return 32; let n = 0; while (!(x & 0x80000000)) { x <<= 1; n++ } return n })

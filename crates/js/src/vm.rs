@@ -872,7 +872,14 @@ impl Interp {
                         Op::PutProp(k, ic) => {
                             let v = pop!();
                             let o = pop!();
+                            self.set_refused = false;
                             tri!(self.set_hint(&o, cstr(&code, k), v, Some(&code.ics[ic as usize])));
+                            if self.set_refused {
+                                self.set_refused = false;
+                                if code.strict {
+                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                }
+                            }
                         }
                         Op::GetLocalProp(l, k, ic) => {
                             let key = cstr(&code, k);
@@ -894,7 +901,14 @@ impl Interp {
                         Op::SetProp(k, ic) => {
                             let v = pop!();
                             let o = pop!();
+                            self.set_refused = false;
                             tri!(self.set_hint(&o, cstr(&code, k), v.clone(), Some(&code.ics[ic as usize])));
+                            if self.set_refused {
+                                self.set_refused = false;
+                                if code.strict {
+                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                }
+                            }
                             stack.push(v);
                         }
                         Op::GetElem => {
@@ -913,18 +927,35 @@ impl Interp {
                             let v = pop!();
                             let k = pop!();
                             let o = pop!();
+                            self.set_refused = false;
                             tri!(self.set_elem(&o, &k, v));
+                            if self.set_refused {
+                                self.set_refused = false;
+                                if code.strict {
+                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                }
+                            }
                         }
                         Op::SetElem => {
                             let v = pop!();
                             let k = pop!();
                             let o = pop!();
+                            self.set_refused = false;
                             tri!(self.set_elem(&o, &k, v.clone()));
+                            if self.set_refused {
+                                self.set_refused = false;
+                                if code.strict {
+                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                }
+                            }
                             stack.push(v);
                         }
                         Op::DelProp(k) => {
                             let o = pop!();
                             let r = tri!(self.delete_property(&o, cstr(&code, k)));
+                            if !r && code.strict {
+                                break 'inner self.error("TypeError", "can't delete a non-configurable property");
+                            }
                             stack.push(Value::Bool(r));
                         }
                         Op::DelElem => {
@@ -932,6 +963,9 @@ impl Interp {
                             let o = pop!();
                             let k = tri!(self.key(&k));
                             let r = tri!(self.delete_property(&o, &k));
+                            if !r && code.strict {
+                                break 'inner self.error("TypeError", "can't delete a non-configurable property");
+                            }
                             stack.push(Value::Bool(r));
                         }
                         Op::DelGlobal(k) => {
@@ -1724,12 +1758,14 @@ impl Interp {
                         return Ok(());
                     }
                 }
-                if let Kind::Array(a) = &mut ob.borrow_mut().kind {
+                let mut b = ob.borrow_mut();
+                let (unlocked, fixed) = (b.lock == 0, b.fixed_len);
+                if let (Kind::Array(a), true) = (&mut b.kind, unlocked) {
                     if i < a.len() {
                         a[i] = v;
                         return Ok(());
                     }
-                    if i == a.len() {
+                    if i == a.len() && !fixed {
                         a.push(v);
                         return Ok(());
                     }
@@ -1744,7 +1780,7 @@ impl Interp {
     }
 
     fn add_slow(&mut self, a: &Value, b: &Value) -> Res<Value> {
-        let (pa, pb) = (self.to_primitive(a, false)?, self.to_primitive(b, false)?);
+        let (pa, pb) = (self.to_primitive_default(a)?, self.to_primitive_default(b)?);
         if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
             let (x, y) = (self.to_str(&pa)?, self.to_str(&pb)?);
             Ok(Value::Str(crate::interp::concat_str(&x, &y)))

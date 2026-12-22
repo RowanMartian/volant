@@ -21,14 +21,75 @@ fn global(i: &mut Interp, name: &str, v: Value) {
     i.global_obj.borrow_mut().set_own(name, v);
 }
 
+/// Built-in properties are all non-enumerable (`Object.keys(Array.prototype)`
+/// is empty): run once after install, over everything reachable from the
+/// global object, which at that point is all built-in.
+pub fn hide_builtins(i: &Interp) {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![i.global_obj.clone()];
+    while let Some(o) = stack.pop() {
+        if !seen.insert(Rc::as_ptr(&o)) {
+            continue;
+        }
+        let mut b = o.borrow_mut();
+        b.hide_all_props();
+        for (_, slot, _) in b.entries() {
+            match slot {
+                Slot::Data(Value::Obj(c)) => stack.push(c.clone()),
+                Slot::Accessor(g, s) => stack.extend(g.iter().chain(s.iter()).cloned()),
+                _ => {}
+            }
+        }
+        if let Some(p) = &b.proto {
+            stack.push(p.clone());
+        }
+    }
+}
+
 /// `Object.defineProperty`: an own data property or accessor, set directly
 /// (an inherited setter isn't run), enumerable only if the descriptor says so.
 fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
     let ov = Value::Obj(o.clone());
+    if !matches!(desc, Value::Obj(_)) {
+        return i.throw("TypeError", "property descriptor must be an object");
+    }
     let has = |i: &mut Interp, name: &str| -> Res<bool> { i.has(desc, name) };
     let existed = i.has_own(&ov, k)?;
     let (g, s) = (i.get(desc, "get")?, i.get(desc, "set")?);
-    if Interp::is_callable(&g) || Interp::is_callable(&s) {
+    let accessor = Interp::is_callable(&g) || Interp::is_callable(&s);
+    let is_array_slot = matches!(o.borrow().kind, Kind::Array(_)) && (k == "length" || k.parse::<usize>().is_ok());
+    if !existed && o.borrow().lock != 0 {
+        return i.throw("TypeError", &format!("can't define property \"{k}\": the object is not extensible"));
+    }
+    // A non-configurable property can only have its value changed (if it's
+    // writable) or be made read-only.
+    if existed && !is_array_slot && !o.borrow().is_configurable(k) {
+        let (old, enumerable, readonly) = {
+            let b = o.borrow();
+            (b.get_own(k).cloned(), b.is_enumerable(k), b.is_readonly(k))
+        };
+        let want = |i: &mut Interp, name: &str| -> Res<Option<bool>> { Ok(if i.has(desc, name)? { Some(Interp::truthy(&i.get(desc, name)?)) } else { None }) };
+        let refused = want(i, "configurable")? == Some(true)
+            || want(i, "enumerable")?.is_some_and(|e| e != enumerable)
+            || match &old {
+                Some(Slot::Data(v)) => {
+                    accessor
+                        || (readonly && want(i, "writable")? == Some(true))
+                        || (readonly && i.has(desc, "value")? && !Interp::same_value(v, &i.get(desc, "value")?))
+                }
+                Some(Slot::Accessor(og, os)) => {
+                    i.has(desc, "value")?
+                        || i.has(desc, "writable")?
+                        || (i.has(desc, "get")? && !matches!((og, &g), (Some(a), Value::Obj(b)) if Rc::ptr_eq(a, b)) && !(og.is_none() && matches!(g, Value::Undefined)))
+                        || (i.has(desc, "set")? && !matches!((os, &s), (Some(a), Value::Obj(b)) if Rc::ptr_eq(a, b)) && !(os.is_none() && matches!(s, Value::Undefined)))
+                }
+                None => false,
+            };
+        if refused {
+            return i.throw("TypeError", &format!("can't redefine non-configurable property \"{k}\""));
+        }
+    }
+    if accessor || (!has(i, "value")? && !has(i, "writable")? && (has(i, "get")? || has(i, "set")?)) {
         let old = o.borrow().get_own(k).cloned();
         let (mut og, mut os) = match old {
             Some(Slot::Accessor(a, b)) => (a.map(Value::Obj), b.map(Value::Obj)),
@@ -41,9 +102,8 @@ fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
             os = Interp::is_callable(&s).then_some(s);
         }
         o.borrow_mut().set_slot(k, Slot::accessor(og, os));
-    } else if has(i, "value")? || !existed {
+    } else if has(i, "value")? || !existed || (has(i, "writable")? && matches!(o.borrow().get_own(k), Some(Slot::Accessor(..)))) {
         let v = i.get(desc, "value")?;
-        let is_array_slot = matches!(o.borrow().kind, Kind::Array(_)) && (k == "length" || k.parse::<usize>().is_ok());
         if is_array_slot {
             i.set(&ov, k, v)?;
         } else {
@@ -55,6 +115,30 @@ fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
         o.borrow_mut().set_enumerable(k, Interp::truthy(&e));
     } else if !existed {
         o.borrow_mut().set_enumerable(k, false);
+    }
+    if is_array_slot {
+        if k == "length" && has(i, "writable")? && !Interp::truthy(&i.get(desc, "writable")?) {
+            o.borrow_mut().fixed_len = true;
+        }
+        return Ok(());
+    }
+    // writable and configurable default to false for a new property.
+    let is_data = matches!(o.borrow().get_own(k), Some(Slot::Data(_)));
+    let strict_defaults = !i.lax_define;
+    if has(i, "writable")? {
+        let w = i.get(desc, "writable")?;
+        o.borrow_mut().set_readonly(k, is_data && !Interp::truthy(&w));
+    } else if !existed || !is_data {
+        o.borrow_mut().set_readonly(k, false);
+        if !existed && is_data && strict_defaults {
+            o.borrow_mut().set_readonly(k, true);
+        }
+    }
+    if has(i, "configurable")? {
+        let c = i.get(desc, "configurable")?;
+        o.borrow_mut().set_configurable(k, Interp::truthy(&c));
+    } else if !existed && strict_defaults {
+        o.borrow_mut().set_configurable(k, false);
     }
     Ok(())
 }
@@ -74,6 +158,25 @@ fn ctor(i: &mut Interp, name: &str, proto: &Obj, f: impl Fn(&mut Interp, Value, 
 /// as jQuery objects are) are read into a vector and written back.
 fn with_array<T>(i: &mut Interp, this: &Value, f: impl FnOnce(&mut Vec<Value>) -> T) -> Res<T> {
     let Value::Obj(o) = this else { return i.throw("TypeError", "not an array") };
+    if o.borrow().lock != 0 {
+        return i.throw("TypeError", "can't change a frozen, sealed or non-extensible array");
+    }
+    if o.borrow().fixed_len {
+        // A read-only length: the change goes through only if it keeps the length.
+        let mut copy = match &o.borrow().kind {
+            Kind::Array(a) => a.clone(),
+            _ => Vec::new(),
+        };
+        let n = copy.len();
+        let r = f(&mut copy);
+        if copy.len() != n {
+            return i.throw("TypeError", "can't change the length of an array whose length is read-only");
+        }
+        if let Kind::Array(a) = &mut o.borrow_mut().kind {
+            *a = copy;
+        }
+        return Ok(r);
+    }
     if let Kind::Array(a) = &mut o.borrow_mut().kind {
         return Ok(f(a));
     }
@@ -86,13 +189,62 @@ fn with_array<T>(i: &mut Interp, this: &Value, f: impl FnOnce(&mut Vec<Value>) -
     }
     let r = f(&mut v);
     for (k, x) in v.iter().enumerate() {
-        i.set(this, &k.to_string(), x.clone())?;
+        put(i, this, &k.to_string(), x.clone())?;
     }
     for k in v.len()..n {
         o.borrow_mut().delete(&k.to_string());
     }
     i.set(this, "length", Value::Num(v.len() as f64))?;
     Ok(r)
+}
+
+/// Set(O, k, v, true): an assignment that throws if it's refused (a
+/// read-only property, a frozen object), as built-in methods' writes do.
+fn put(i: &mut Interp, o: &Value, k: &str, v: Value) -> Res<()> {
+    let before = std::mem::replace(&mut i.set_refused, false);
+    i.set(o, k, v)?;
+    if std::mem::replace(&mut i.set_refused, before) {
+        return i.throw("TypeError", &format!("can't assign to read-only property \"{k}\""));
+    }
+    Ok(())
+}
+
+/// ArraySpeciesCreate: for an array whose constructor isn't the intrinsic
+/// Array (a subclass, or a `constructor[Symbol.species]`), the object that
+/// method results go into; `None` when a plain array will do.
+fn species_create(i: &mut Interp, t: &Value, len: usize) -> Res<Option<Value>> {
+    if !matches!(t, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_))) {
+        return Ok(None);
+    }
+    let mut c = i.get(t, "constructor")?;
+    if let Value::Obj(co) = &c {
+        if matches!(&i.array_ctor, Value::Obj(a) if Rc::ptr_eq(a, co)) {
+            return Ok(None);
+        }
+        c = i.get(&c, "\0@species")?;
+        if matches!(c, Value::Null) {
+            c = Value::Undefined;
+        }
+    }
+    match c {
+        Value::Undefined => Ok(None),
+        c if Interp::is_callable(&c) => Ok(Some(i.construct(&c, vec![Value::Num(len as f64)])?)),
+        _ => i.throw("TypeError", "the array's species isn't a constructor"),
+    }
+}
+
+/// A method's result: `items` as a new array, or written into the species
+/// object (and its `length` set, where the method does that).
+fn species_result(i: &mut Interp, t: &Value, items: Vec<Value>, create_len: usize, set_len: bool) -> Res<Value> {
+    let Some(target) = species_create(i, t, create_len)? else { return Ok(i.array(items)) };
+    let n = items.len();
+    for (k, x) in items.into_iter().enumerate() {
+        i.set(&target, &k.to_string(), x)?;
+    }
+    if set_len {
+        i.set(&target, "length", Value::Num(n as f64))?;
+    }
+    Ok(target)
 }
 
 /// The elements of an array or array-like (`length` and indices), as Array methods see them.
@@ -123,6 +275,16 @@ fn int_arg(i: &mut Interp, a: &[Value], k: usize, default: f64) -> Res<f64> {
             Ok(if n.is_nan() { 0.0 } else { n.trunc() })
         }
     }
+}
+
+/// 2^53 - 1, the longest an array-like can be.
+const MAX_SAFE: f64 = 9007199254740991.0;
+
+/// `rel` for lengths past usize-safe f64 ranges (array-likes up to 2^53).
+fn rel_big(n: f64, len: usize) -> usize {
+    let len_f = len as f64;
+    let r = if n < 0.0 { (len_f + n).max(0.0) } else { n.min(len_f) };
+    r as usize
 }
 
 /// A relative index (negative counts from the end), clamped to 0..=len.
@@ -354,7 +516,7 @@ pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut Vec<(Obj, Value)>)
 
 /// Browser-style text, in local time: "Fri Nov 13 2026 10:00:00 GMT-0500
 /// (Eastern Standard Time)"; part 1 the date, 2 the time, 3 the UTC form.
-fn human(ms: f64, part: u8) -> String {
+pub fn human(ms: f64, part: u8) -> String {
     if ms.is_nan() {
         return "Invalid Date".into();
     }
@@ -479,6 +641,8 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
         Value::Null => Some("null".into()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Num(n) => Some(if n.is_finite() { num_to_string(*n) } else { "null".into() }),
+        // A symbol is left out, as undefined is.
+        Value::Str(s) if s.starts_with("\0@") => None,
         Value::Str(s) => Some(volant_core::json::string(s).replace("\\u003c", "<")),
         Value::BigInt(_) => {
             let to_json = i.get(v, "toJSON")?;
@@ -503,6 +667,9 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
             }
             if let Kind::Boxed(p) = &o.borrow().kind {
                 let p = p.clone();
+                if matches!(&p, Value::Str(s) if s.starts_with("\0@")) {
+                    return Ok(Some("{}".into()));
+                }
                 return json_stringify(i, &p, indent, cur, seen);
             }
             seen.push(ptr);
@@ -526,6 +693,9 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
                 let keys = o.borrow().own_keys();
                 let mut parts = Vec::new();
                 for k in keys {
+                    if k.starts_with("\0@") {
+                        continue;
+                    }
                     let val = i.get(v, &k)?;
                     if let Some(s) = json_stringify(i, &val, indent, &inner, seen)? {
                         let colon = if indent.is_empty() { ":" } else { ": " };
@@ -658,22 +828,8 @@ pub fn install(i: &mut Interp) {
     // ---------------------------------------------------------- Object
     let op = i.object_proto.clone();
     let object = ctor(i, "Object", &op, |i, _t, a| Ok(match arg(&a, 0) {
-        v @ Value::Obj(_) => v,
         Value::Undefined | Value::Null => i.obj(Kind::Plain),
-        p => {
-            let proto = match &p {
-                Value::Str(s) if s.starts_with("\0@") => i.symbol_proto.clone(),
-                Value::Str(_) => i.string_proto.clone(),
-                Value::Num(_) => i.number_proto.clone(),
-                Value::BigInt(_) => i.bigint_proto.clone(),
-                _ => i.boolean_proto.clone(),
-            };
-            let o = i.obj(Kind::Boxed(p));
-            if let Value::Obj(ob) = &o {
-                ob.borrow_mut().proto = Some(proto);
-            }
-            o
-        }
+        v => i.to_object(&v)?,
     }));
     def(i, &op, "hasOwnProperty", |i, t, a| {
         let k = i.key(&arg(&a, 0))?;
@@ -737,32 +893,85 @@ pub fn install(i: &mut Interp) {
         let keys = i.enumerable_keys_of(&v)?;
         Ok(i.array(keys.into_iter().map(Value::Str).collect()))
     });
+    /// The own keys a copy reads, each checked as it comes up (a getter
+    /// may add, remove or hide later ones): strings, then symbols if asked.
+    fn live_entries(i: &mut Interp, v: &Value, symbols: bool, mut f: impl FnMut(&mut Interp, Rc<str>, Value) -> Res<()>) -> Res<()> {
+        let Value::Obj(o) = v else {
+            if let Value::Str(s) = v {
+                if !s.starts_with("\0@") {
+                    for (k, c) in s.encode_utf16().enumerate() {
+                        f(i, k.to_string().into(), Value::Str(String::from_utf16_lossy(&[c]).into()))?;
+                    }
+                }
+            }
+            return Ok(());
+        };
+        if Interp::proxy_parts(v).is_some() || !matches!(o.borrow().kind, Kind::Plain | Kind::Function(_) | Kind::Error) {
+            for k in i.enumerable_keys_of(v)? {
+                let x = i.get(v, &k)?;
+                f(i, k, x)?;
+            }
+            if symbols {
+                let syms: Vec<Rc<str>> = o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| k.clone()).collect();
+                for k in syms {
+                    if o.borrow().is_enumerable(&k) {
+                        let x = i.get(v, &k)?;
+                        f(i, k, x)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let mut keys = o.borrow().all_keys();
+        if symbols {
+            keys.extend(o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| k.clone()));
+        }
+        for k in keys {
+            let live = {
+                let b = o.borrow();
+                b.get_own(&k).is_some() && b.is_enumerable(&k)
+            };
+            if live {
+                let x = i.get(v, &k)?;
+                f(i, k, x)?;
+            }
+        }
+        Ok(())
+    }
     def(i, &object, "values", |i, _t, a| {
         let v = arg(&a, 0);
-        let keys = i.enumerable_keys_of(&v)?;
-        let vals = keys.iter().map(|k| i.get(&v, k)).collect::<Res<Vec<_>>>()?;
+        if matches!(v, Value::Undefined | Value::Null) {
+            return i.throw("TypeError", "can't convert undefined or null to an object");
+        }
+        let mut vals = Vec::new();
+        live_entries(i, &v, false, |_, _, x| {
+            vals.push(x);
+            Ok(())
+        })?;
         Ok(i.array(vals))
     });
     def(i, &object, "entries", |i, _t, a| {
         let v = arg(&a, 0);
-        let keys = i.enumerable_keys_of(&v)?;
-        let mut out = Vec::new();
-        for k in keys {
-            let val = i.get(&v, &k)?;
-            out.push(i.array(vec![Value::Str(k), val]));
+        if matches!(v, Value::Undefined | Value::Null) {
+            return i.throw("TypeError", "can't convert undefined or null to an object");
         }
+        let mut out = Vec::new();
+        live_entries(i, &v, false, |i, k, x| {
+            out.push(i.array(vec![Value::Str(k), x]));
+            Ok(())
+        })?;
         Ok(i.array(out))
     });
     def(i, &object, "assign", |i, _t, a| {
-        let target = arg(&a, 0);
+        let target = i.to_object(&arg(&a, 0))?;
         for src in a.iter().skip(1) {
-            if let Value::Obj(_) = src {
-                let keys = i.enumerable_keys_of(src)?;
-                for k in keys {
-                    let v = i.get(src, &k)?;
-                    i.set(&target, &k, v)?;
+            live_entries(i, src, true, |i, k, x| {
+                i.set(&target, &k, x)?;
+                if std::mem::take(&mut i.set_refused) {
+                    return i.throw("TypeError", &format!("can't assign to read-only property \"{k}\""));
                 }
-            }
+                Ok(())
+            })?;
         }
         Ok(target)
     });
@@ -822,10 +1031,28 @@ pub fn install(i: &mut Interp) {
         i.set(&o, "__proto__", arg(&a, 1))?;
         Ok(o)
     });
-    for name in ["freeze", "seal", "preventExtensions"] {
-        def(i, &object, name, |_i, _t, a| Ok(arg(&a, 0)));
+    for (name, level) in [("freeze", crate::interp::FROZEN), ("seal", crate::interp::SEALED), ("preventExtensions", crate::interp::NON_EXTENSIBLE)] {
+        def(i, &object, name, move |_i, _t, a| {
+            let o = arg(&a, 0);
+            if let Value::Obj(oo) = &o {
+                if Interp::proxy_parts(&o).is_none() {
+                    oo.borrow_mut().lock_down(level);
+                }
+            }
+            Ok(o)
+        });
     }
-    def(i, &object, "isFrozen", |_i, _t, _a| Ok(Value::Bool(false)));
+    // Primitives count as frozen, sealed and not extensible.
+    for (name, level) in [("isFrozen", crate::interp::FROZEN), ("isSealed", crate::interp::SEALED)] {
+        def(i, &object, name, move |_i, _t, a| Ok(Value::Bool(match &arg(&a, 0) {
+            Value::Obj(o) => o.borrow().is_locked(level),
+            _ => true,
+        })));
+    }
+    def(i, &object, "isExtensible", |_i, _t, a| Ok(Value::Bool(match &arg(&a, 0) {
+        Value::Obj(o) => o.borrow().lock == 0,
+        _ => false,
+    })));
     def(i, &object, "defineProperty", |i, _t, a| {
         let (o, desc) = (arg(&a, 0), arg(&a, 2));
         let k = i.key(&arg(&a, 1))?;
@@ -855,12 +1082,16 @@ pub fn install(i: &mut Interp) {
             return Ok(Value::Undefined);
         }
         let d = i.obj(Kind::Plain);
-        let (slot, enumerable) = match &o {
+        let (slot, enumerable, writable, configurable) = match &o {
             Value::Obj(oo) => {
                 let b = oo.borrow();
-                (b.get_own(&k).cloned(), b.is_enumerable(&k))
+                let element = matches!(b.kind, Kind::Array(_)) && k.parse::<usize>().is_ok();
+                let fn_meta = matches!(b.kind, Kind::Function(_)) && matches!(&*k, "name" | "length");
+                let writable = if element { b.lock < crate::interp::FROZEN } else { !b.is_readonly(&k) && !fn_meta && !(matches!(b.kind, Kind::Array(_)) && &*k == "length" && (b.lock >= crate::interp::FROZEN || b.fixed_len)) };
+                let configurable = if element { b.lock < crate::interp::SEALED } else { b.is_configurable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length") };
+                (b.get_own(&k).cloned(), b.is_enumerable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length"), writable, configurable)
             }
-            _ => (None, true),
+            _ => (None, true, false, false),
         };
         match slot {
             Some(Slot::Accessor(g, s)) => {
@@ -870,21 +1101,36 @@ pub fn install(i: &mut Interp) {
             _ => {
                 let v = i.get(&o, &k)?;
                 i.set(&d, "value", v)?;
-                i.set(&d, "writable", Value::Bool(true))?;
+                i.set(&d, "writable", Value::Bool(writable))?;
             }
         }
         i.set(&d, "enumerable", Value::Bool(enumerable))?;
-        i.set(&d, "configurable", Value::Bool(true))?;
+        i.set(&d, "configurable", Value::Bool(configurable))?;
         Ok(d)
     });
     def(i, &op, "propertyIsEnumerable", |i, t, a| {
         let k = i.key(&arg(&a, 0))?;
+        let t = i.to_object(&t)?;
         let own = i.has_own(&t, &k)?;
-        Ok(Value::Bool(own && matches!(&t, Value::Obj(o) if o.borrow().is_enumerable(&k))))
+        let Value::Obj(o) = &t else { return Ok(Value::Bool(false)) };
+        let b = o.borrow();
+        // A string's indices and an array's elements are enumerable; `length` isn't.
+        let indexed = matches!(&b.kind, Kind::Boxed(Value::Str(_)) | Kind::Array(_)) && k.parse::<usize>().is_ok();
+        let length = matches!(&b.kind, Kind::Boxed(Value::Str(_)) | Kind::Array(_)) && &*k == "length";
+        Ok(Value::Bool(own && !length && (indexed || b.is_enumerable(&k))))
     });
 
     // ---------------------------------------------------------- Function
     let fp = i.function_proto.clone();
+    fp.borrow_mut().set_hidden("name", Value::Str("".into()));
+    def(i, &fp, "\0@hasInstance", |i, t, a| Ok(Value::Bool(i.ordinary_has_instance(&arg(&a, 0), &t)?)));
+    if let Some(Slot::Data(Value::Obj(f))) = fp.borrow().get_own("\0@hasInstance") {
+        f.borrow_mut().set_hidden("name", Value::Str("[Symbol.hasInstance]".into()));
+        f.borrow_mut().set_hidden("length", Value::Num(1.0));
+    }
+    fp.borrow_mut().set_enumerable("\0@hasInstance", false);
+    fp.borrow_mut().set_readonly("\0@hasInstance", true);
+    fp.borrow_mut().set_configurable("\0@hasInstance", false);
     def(i, &fp, "call", |i, t, a| i.call(&t, arg(&a, 0), a.into_iter().skip(1).collect()));
     def(i, &fp, "apply", |i, t, a| {
         let args = match arg(&a, 1) {
@@ -967,10 +1213,18 @@ pub fn install(i: &mut Interp) {
     let ap = i.array_proto.clone();
     let array = ctor(i, "Array", &ap, |i, _t, a| {
         Ok(match a.as_slice() {
+            [Value::Num(n)] if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 => return i.throw("RangeError", "invalid array length"),
             [Value::Num(n)] => i.array(vec![Value::Undefined; (*n as usize).min(10_000_000)]),
             _ => i.array(a),
         })
     });
+    i.array_ctor = Value::Obj(array.clone());
+    // Array.prototype[Symbol.unscopables]: the names `with` statements skip.
+    let unscopables = Rc::new(RefCell::new(crate::interp::Object::new(None, Kind::Plain)));
+    for k in ["at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"] {
+        unscopables.borrow_mut().set_own(k, Value::Bool(true));
+    }
+    ap.borrow_mut().set_hidden("\0@unscopables", Value::Obj(unscopables));
     def(i, &array, "isArray", |_i, _t, a| {
         let mut v = arg(&a, 0);
         while let Some((t, _)) = Interp::proxy_parts(&v) {
@@ -978,20 +1232,54 @@ pub fn install(i: &mut Interp) {
         }
         Ok(Value::Bool(matches!(v, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)))))
     });
-    def(i, &array, "from", |i, _t, a| {
-        let mut v = match arg(&a, 0) {
-            Value::Undefined | Value::Null => Vec::new(),
-            src => i.iterate(&src)?,
-        };
+    def(i, &array, "from", |i, t, a| {
         let f = arg(&a, 1);
-        if Interp::is_callable(&f) {
-            for (k, x) in v.iter_mut().enumerate() {
-                *x = i.call(&f, Value::Undefined, vec![x.clone(), Value::Num(k as f64)])?;
+        if !matches!(f, Value::Undefined) && !Interp::is_callable(&f) {
+            return i.throw("TypeError", "Array.from: the map function isn't callable");
+        }
+        let this = arg(&a, 2);
+        let mut v = Vec::new();
+        let src = arg(&a, 0);
+        if matches!(src, Value::Undefined | Value::Null) {
+            return i.throw("TypeError", "Array.from: can't convert undefined or null to an object");
+        }
+        let mut each = |i: &mut Interp, x: Value| {
+            let x = if matches!(f, Value::Undefined) { x } else { i.call(&f, this.clone(), vec![x, Value::Num(v.len() as f64)])? };
+            v.push(x);
+            Ok(())
+        };
+        let iterable = matches!(src, Value::Str(_)) || {
+            let it = i.get(&src, crate::promise::SYM_ITERATOR)?;
+            !matches!(it, Value::Undefined | Value::Null)
+        };
+        if iterable {
+            i.iterate_each(&src, &mut each)?;
+        } else {
+            // An array-like: `length`, then each index.
+            let n = like_len(i, &src)?;
+            for k in 0..n {
+                let x = i.get(&src, &k.to_string())?;
+                each(i, x)?;
             }
         }
-        Ok(i.array(v))
+        construct_from(i, &t, v)
     });
-    def(i, &array, "of", |i, _t, a| Ok(i.array(a)));
+    // On another constructor (Array.of.call(C, ...)), the result is a new C.
+    fn construct_from(i: &mut Interp, t: &Value, items: Vec<Value>) -> Res<Value> {
+        let is_array = matches!((t, &i.array_ctor), (Value::Obj(a), Value::Obj(b)) if Rc::ptr_eq(a, b));
+        let ctor = matches!(t, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(_)));
+        if is_array || !ctor {
+            return Ok(i.array(items));
+        }
+        let n = items.len();
+        let target = i.construct(t, vec![Value::Num(n as f64)])?;
+        for (k, x) in items.into_iter().enumerate() {
+            i.set(&target, &k.to_string(), x)?;
+        }
+        i.set(&target, "length", Value::Num(n as f64))?;
+        Ok(target)
+    }
+    def(i, &array, "of", |i, t, a| construct_from(i, &t, a));
     /// An array-like's `length` (for the generic push and pop).
     fn like_len(i: &mut Interp, t: &Value) -> Res<usize> {
         let len = i.get(t, "length")?;
@@ -1004,6 +1292,9 @@ pub fn install(i: &mut Interp) {
     // On array-likes these touch only the end (copying the whole object each
     // time made building one with push.apply quadratic).
     def(i, &ap, "push", |i, t, a| {
+        if matches!(&t, Value::Obj(o) if o.borrow().fixed_len) {
+            return i.throw("TypeError", "can't push to an array whose length is read-only");
+        }
         if is_array(&t) {
             return with_array(i, &t, |arr| {
                 arr.extend(a);
@@ -1012,10 +1303,13 @@ pub fn install(i: &mut Interp) {
         }
         let n = like_len(i, &t)?;
         let total = n + a.len();
-        for (k, x) in a.into_iter().enumerate() {
-            i.set(&t, &(n + k).to_string(), x)?;
+        if total > (1usize << 53) - 1 {
+            return i.throw("TypeError", "pushing past the largest array length");
         }
-        i.set(&t, "length", Value::Num(total as f64))?;
+        for (k, x) in a.into_iter().enumerate() {
+            put(i, &t, &(n + k).to_string(), x)?;
+        }
+        put(i, &t, "length", Value::Num(total as f64))?;
         Ok(Value::Num(total as f64))
     });
     def(i, &ap, "pop", |i, t, _a| {
@@ -1034,33 +1328,89 @@ pub fn install(i: &mut Interp) {
         Ok(v)
     });
     def(i, &ap, "shift", |i, t, _a| with_array(i, &t, |arr| if arr.is_empty() { Value::Undefined } else { arr.remove(0) }));
-    def(i, &ap, "unshift", |i, t, a| with_array(i, &t, |arr| {
-        arr.splice(0..0, a);
-        Value::Num(arr.len() as f64)
-    }));
+    def(i, &ap, "unshift", |i, t, a| {
+        if matches!(&t, Value::Obj(o) if o.borrow().fixed_len) {
+            return i.throw("TypeError", "can't unshift onto an array whose length is read-only");
+        }
+        if !is_array(&t) && a.is_empty() {
+            // Nothing moves: only the length is written back.
+            let t = i.to_object(&t)?;
+            let n = like_len(i, &t)?;
+            put(i, &t, "length", Value::Num(n as f64))?;
+            return Ok(Value::Num(n as f64));
+        }
+        with_array(i, &t, |arr| {
+            arr.splice(0..0, a);
+            Value::Num(arr.len() as f64)
+        })
+    });
     def(i, &ap, "slice", |i, t, a| {
+        if matches!(t, Value::Obj(ref o) if matches!(o.borrow().kind, Kind::Plain)) {
+            // An array-like: read just the slice (its length can pass 2^32).
+            let len = like_len(i, &t)?;
+            let s = rel_big(int_arg(i, &a, 0, 0.0)?, len);
+            let e = rel_big(int_arg(i, &a, 1, len as f64)?, len);
+            let mut out = Vec::new();
+            for k in s..e.max(s).min(s + 10_000_000) {
+                out.push(i.get(&t, &k.to_string())?);
+            }
+            return Ok(i.array(out));
+        }
         let v = items(i, &t)?;
         let s = rel(int_arg(i, &a, 0, 0.0)?, v.len());
         let e = rel(int_arg(i, &a, 1, v.len() as f64)?, v.len());
-        Ok(i.array(if s < e { v[s..e].to_vec() } else { Vec::new() }))
+        let out = if s < e { v[s..e].to_vec() } else { Vec::new() };
+        let n = out.len();
+        species_result(i, &t, out, n, true)
     });
     def(i, &ap, "splice", |i, t, a| {
+        if generic_like(&t) {
+            // The new length is checked before anything is read or written.
+            let len = like_len(i, &t)?;
+            let s = rel_big(int_arg(i, &a, 0, 0.0)?, len);
+            let count = match a.len() {
+                0 => 0,
+                1 => len - s,
+                _ => (int_arg(i, &a, 1, 0.0)?.max(0.0) as usize).min(len - s),
+            };
+            if (len - count) as f64 + a.len().saturating_sub(2) as f64 > MAX_SAFE {
+                return i.throw("TypeError", "the result would be longer than the largest array-like");
+            }
+        }
         let len = items(i, &t)?.len();
         let s = rel(int_arg(i, &a, 0, 0.0)?, len);
         let count = if a.len() < 2 { len - s } else { (int_arg(i, &a, 1, 0.0)?.max(0.0) as usize).min(len - s) };
         let insert: Vec<Value> = a.into_iter().skip(2).collect();
         let removed = with_array(i, &t, |arr| arr.splice(s..s + count, insert).collect::<Vec<_>>())?;
-        Ok(i.array(removed))
+        species_result(i, &t, removed, count, true)
     });
     def(i, &ap, "concat", |i, t, a| {
-        let mut v = items(i, &t)?;
-        for x in a {
-            match &x {
-                Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)) => v.extend(items(i, &x)?),
-                _ => v.push(x),
+        let mut v = Vec::new();
+        let this = match &t {
+            Value::Undefined | Value::Null => return i.throw("TypeError", "Array.prototype.concat called on null or undefined"),
+            Value::Obj(_) => t.clone(),
+            p => i.to_object(p)?,
+        };
+        for x in std::iter::once(this).chain(a) {
+            // Spread when [Symbol.isConcatSpreadable] says so, else when it's an array.
+            let spread = match &x {
+                Value::Obj(o) => {
+                    let s = i.get(&x, "\0@isConcatSpreadable")?;
+                    if matches!(s, Value::Undefined) {
+                        matches!(o.borrow().kind, Kind::Array(_)) || matches!(Interp::proxy_parts(&x), Some((Value::Obj(p), _)) if matches!(p.borrow().kind, Kind::Array(_)))
+                    } else {
+                        Interp::truthy(&s)
+                    }
+                }
+                _ => false,
+            };
+            if spread {
+                v.extend(items(i, &x)?);
+            } else {
+                v.push(x);
             }
         }
-        Ok(i.array(v))
+        species_result(i, &t, v, 0, true)
     });
     def(i, &ap, "join", |i, t, a| {
         let sep = match arg(&a, 0) {
@@ -1079,14 +1429,59 @@ pub fn install(i: &mut Interp) {
         with_array(i, &t, |arr| arr.reverse())?;
         Ok(t)
     });
+    // indexOf, lastIndexOf and includes: on an array-like, look at just the
+    // indices asked about; an empty one never reads `fromIndex`.
+    fn generic_like(t: &Value) -> bool {
+        matches!(t, Value::Obj(o) if matches!(o.borrow().kind, Kind::Plain))
+    }
     def(i, &ap, "indexOf", |i, t, a| {
-        let v = items(i, &t)?;
         let x = arg(&a, 0);
+        if generic_like(&t) {
+            let len = like_len(i, &t)?;
+            if len == 0 {
+                return Ok(Value::Num(-1.0));
+            }
+            let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
+            for k in s..len.min(s + 10_000_000) {
+                let key = k.to_string();
+                if i.has(&t, &key)? && Interp::strict_eq(&i.get(&t, &key)?, &x) {
+                    return Ok(Value::Num(k as f64));
+                }
+            }
+            return Ok(Value::Num(-1.0));
+        }
+        let v = items(i, &t)?;
+        if v.is_empty() {
+            return Ok(Value::Num(-1.0));
+        }
         let s = rel(int_arg(i, &a, 1, 0.0)?, v.len());
         Ok(Value::Num(v[s..].iter().position(|y| Interp::strict_eq(&x, y)).map(|p| (p + s) as f64).unwrap_or(-1.0)))
     });
     def(i, &ap, "lastIndexOf", |i, t, a| {
+        if generic_like(&t) {
+            let x = arg(&a, 0);
+            let len = like_len(i, &t)?;
+            if len == 0 {
+                return Ok(Value::Num(-1.0));
+            }
+            let n = if a.len() > 1 { int_arg(i, &a, 1, 0.0)? } else { len as f64 - 1.0 };
+            let start = if n < 0.0 { len as f64 + n } else { n.min(len as f64 - 1.0) };
+            if start < 0.0 {
+                return Ok(Value::Num(-1.0));
+            }
+            let start = start as usize;
+            for k in (start.saturating_sub(10_000_000)..=start).rev() {
+                let key = k.to_string();
+                if i.has(&t, &key)? && Interp::strict_eq(&i.get(&t, &key)?, &x) {
+                    return Ok(Value::Num(k as f64));
+                }
+            }
+            return Ok(Value::Num(-1.0));
+        }
         let v = items(i, &t)?;
+        if v.is_empty() {
+            return Ok(Value::Num(-1.0));
+        }
         let x = arg(&a, 0);
         let n = if a.len() > 1 { int_arg(i, &a, 1, 0.0)? } else { v.len() as f64 - 1.0 };
         let k = if n < 0.0 { v.len() as f64 + n } else { n.min(v.len() as f64 - 1.0) };
@@ -1096,8 +1491,24 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Num(v[..=k as usize].iter().rposition(|y| Interp::strict_eq(&x, y)).map(|p| p as f64).unwrap_or(-1.0)))
     });
     def(i, &ap, "includes", |i, t, a| {
-        let v = items(i, &t)?;
         let x = arg(&a, 0);
+        if generic_like(&t) {
+            let len = like_len(i, &t)?;
+            if len == 0 {
+                return Ok(Value::Bool(false));
+            }
+            let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
+            for k in s..len.min(s + 10_000_000) {
+                if Interp::same_value_zero(&i.get(&t, &k.to_string())?, &x) {
+                    return Ok(Value::Bool(true));
+                }
+            }
+            return Ok(Value::Bool(false));
+        }
+        let v = items(i, &t)?;
+        if v.is_empty() {
+            return Ok(Value::Bool(false));
+        }
         let s = rel(int_arg(i, &a, 1, 0.0)?, v.len());
         Ok(Value::Bool(v[s..].iter().any(|y| Interp::same_value_zero(&x, y))))
     });
@@ -1130,6 +1541,34 @@ pub fn install(i: &mut Interp) {
         Ok(i.array(v))
     });
     def(i, &ap, "toSpliced", |i, t, a| {
+        if generic_like(&t) {
+            // An array-like: lengths are checked first, then only the kept
+            // elements are read.
+            let len = like_len(i, &t)?;
+            let s = rel_big(int_arg(i, &a, 0, 0.0)?, len);
+            let count = match a.len() {
+                0 => 0,
+                1 => len - s,
+                _ => (int_arg(i, &a, 1, 0.0)?.max(0.0) as usize).min(len - s),
+            };
+            let insert: Vec<Value> = a.into_iter().skip(2).collect();
+            let new_len = (len - count) as f64 + insert.len() as f64;
+            if new_len > MAX_SAFE {
+                return i.throw("TypeError", "the result would be longer than the largest array-like");
+            }
+            if new_len > u32::MAX as f64 {
+                return i.throw("RangeError", "invalid array length");
+            }
+            let mut out = Vec::with_capacity(new_len as usize);
+            for k in 0..s {
+                out.push(i.get(&t, &k.to_string())?);
+            }
+            out.extend(insert);
+            for k in s + count..len {
+                out.push(i.get(&t, &k.to_string())?);
+            }
+            return Ok(i.array(out));
+        }
         let mut v = items(i, &t)?;
         let len = v.len();
         let s = rel(int_arg(i, &a, 0, 0.0)?, len);
@@ -1197,7 +1636,8 @@ pub fn install(i: &mut Interp) {
             out.push(r);
             Ok(true)
         })?;
-        Ok(i.array(out))
+        let n = out.len();
+        species_result(i, &t, out, n, false)
     });
     def(i, &ap, "filter", |i, t, a| {
         let mut out = Vec::new();
@@ -1207,7 +1647,7 @@ pub fn install(i: &mut Interp) {
             }
             Ok(true)
         })?;
-        Ok(i.array(out))
+        species_result(i, &t, out, 0, false)
     });
     def(i, &ap, "find", |i, t, a| {
         let mut found = Value::Undefined;
@@ -1287,6 +1727,30 @@ pub fn install(i: &mut Interp) {
         });
     }
     def(i, &ap, "sort", |i, t, a| {
+        let cmp = arg(&a, 0);
+        if !matches!(cmp, Value::Undefined) && !Interp::is_callable(&cmp) {
+            return i.throw("TypeError", "The comparison function must be either a function or undefined");
+        }
+        let t = match &t {
+            Value::Undefined | Value::Null => return i.throw("TypeError", "Array.prototype.sort called on null or undefined"),
+            Value::Obj(_) => t.clone(),
+            p => i.to_object(p)?,
+        };
+        // Fewer than two elements: nothing to compare, nothing read.
+        let len = match &t {
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Array(v) => Some(v.len()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let len = match len {
+            Some(n) => n,
+            None => like_len(i, &t)?,
+        };
+        if len < 2 {
+            return Ok(t);
+        }
         let mut v = items(i, &t)?;
         sort_values(i, &mut v, &arg(&a, 0))?;
         with_array(i, &t, |arr| *arr = v)?;
@@ -1294,6 +1758,15 @@ pub fn install(i: &mut Interp) {
     });
     def(i, &ap, "fill", |i, t, a| {
         let x = arg(&a, 0);
+        if generic_like(&t) {
+            let len = like_len(i, &t)?;
+            let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
+            let e = rel_big(int_arg(i, &a, 2, len as f64)?, len);
+            for k in s..e.max(s).min(s + 10_000_000) {
+                put(i, &t, &k.to_string(), x.clone())?;
+            }
+            return Ok(t);
+        }
         let len = items(i, &t)?.len();
         let s = rel(int_arg(i, &a, 1, 0.0)?, len);
         let e = rel(int_arg(i, &a, 2, len as f64)?, len);
@@ -1325,7 +1798,7 @@ pub fn install(i: &mut Interp) {
         let d = int_arg(i, &a, 0, 1.0)?;
         let mut out = Vec::new();
         flat(i, v, d, &mut out)?;
-        Ok(i.array(out))
+        species_result(i, &t, out, 0, false)
     });
     def(i, &ap, "flatMap", |i, t, a| {
         let mut out = Vec::new();
@@ -1336,7 +1809,7 @@ pub fn install(i: &mut Interp) {
             }
             Ok(true)
         })?;
-        Ok(i.array(out))
+        species_result(i, &t, out, 0, false)
     });
     def(i, &ap, "keys", |i, t, _a| {
         let n = items(i, &t)?.len();
@@ -1354,7 +1827,32 @@ pub fn install(i: &mut Interp) {
 
     // ---------------------------------------------------------- String
     let sp = i.string_proto.clone();
-    let string = ctor(i, "String", &sp, |i, _t, a| Ok(Value::Str(if a.is_empty() { "".into() } else { i.to_str(&a[0])? })));
+    // String(symbol) describes it (the one conversion of a symbol to a string that doesn't throw).
+    let string = ctor(i, "String", &sp, |i, t, a| {
+        let is_new = matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some());
+        Ok(Value::Str(match a.first() {
+            None => "".into(),
+            Some(Value::Str(s)) if s.starts_with("\0@") && !is_new => format!("Symbol({})", crate::promise::symbol_description(s).unwrap_or_default()).into(),
+            Some(v) => i.to_str(v)?,
+        }))
+    });
+    // Annex B's HTML methods ("a".bold() and the like).
+    for (name, tag, attr) in [("anchor", "a", "name"), ("big", "big", ""), ("blink", "blink", ""), ("bold", "b", ""), ("fixed", "tt", ""), ("fontcolor", "font", "color"), ("fontsize", "font", "size"), ("italics", "i", ""), ("link", "a", "href"), ("small", "small", ""), ("strike", "strike", ""), ("sub", "sub", ""), ("sup", "sup", "")] {
+        def(i, &sp, name, move |i, t, a| {
+            if matches!(t, Value::Undefined | Value::Null) {
+                return i.throw("TypeError", &format!("String.prototype.{name} called on null or undefined"));
+            }
+            let s = i.to_str(&t)?;
+            let open = if attr.is_empty() {
+                format!("<{tag}>")
+            } else {
+                let v = i.to_str(&arg(&a, 0))?;
+                format!("<{tag} {attr}=\"{}\">", v.replace('"', "&quot;"))
+            };
+            Ok(Value::Str(format!("{open}{s}</{tag}>").into()))
+        });
+        sp.borrow_mut().set_enumerable(name, false);
+    }
     def(i, &string, "fromCharCode", |i, _t, a| {
         let units: Vec<u16> = a.iter().map(|v| i.to_number(v).map(|n| n as u32 as u16)).collect::<Res<_>>()?;
         Ok(Value::Str(String::from_utf16_lossy(&units).into()))
@@ -1448,7 +1946,7 @@ pub fn install(i: &mut Interp) {
     def(i, &sp, "includes", move |i, t, a| {
         let s = this_str(i, &t)?;
         let nv = arg(&a, 0);
-        if crate::regexp::regex_of(&nv).is_some() {
+        if crate::regexp::is_regexp(i, &nv)? {
             return i.throw("TypeError", "the first argument to includes can't be a regular expression");
         }
         let n = i.to_str(&nv)?;
@@ -1457,12 +1955,18 @@ pub fn install(i: &mut Interp) {
     });
     def(i, &sp, "startsWith", move |i, t, a| {
         let s = this_str(i, &t)?;
+        if crate::regexp::is_regexp(i, &arg(&a, 0))? {
+            return i.throw("TypeError", "the first argument to startsWith can't be a regular expression");
+        }
         let n = i.to_str(&arg(&a, 0))?;
         let from = pos_arg(i, &a, 1, 0.0, utf16_len(&s))?;
         Ok(Value::Bool(s[byte_at16(&s, from)..].starts_with(&*n)))
     });
     def(i, &sp, "endsWith", move |i, t, a| {
         let s = this_str(i, &t)?;
+        if crate::regexp::is_regexp(i, &arg(&a, 0))? {
+            return i.throw("TypeError", "the first argument to endsWith can't be a regular expression");
+        }
         let n = i.to_str(&arg(&a, 0))?;
         let len = utf16_len(&s);
         let end = pos_arg(i, &a, 1, len as f64, len)?;
@@ -1492,8 +1996,8 @@ pub fn install(i: &mut Interp) {
     def(i, &sp, "toLowerCase", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.to_lowercase().into())));
     def(i, &sp, "toLocaleUpperCase", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.to_uppercase().into())));
     def(i, &sp, "toLocaleLowerCase", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.to_lowercase().into())));
-    def(i, &sp, "trim", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim().into())));
-    def(i, &sp, "trimStart", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim_start().into())));
+    def(i, &sp, "trim", |i, t, _a| Ok(Value::Str(crate::interp::js_trim(&this_str(i, &t)?).into())));
+    def(i, &sp, "trimStart", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim_start_matches(crate::interp::is_js_space).into())));
     def(i, &sp, "normalize", |i, t, a| {
         let s = this_str(i, &t)?;
         let form = if matches!(arg(&a, 0), Value::Undefined) { "NFC".into() } else { i.to_str(&arg(&a, 0))? };
@@ -1512,7 +2016,7 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Bool(true))
     });
     def(i, &sp, "toWellFormed", |i, t, _a| Ok(Value::Str(this_str(i, &t)?)));
-    def(i, &sp, "trimEnd", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim_end().into())));
+    def(i, &sp, "trimEnd", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim_end_matches(crate::interp::is_js_space).into())));
     for (name, start) in [("padStart", true), ("padEnd", false)] {
         def(i, &sp, name, move |i, t, a| {
             let s = this_str(i, &t)?;
@@ -1659,8 +2163,49 @@ pub fn install(i: &mut Interp) {
     };
     def(i, &np, "toFixed", move |i, t, a| {
         let n = this_num(i, &t)?;
-        let d = int_arg(i, &a, 0, 0.0)?.clamp(0.0, 100.0) as usize;
-        Ok(Value::Str(if n.abs() >= 1e21 || !n.is_finite() { num_to_string(n) } else { to_fixed(n, d) }.into()))
+        let d = int_arg(i, &a, 0, 0.0)?;
+        if !(0.0..=100.0).contains(&d) {
+            return i.throw("RangeError", "toFixed() digits argument must be between 0 and 100");
+        }
+        Ok(Value::Str(if n.abs() >= 1e21 || !n.is_finite() { num_to_string(n) } else { to_fixed(n, d as usize) }.into()))
+    });
+    def(i, &np, "toExponential", move |i, t, a| {
+        let n = this_num(i, &t)?;
+        let f = int_arg(i, &a, 0, 0.0)?;
+        if !n.is_finite() {
+            return Ok(Value::Str(num_to_string(n).into()));
+        }
+        if !(0.0..=100.0).contains(&f) {
+            return i.throw("RangeError", "toExponential() argument must be between 0 and 100");
+        }
+        let (digits, e) = if matches!(arg(&a, 0), Value::Undefined) { shortest_digits(n) } else { sig_digits(n, f as usize + 1) };
+        Ok(Value::Str(exponential(n, &digits, e).into()))
+    });
+    def(i, &np, "toPrecision", move |i, t, a| {
+        let n = this_num(i, &t)?;
+        if matches!(arg(&a, 0), Value::Undefined) {
+            return Ok(Value::Str(num_to_string(n).into()));
+        }
+        let p = int_arg(i, &a, 0, 0.0)?;
+        if !n.is_finite() {
+            return Ok(Value::Str(num_to_string(n).into()));
+        }
+        if !(1.0..=100.0).contains(&p) {
+            return i.throw("RangeError", "toPrecision() argument must be between 1 and 100");
+        }
+        let p = p as usize;
+        let (digits, e) = sig_digits(n, p);
+        if e < -6 || e >= p as i32 {
+            return Ok(Value::Str(exponential(n, &digits, e).into()));
+        }
+        let ds: String = digits.iter().map(|d| (b'0' + d) as char).collect();
+        let body = if e >= 0 {
+            let (int, frac) = ds.split_at(e as usize + 1);
+            if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") }
+        } else {
+            format!("0.{}{ds}", "0".repeat((-(e + 1)) as usize))
+        };
+        Ok(Value::Str(if n < 0.0 { format!("-{body}") } else { body }.into()))
     });
     def(i, &np, "toString", move |i, t, a| {
         let n = this_num(i, &t)?;
@@ -1774,9 +2319,11 @@ pub fn install(i: &mut Interp) {
 
     let parse_int = i.native(|i, _t, a| {
         let s = i.to_str(&arg(&a, 0))?;
-        let mut t = s.trim();
+        let mut t = crate::interp::js_trim(&s);
         let neg = t.starts_with('-');
-        t = t.trim_start_matches(['-', '+']);
+        if t.starts_with(['-', '+']) {
+            t = &t[1..];
+        }
         let mut radix = int_arg(i, &a, 1, 0.0)? as u32;
         if (radix == 0 || radix == 16) && (t.starts_with("0x") || t.starts_with("0X")) {
             t = &t[2..];
@@ -1800,7 +2347,7 @@ pub fn install(i: &mut Interp) {
     });
     let parse_float = i.native(|i, _t, a| {
         let s = i.to_str(&arg(&a, 0))?;
-        let t = s.trim_start();
+        let t = s.trim_start_matches(crate::interp::is_js_space);
         if t.starts_with("Infinity") || t.starts_with("+Infinity") {
             return Ok(Value::Num(f64::INFINITY));
         }
@@ -1902,12 +2449,20 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Num(m))
     });
     def(i, mo, "hypot", |i, _t, a| {
-        let mut s = 0.0;
-        for v in &a {
-            let n = i.to_number(v)?;
-            s += n * n;
+        // Infinity wins over NaN; scaled by the largest so big values don't overflow.
+        let ns = a.iter().map(|v| i.to_number(v)).collect::<Res<Vec<f64>>>()?;
+        if ns.iter().any(|n| n.is_infinite()) {
+            return Ok(Value::Num(f64::INFINITY));
         }
-        Ok(Value::Num(s.sqrt()))
+        if ns.iter().any(|n| n.is_nan()) {
+            return Ok(Value::Num(f64::NAN));
+        }
+        let big = ns.iter().fold(0.0f64, |m, n| m.max(n.abs()));
+        if big == 0.0 {
+            return Ok(Value::Num(0.0));
+        }
+        let s: f64 = ns.iter().map(|n| (n / big) * (n / big)).sum();
+        Ok(Value::Num(big * s.sqrt()))
     });
     let seed = Rc::new(std::cell::Cell::new(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(88172645463325252) | 1,
@@ -1945,8 +2500,11 @@ pub fn install(i: &mut Interp) {
         if !Interp::is_callable(&reviver) {
             return Ok(v);
         }
-        /// The reviver walk: children first, then the holder's own key.
-        fn walk(i: &mut Interp, reviver: &Value, holder: &Value, key: Rc<str>) -> Res<Value> {
+        use volant_core::json::Source;
+        /// The reviver walk: children first, then the holder's own key. Each
+        /// call gets a context whose `source` is a primitive's text, while
+        /// the value is still the one parsed from it.
+        fn walk(i: &mut Interp, reviver: &Value, holder: &Value, key: Rc<str>, src: Option<&Source>, text: &str) -> Res<Value> {
             let v = i.get(holder, &key)?;
             if let Value::Obj(o) = &v {
                 let len = match &o.borrow().kind {
@@ -1958,7 +2516,12 @@ pub fn install(i: &mut Interp) {
                     None => i.keys_of(&v)?,
                 };
                 for k in keys {
-                    let nv = walk(i, reviver, &v, k.clone())?;
+                    let child = match (src, len) {
+                        (Some(Source::Arr(a)), Some(_)) => k.parse::<usize>().ok().and_then(|n| a.get(n)),
+                        (Some(Source::Obj(kv)), None) => kv.iter().rev().find(|(name, _)| **name == *k).map(|(_, s)| s),
+                        _ => None,
+                    };
+                    let nv = walk(i, reviver, &v, k.clone(), child, text)?;
                     if matches!(nv, Value::Undefined) {
                         i.delete_property(&v, &k)?;
                     } else {
@@ -1966,11 +2529,25 @@ pub fn install(i: &mut Interp) {
                     }
                 }
             }
-            i.call(reviver, holder.clone(), vec![Value::Str(key), v])
+            let context = i.obj(Kind::Plain);
+            if let Some(Source::Prim(r)) = src {
+                if !matches!(v, Value::Obj(_)) {
+                    let slice = &text[r.clone()];
+                    let same = volant_core::json::parse(slice).is_some_and(|p| {
+                        let parsed = from_json(i, &p);
+                        Interp::same_value(&parsed, &v)
+                    });
+                    if same {
+                        i.set(&context, "source", Value::Str(slice.into()))?;
+                    }
+                }
+            }
+            i.call(reviver, holder.clone(), vec![Value::Str(key), v, context])
         }
+        let sources = volant_core::json::parse_sources(&s);
         let root = i.obj(Kind::Plain);
         i.set(&root, "", v)?;
-        walk(i, &reviver, &root, "".into())
+        walk(i, &reviver, &root, "".into(), sources.as_ref(), &s)
     });
     jo.borrow_mut().set_own("\0@toStringTag", Value::Str("JSON".into()));
     global(i, "JSON", json);
@@ -1980,11 +2557,14 @@ pub fn install(i: &mut Interp) {
     ep.borrow_mut().set_own("name", Value::Str("Error".into()));
     ep.borrow_mut().set_own("message", Value::Str("".into()));
     def(i, &ep, "toString", |i, t, _a| {
+        if !matches!(t, Value::Obj(_)) {
+            return i.throw("TypeError", "Error.prototype.toString called on a non-object");
+        }
         let n = i.get(&t, "name")?;
-        let n = i.to_str(&n)?;
+        let n: Rc<str> = if matches!(n, Value::Undefined) { "Error".into() } else { i.to_str(&n)? };
         let m = i.get(&t, "message")?;
-        let m = i.to_str(&m)?;
-        Ok(Value::Str(if m.is_empty() { n.to_string() } else { format!("{n}: {m}") }.into()))
+        let m: Rc<str> = if matches!(m, Value::Undefined) { "".into() } else { i.to_str(&m)? };
+        Ok(Value::Str(if m.is_empty() { n.to_string() } else if n.is_empty() { m.to_string() } else { format!("{n}: {m}") }.into()))
     });
     let mut error_ctor: Option<Obj> = None;
     for name in ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError"] {
@@ -2019,6 +2599,10 @@ pub fn install(i: &mut Interp) {
             None => error_ctor = Some(made),
             Some(base) => made.borrow_mut().proto = Some(base.clone()),
         }
+    }
+    // Error.isError(v): whether v was made as an error (not just inherits from one).
+    if let Some(base) = &error_ctor {
+        def(i, base, "isError", |_i, _t, a| Ok(Value::Bool(matches!(arg(&a, 0), Value::Obj(o) if matches!(o.borrow().kind, Kind::Error)))));
     }
 
     // ---------------------------------------------------------- Map, Set
@@ -2240,7 +2824,35 @@ pub fn install(i: &mut Interp) {
     };
     def(i, &dp, "getTime", move |i, t, _a| Ok(Value::Num(this_time(i, &t)?)));
     def(i, &dp, "valueOf", move |i, t, _a| Ok(Value::Num(this_time(i, &t)?)));
-    def(i, &dp, "toISOString", move |i, t, _a| Ok(Value::Str(date_string(this_time(i, &t)?).into())));
+    // Date.prototype[Symbol.toPrimitive](hint): "default" counts as "string" for dates.
+    def(i, &dp, "\0@toPrimitive", |i, t, a| {
+        if !matches!(t, Value::Obj(_)) {
+            return i.throw("TypeError", "Date.prototype[Symbol.toPrimitive] called on a non-object");
+        }
+        let number = match &arg(&a, 0) {
+            Value::Str(h) if &**h == "number" => true,
+            Value::Str(h) if &**h == "string" || &**h == "default" => false,
+            _ => return i.throw("TypeError", "invalid hint"),
+        };
+        if let Value::Obj(o) = &t {
+            if let Kind::Date(ms) = &o.borrow().kind {
+                return Ok(if number { Value::Num(*ms) } else { Value::Str(human(*ms, 0).into()) });
+            }
+        }
+        i.ordinary_to_primitive(&t, number)
+    });
+    if let Some(Slot::Data(Value::Obj(f))) = dp.borrow().get_own("\0@toPrimitive") {
+        f.borrow_mut().set_hidden("name", Value::Str("[Symbol.toPrimitive]".into()));
+        f.borrow_mut().set_hidden("length", Value::Num(1.0));
+    }
+    dp.borrow_mut().set_enumerable("\0@toPrimitive", false);
+    def(i, &dp, "toISOString", move |i, t, _a| {
+        let ms = this_time(i, &t)?;
+        if !ms.is_finite() {
+            return i.throw("RangeError", "Invalid time value");
+        }
+        Ok(Value::Str(date_string(ms).into()))
+    });
     def(i, &dp, "getTimezoneOffset", move |i, t, _a| {
         let ms = this_time(i, &t)?;
         Ok(Value::Num(if ms.is_nan() { f64::NAN } else { -crate::tz::local_offset(ms) / 60_000.0 + 0.0 }))
@@ -2259,7 +2871,19 @@ pub fn install(i: &mut Interp) {
         let f = i.get(&t, "setFullYear")?;
         i.call(&f, t, vec![Value::Num(y)])
     });
-    def(i, &dp, "toJSON", move |i, t, _a| Ok(Value::Str(date_string(this_time(i, &t)?).into())));
+    // Generic: anything with a toISOString, and null for an invalid date.
+    def(i, &dp, "toJSON", move |i, t, _a| {
+        let o = i.to_object(&t)?;
+        let tv = i.to_primitive(&o, true)?;
+        if matches!(tv, Value::Num(n) if !n.is_finite()) {
+            return Ok(Value::Null);
+        }
+        let f = i.get(&o, "toISOString")?;
+        if !Interp::is_callable(&f) {
+            return i.throw("TypeError", "toISOString is not a function");
+        }
+        i.call(&f, o, vec![])
+    });
     for (name, field) in [("FullYear", 0usize), ("Month", 1), ("Date", 2), ("Hours", 3), ("Minutes", 4), ("Seconds", 5), ("Milliseconds", 6), ("Day", 7)] {
         for (n, utc) in [(format!("getUTC{name}"), true), (format!("get{name}"), false)] {
             def(i, &dp, &n, move |i, t, _a| {
@@ -2333,12 +2957,97 @@ pub fn install(i: &mut Interp) {
         structured_clone(i, &arg(&a, 0), &mut memo)
     });
     global(i, "structuredClone", structured);
-    for (name, base) in [("WeakMap", "Map"), ("WeakSet", "Set"), ("WeakRef", "Object")] {
-        let v = i.global_obj.borrow().get_own(base).and_then(|s| if let Slot::Data(v) = s { Some(v.clone()) } else { None });
-        if let Some(v) = v {
-            global(i, name, v);
-        }
+    // WeakMap and WeakSet: their own constructors and prototypes (scripts that
+    // patch one mustn't reach Map or Set), keyed by objects and symbols only.
+    // Entries are held strongly; nothing can observe the difference.
+    fn weak_key(v: &Value) -> bool {
+        matches!(v, Value::Obj(_)) || matches!(v, Value::Str(s) if s.starts_with("\0@"))
     }
+    fn weak_op<T>(i: &Interp, t: &Value, map: bool, f: impl FnOnce(&mut crate::table::Table) -> T) -> Res<T> {
+        if let Value::Obj(o) = t {
+            match &mut o.borrow_mut().kind {
+                Kind::Map(m) if map => return Ok(f(m)),
+                Kind::Set(s) if !map => return Ok(f(s)),
+                _ => {}
+            }
+        }
+        i.throw("TypeError", if map { "not a WeakMap" } else { "not a WeakSet" })
+    }
+    let op = i.object_proto.clone();
+    let wmp = Rc::new(std::cell::RefCell::new(crate::interp::Object::new(Some(op.clone()), Kind::Plain)));
+    let wsp = Rc::new(std::cell::RefCell::new(crate::interp::Object::new(Some(op), Kind::Plain)));
+    wmp.borrow_mut().set_own("\0@toStringTag", Value::Str("WeakMap".into()));
+    wsp.borrow_mut().set_own("\0@toStringTag", Value::Str("WeakSet".into()));
+    let wm_proto = wmp.clone();
+    ctor(i, "WeakMap", &wmp, move |i, _t, a| {
+        let m = i.obj(Kind::Map(Default::default()));
+        if let Value::Obj(o) = &m {
+            o.borrow_mut().proto = Some(wm_proto.clone());
+        }
+        if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
+            let set = i.get(&m, "set")?;
+            for pair in i.iterate(&arg(&a, 0))? {
+                let k = i.get(&pair, "0")?;
+                let v = i.get(&pair, "1")?;
+                i.call(&set, m.clone(), vec![k, v])?;
+            }
+        }
+        Ok(m)
+    });
+    def(i, &wmp, "get", |i, t, a| {
+        let k = arg(&a, 0);
+        weak_op(i, &t, true, |m| m.get(&k).cloned().unwrap_or(Value::Undefined))
+    });
+    def(i, &wmp, "set", |i, t, a| {
+        let (k, v) = (arg(&a, 0), arg(&a, 1));
+        if !weak_key(&k) {
+            return i.throw("TypeError", "WeakMap keys must be objects or symbols");
+        }
+        weak_op(i, &t, true, |m| m.set(k, v))?;
+        Ok(t)
+    });
+    def(i, &wmp, "has", |i, t, a| {
+        let k = arg(&a, 0);
+        weak_op(i, &t, true, |m| Value::Bool(m.has(&k)))
+    });
+    def(i, &wmp, "delete", |i, t, a| {
+        let k = arg(&a, 0);
+        weak_op(i, &t, true, |m| Value::Bool(m.delete(&k)))
+    });
+    let ws_proto = wsp.clone();
+    ctor(i, "WeakSet", &wsp, move |i, _t, a| {
+        let s = i.obj(Kind::Set(Default::default()));
+        if let Value::Obj(o) = &s {
+            o.borrow_mut().proto = Some(ws_proto.clone());
+        }
+        if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
+            let add = i.get(&s, "add")?;
+            for v in i.iterate(&arg(&a, 0))? {
+                i.call(&add, s.clone(), vec![v])?;
+            }
+        }
+        Ok(s)
+    });
+    def(i, &wsp, "add", |i, t, a| {
+        let v = arg(&a, 0);
+        if !weak_key(&v) {
+            return i.throw("TypeError", "WeakSet values must be objects or symbols");
+        }
+        weak_op(i, &t, false, |s| {
+            if !s.has(&v) {
+                s.set(v, Value::Undefined)
+            }
+        })?;
+        Ok(t)
+    });
+    def(i, &wsp, "has", |i, t, a| {
+        let v = arg(&a, 0);
+        weak_op(i, &t, false, |s| Value::Bool(s.has(&v)))
+    });
+    def(i, &wsp, "delete", |i, t, a| {
+        let v = arg(&a, 0);
+        weak_op(i, &t, false, |s| Value::Bool(s.delete(&v)))
+    });
 
     // Object.groupBy and Map.groupBy (ES2024).
     fn group(i: &mut Interp, a: &[Value]) -> Res<Vec<(Value, Vec<Value>)>> {
@@ -2383,14 +3092,188 @@ pub fn install(i: &mut Interp) {
         });
     }
 
+    // [Symbol.species] on the constructors installed after promise.rs's.
+    for name in ["RegExp", "ArrayBuffer", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"] {
+        let ctor = match i.global_obj.borrow().get_own(name) {
+            Some(Slot::Data(Value::Obj(c))) => c.clone(),
+            _ => continue,
+        };
+        if ctor.borrow().get_own("\0@species").is_some() {
+            continue;
+        }
+        let species = i.native(|_i, t, _a| Ok(t));
+        if let Value::Obj(f) = &species {
+            f.borrow_mut().set_hidden("name", Value::Str("get [Symbol.species]".into()));
+        }
+        ctor.borrow_mut().set_slot("\0@species", Slot::accessor(Some(species), None));
+        ctor.borrow_mut().set_enumerable("\0@species", false);
+    }
+
+    // Iterator helpers (map, filter, take, ..., Iterator.from and concat) are
+    // spec JS: their laziness and closing rules are all observable.
+    let iterator = i.global_obj.borrow().get_own("Iterator").and_then(|s| match s {
+        Slot::Data(v) => Some(v.clone()),
+        _ => None,
+    });
+    if let (Some(iterator), Ok(f)) = (iterator, i.run(include_str!("js/iterator_helpers.js"))) {
+        let ip = Value::Obj(i.iterator_proto.clone());
+        let _ = i.call(&f, Value::Undefined, vec![ip, iterator]);
+    }
+    // Map.prototype.size and Set.prototype.size: brand-checked getters (an
+    // instance's own `size` is answered before the prototype is reached).
+    for (proto, map) in [(i.map_proto.clone(), true), (i.set_proto.clone(), false)] {
+        let size = i.native(move |i, t, _a| {
+            if let Value::Obj(o) = &t {
+                match &o.borrow().kind {
+                    Kind::Map(m) if map => return Ok(Value::Num(m.len() as f64)),
+                    Kind::Set(s) if !map => return Ok(Value::Num(s.len() as f64)),
+                    _ => {}
+                }
+            }
+            i.throw("TypeError", if map { "Map.prototype.size called on an incompatible receiver" } else { "Set.prototype.size called on an incompatible receiver" })
+        });
+        if let Value::Obj(f) = &size {
+            f.borrow_mut().set_hidden("name", Value::Str("get size".into()));
+        }
+        proto.borrow_mut().set_slot("size", Slot::accessor(Some(size), None));
+        proto.borrow_mut().set_enumerable("size", false);
+    }
+    // Set methods and getOrInsert, likewise.
+    if let Ok(f) = i.run(include_str!("js/collections.js")) {
+        let _ = i.call(&f, Value::Undefined, vec![]);
+    }
+
     // Silence the unused-callable lint for Callable (used by interp's matches).
     let _ = |c: &Callable| matches!(c, Callable::Native(_));
     let _ = to_i32;
     let _ = str_to_number;
 }
 
+/// The spec's `length` for built-in functions (natives are made without one,
+/// and libraries check it when deciding whether a built-in is the real thing).
+#[rustfmt::skip]
+const LENGTHS: &[(&str, &str)] = &[
+    ("", "parseInt 2 parseFloat 1 isNaN 1 isFinite 1 encodeURIComponent 1 decodeURIComponent 1 encodeURI 1 decodeURI 1 escape 1 unescape 1 structuredClone 1 queueMicrotask 1 atob 1 btoa 1 setTimeout 1 setInterval 1 clearTimeout 0 clearInterval 0 \
+        Object 1 Function 1 Array 1 String 1 Number 1 Boolean 1 Symbol 0 Error 1 TypeError 1 RangeError 1 SyntaxError 1 ReferenceError 1 EvalError 1 URIError 1 AggregateError 2 \
+        Date 7 RegExp 2 Map 0 Set 0 WeakMap 0 WeakSet 0 Promise 1 Proxy 2 ArrayBuffer 1 DataView 1 BigInt 1"),
+    ("Object", "assign 2 create 2 defineProperty 3 defineProperties 2 entries 1 freeze 1 fromEntries 1 getOwnPropertyDescriptor 2 getOwnPropertyDescriptors 1 getOwnPropertyNames 1 getOwnPropertySymbols 1 getPrototypeOf 1 groupBy 2 hasOwn 2 is 2 isExtensible 1 isFrozen 1 isSealed 1 keys 1 preventExtensions 1 seal 1 setPrototypeOf 2 values 1"),
+    ("Object.prototype", "hasOwnProperty 1 isPrototypeOf 1 propertyIsEnumerable 1 toLocaleString 0 toString 0 valueOf 0 __defineGetter__ 2 __defineSetter__ 2 __lookupGetter__ 1 __lookupSetter__ 1"),
+    ("Function.prototype", "apply 2 bind 1 call 1 toString 0"),
+    ("Array", "from 1 isArray 1 of 0 fromAsync 1"),
+    ("Array.prototype", "at 1 concat 1 copyWithin 2 entries 0 every 1 fill 1 filter 1 find 1 findIndex 1 findLast 1 findLastIndex 1 flat 0 flatMap 1 forEach 1 includes 1 indexOf 1 join 1 keys 0 lastIndexOf 1 map 1 pop 0 push 1 reduce 1 reduceRight 1 reverse 0 shift 0 slice 2 some 1 sort 1 splice 2 toLocaleString 0 toReversed 0 toSorted 1 toSpliced 2 toString 0 unshift 1 values 0 with 2"),
+    ("String", "fromCharCode 1 fromCodePoint 1 raw 1"),
+    ("String.prototype", "at 1 charAt 1 charCodeAt 1 codePointAt 1 concat 1 endsWith 1 includes 1 indexOf 1 isWellFormed 0 lastIndexOf 1 localeCompare 1 match 1 matchAll 1 normalize 0 padEnd 1 padStart 1 repeat 1 replace 2 replaceAll 2 search 1 slice 2 split 2 startsWith 1 substr 2 substring 2 toLocaleLowerCase 0 toLocaleUpperCase 0 toLowerCase 0 toString 0 toUpperCase 0 toWellFormed 0 trim 0 trimEnd 0 trimStart 0 trimLeft 0 trimRight 0 valueOf 0 anchor 1 link 1"),
+    ("Number", "isFinite 1 isInteger 1 isNaN 1 isSafeInteger 1 parseFloat 1 parseInt 2"),
+    ("Number.prototype", "toExponential 1 toFixed 1 toLocaleString 0 toPrecision 1 toString 1 valueOf 0"),
+    ("Math", "abs 1 acos 1 acosh 1 asin 1 asinh 1 atan 1 atanh 1 atan2 2 cbrt 1 ceil 1 clz32 1 cos 1 cosh 1 exp 1 expm1 1 floor 1 fround 1 hypot 2 imul 2 log 1 log1p 1 log10 1 log2 1 max 2 min 2 pow 2 random 0 round 1 sign 1 sin 1 sinh 1 sqrt 1 tan 1 tanh 1 trunc 1"),
+    ("JSON", "parse 2 stringify 3"),
+    ("Promise", "all 1 allSettled 1 any 1 race 1 reject 1 resolve 1 withResolvers 0 try 1"),
+    ("Promise.prototype", "then 2 catch 1 finally 1"),
+    ("Map", "groupBy 2"),
+    ("Map.prototype", "clear 0 delete 1 entries 0 forEach 1 get 1 has 1 keys 0 set 2 values 0"),
+    ("Set.prototype", "add 1 clear 0 delete 1 entries 0 forEach 1 has 1 keys 0 values 0 union 1 intersection 1 difference 1 symmetricDifference 1 isSubsetOf 1 isSupersetOf 1 isDisjointFrom 1"),
+    ("WeakMap.prototype", "delete 1 get 1 has 1 set 2"),
+    ("WeakSet.prototype", "add 1 delete 1 has 1"),
+    ("Reflect", "apply 3 construct 2 defineProperty 3 deleteProperty 2 get 2 getOwnPropertyDescriptor 2 getPrototypeOf 1 has 2 isExtensible 1 ownKeys 1 preventExtensions 1 set 3 setPrototypeOf 2"),
+    ("RegExp.prototype", "exec 1 test 1 toString 0"),
+    ("Date", "UTC 7 now 0 parse 1"),
+    ("Date.prototype", "setDate 1 setFullYear 3 setHours 4 setMilliseconds 1 setMinutes 3 setMonth 2 setSeconds 2 setTime 1 setUTCDate 1 setUTCFullYear 3 setUTCHours 4 setUTCMilliseconds 1 setUTCMinutes 3 setUTCMonth 2 setUTCSeconds 2 toJSON 1"),
+    ("Symbol", "for 1 keyFor 1"),
+];
+
+pub fn native_lengths(i: &mut Interp) {
+    for (path, list) in LENGTHS {
+        let mut target = Value::Obj(i.global_obj.clone());
+        for part in path.split('.').filter(|p| !p.is_empty()) {
+            let next = match &target {
+                Value::Obj(o) => o.borrow().get_own(part).and_then(|s| if let Slot::Data(v) = s { Some(v.clone()) } else { None }),
+                _ => None,
+            };
+            match next {
+                Some(v) => target = v,
+                None => {
+                    target = Value::Undefined;
+                    break;
+                }
+            }
+        }
+        let Value::Obj(t) = target else { continue };
+        let mut words = list.split_whitespace();
+        while let (Some(name), Some(n)) = (words.next(), words.next()) {
+            let f = t.borrow().get_own(name).and_then(|s| if let Slot::Data(v) = s { Some(v.clone()) } else { None });
+            if let Some(Value::Obj(f)) = f {
+                let mut f = f.borrow_mut();
+                if matches!(f.kind, Kind::Function(Callable::Native(_))) && f.get_own("length").is_none() {
+                    f.set_hidden("length", Value::Num(n.parse().unwrap_or(0.0)));
+                }
+            }
+        }
+    }
+}
+
 /// `toFixed`: rounded half away from zero on the exact value, as the spec
 /// asks (Rust's formatting rounds ties to even).
+/// |n| to `count` significant digits, rounding a tie up (as toPrecision and
+/// toExponential do), and the decimal exponent of the first.
+fn sig_digits(n: f64, count: usize) -> (Vec<u8>, i32) {
+    if n == 0.0 {
+        return (vec![0; count], 0);
+    }
+    // Rust's `{:e}` with enough places is the exact binary value in decimal.
+    let exact = format!("{:.800e}", n.abs());
+    let (mant, exp) = exact.split_once('e').unwrap_or((&exact, "0"));
+    let mut e: i32 = exp.parse().unwrap_or(0);
+    let all: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let mut digits: Vec<u8> = all.iter().copied().take(count).collect();
+    digits.resize(count, 0);
+    if all.get(count).is_some_and(|&d| d >= 5) {
+        let mut k = count;
+        loop {
+            if k == 0 {
+                digits.insert(0, 1);
+                digits.truncate(count);
+                e += 1;
+                break;
+            }
+            k -= 1;
+            if digits[k] == 9 {
+                digits[k] = 0;
+            } else {
+                digits[k] += 1;
+                break;
+            }
+        }
+    }
+    (digits, e)
+}
+
+/// The fewest digits that read back as |n|, and the exponent of the first.
+fn shortest_digits(n: f64) -> (Vec<u8>, i32) {
+    if n == 0.0 {
+        return (vec![0], 0);
+    }
+    let s = format!("{:e}", n.abs());
+    let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+    (mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect(), exp.parse().unwrap_or(0))
+}
+
+/// `d.ddde+x`, as toExponential spells it.
+fn exponential(n: f64, digits: &[u8], e: i32) -> String {
+    let mut out = String::new();
+    if n < 0.0 {
+        out.push('-');
+    }
+    out.push((b'0' + digits[0]) as char);
+    if digits.len() > 1 {
+        out.push('.');
+        out.extend(digits[1..].iter().map(|d| (b'0' + d) as char));
+    }
+    out.push('e');
+    out.push(if e < 0 { '-' } else { '+' });
+    out.push_str(&e.abs().to_string());
+    out
+}
+
 fn to_fixed(n: f64, d: usize) -> String {
     let exact = format!("{:.*}", d + 30, n.abs());
     let (int, frac) = exact.split_once('.').unwrap_or((&exact, ""));

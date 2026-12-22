@@ -692,3 +692,13 @@ fn realms_keep_their_own_globals() {
     let v = i.run("[who(), frame.who(), frame.run('x + y'), typeof seen, frame.seen, x, y, [1].map(frame.who)[0]].join('|')").unwrap();
     assert_eq!(i.to_str(&v).unwrap().to_string(), "page|frame frame lex false|frameframe lex|undefined|frame|page|page lex|frame frame lex false");
 }
+
+#[test]
+fn library_modules_load() {
+    // The spec-JS parts of the library (iterator helpers, Set methods, the
+    // RegExp protocol): a module that fails to load would leave holes.
+    assert_eq!(
+        out("console.log(typeof Iterator.prototype.map, typeof Iterator.concat, typeof Set.prototype.union, typeof Map.prototype.getOrInsert, typeof RegExp.prototype[Symbol.split], [...new Set([1, 2]).union(new Set([3]))].join(), [1, 2, 3].values().filter(x => x & 1).toArray().join())"),
+        "function function function function function 1,2,3 1,3"
+    );
+}

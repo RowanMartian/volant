@@ -66,6 +66,22 @@ pub fn iterator_rest(o: &Obj) -> Option<Vec<Value>> {
     Some(rest)
 }
 
+/// A list iterator whose prototype is the `tag` one ("Map Iterator" and so
+/// on: same `next`, its own `Symbol.toStringTag`).
+pub fn make_iter_tagged(i: &Interp, items: Vec<Value>, tag: &str) -> Value {
+    let it = make_iter(i, items);
+    let proto = hidden(&i.list_iter_proto, &format!("\0{tag}"));
+    if let (Value::Obj(o), Some(Value::Obj(p))) = (&it, proto) {
+        o.borrow_mut().proto = Some(p);
+    }
+    it
+}
+
+/// One of our own list iterators (what `values()` and friends return).
+pub fn is_list_iter(o: &Obj) -> bool {
+    hidden(o, "\0items").is_some()
+}
+
 /// An iterator over `items` (what `values()`, `entries()` and friends return).
 pub fn make_iter(i: &Interp, items: Vec<Value>) -> Value {
     let it = i.obj(Kind::Plain);
@@ -451,8 +467,10 @@ pub fn install(i: &mut Interp) {
     });
     if let Value::Obj(so) = &symbol {
         let mut b = so.borrow_mut();
-        for name in ["iterator", "asyncIterator", "hasInstance", "toPrimitive", "toStringTag", "species", "match", "matchAll", "replace", "search", "split", "unscopables", "isConcatSpreadable"] {
-            b.set_own(name, Value::Str(format!("\0@{name}").into()));
+        for name in ["iterator", "asyncIterator", "hasInstance", "toPrimitive", "toStringTag", "species", "match", "matchAll", "replace", "search", "split", "unscopables", "isConcatSpreadable", "dispose", "asyncDispose"] {
+            b.set_hidden(name, Value::Str(format!("\0@{name}").into()));
+            b.set_readonly(name, true);
+            b.set_configurable(name, false);
         }
     }
     if let Value::Obj(so) = &symbol {
@@ -510,26 +528,38 @@ pub fn install(i: &mut Interp) {
         next_item(i, &o)
     });
     lp.borrow_mut().set_hidden("\0@toStringTag", Value::Str("Array Iterator".into()));
+    let next = match lp.borrow().get_own("next") {
+        Some(Slot::Data(v)) => v.clone(),
+        _ => Value::Undefined,
+    };
+    for tag in ["Map Iterator", "Set Iterator", "String Iterator", "RegExp String Iterator"] {
+        let p = Rc::new(std::cell::RefCell::new(crate::interp::Object::new(Some(ip.clone()), Kind::Plain)));
+        p.borrow_mut().set_hidden("next", next.clone());
+        p.borrow_mut().set_hidden("\0@toStringTag", Value::Str(tag.into()));
+        lp.borrow_mut().set_hidden(&format!("\0{tag}"), Value::Obj(p));
+    }
     // The global Iterator: its prototype is %IteratorPrototype% (where iterator helpers go).
-    let iterator = i.native(|i, _t, _a| i.throw("TypeError", "Iterator is an abstract class"));
+    // %Iterator% is abstract: `Iterator()` throws. (`new Iterator()` can't be told
+    // apart from a subclass's super() here, so it is let through.)
+    let iterator = i.native(|i, t, _a| {
+        if !matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
+            return i.throw("TypeError", "Iterator constructor requires 'new'");
+        }
+        Ok(t)
+    });
     if let Value::Obj(io) = &iterator {
         io.borrow_mut().set_hidden("prototype", Value::Obj(ip.clone()));
+        io.borrow_mut().set_readonly("prototype", true);
+        io.borrow_mut().set_configurable("prototype", false);
         io.borrow_mut().set_hidden("name", Value::Str("Iterator".into()));
-        def(i, io, "from", |i, _t, a| {
-            let v = arg(&a, 0);
-            let items = i.iterate(&v)?;
-            Ok(make_iter(i, items))
-        });
-        io.borrow_mut().set_enumerable("from", false);
     }
     ip.borrow_mut().set_hidden("constructor", iterator.clone());
-    i.global_obj.borrow_mut().set_hidden("Iterator", iterator);
+    ip.borrow_mut().set_hidden("\0@toStringTag", Value::Str("Iterator".into()));
+    i.global_obj.borrow_mut().set_hidden("Iterator", iterator.clone());
     lp.borrow_mut().set_enumerable("next", false);
     def(i, &ip, SYM_ITERATOR, |_i, t, _a| Ok(t));
-    def(i, &ip, "toArray", |i, t, _a| {
-        let o = this_obj(i, &t)?;
-        Ok(i.array(iterator_rest(&o).unwrap_or_default()))
-    });
+    // The helpers (map, filter, ..., Iterator.from) come from builtins'
+    // install_iterator_helpers, once WeakMap exists.
     let gp = i.generator_proto.clone();
     gp.borrow_mut().proto = Some(ip.clone());
     // An async generator's methods return promises of what the sync steps give.
@@ -569,6 +599,10 @@ pub fn install(i: &mut Interp) {
         let items = crate::builtins::items(i, &t)?;
         Ok(make_iter(i, items))
     });
+    if let Value::Obj(f) = &array_values {
+        f.borrow_mut().set_hidden("name", Value::Str("values".into()));
+        f.borrow_mut().set_hidden("length", Value::Num(0.0));
+    }
     ap.borrow_mut().set_own(SYM_ITERATOR, array_values.clone());
     ap.borrow_mut().set_own("values", array_values);
     def(i, &ap, "keys", |i, t, _a| {
@@ -583,9 +617,10 @@ pub fn install(i: &mut Interp) {
     let sp = i.string_proto.clone();
     def(i, &sp, SYM_ITERATOR, |i, t, _a| {
         let s = i.to_str(&t)?;
-        Ok(make_iter(i, s.chars().map(|c| Value::Str(c.to_string().into())).collect()))
+        Ok(make_iter_tagged(i, s.chars().map(|c| Value::Str(c.to_string().into())).collect(), "String Iterator"))
     });
     for proto in [i.map_proto.clone(), i.set_proto.clone()] {
+        let tag = if Rc::ptr_eq(&proto, &i.map_proto) { "Map Iterator" } else { "Set Iterator" };
         for name in ["keys", "values", "entries"] {
             let old = match proto.borrow().get_own(name) {
                 Some(Slot::Data(v)) => v.clone(),
@@ -594,7 +629,7 @@ pub fn install(i: &mut Interp) {
             def(i, &proto, name, move |i, t, a| {
                 let arr = i.call(&old, t, a)?;
                 let items = i.iterate(&arr)?;
-                Ok(make_iter(i, items))
+                Ok(make_iter_tagged(i, items, tag))
             });
         }
         let entries = if Rc::ptr_eq(&proto, &i.map_proto) { "entries" } else { "values" };
@@ -683,8 +718,36 @@ pub fn install(i: &mut Interp) {
         i.call(&rej, Value::Undefined, vec![arg(&a, 0)])?;
         Ok(p)
     });
-    let species = i.native(|_i, t, _a| Ok(t));
-    po.borrow_mut().set_slot("\0@species", Slot::accessor(Some(species), None));
+    // [Symbol.species] (Promise, Array, Map, Set) and the prototypes' [Symbol.toStringTag].
+    for name in ["Promise", "Array", "Map", "Set"] {
+        let ctor = match i.global_obj.borrow().get_own(name) {
+            Some(Slot::Data(Value::Obj(c))) => c.clone(),
+            _ => continue,
+        };
+        let species = i.native(|_i, t, _a| Ok(t));
+        if let Value::Obj(f) = &species {
+            f.borrow_mut().set_hidden("name", Value::Str("get [Symbol.species]".into()));
+        }
+        ctor.borrow_mut().set_slot("\0@species", Slot::accessor(Some(species), None));
+        ctor.borrow_mut().set_enumerable("\0@species", false);
+    }
+    for (proto, tag) in [(i.promise_proto.clone(), "Promise"), (i.map_proto.clone(), "Map"), (i.set_proto.clone(), "Set")] {
+        proto.borrow_mut().set_hidden("\0@toStringTag", Value::Str(tag.into()));
+    }
+    // Promise.try(f, ...args): f's result through PromiseResolve, or its throw as a rejection.
+    def(i, &po, "try", |i, t, a| {
+        if !matches!(t, Value::Obj(_)) {
+            return i.throw("TypeError", "Promise.try called on a non-object");
+        }
+        let f = arg(&a, 0);
+        let (name, v) = match i.call(&f, Value::Undefined, a.into_iter().skip(1).collect()) {
+            Ok(v) => ("resolve", v),
+            Err(e) => ("reject", e),
+        };
+        let m = i.get(&t, name)?;
+        i.call(&m, t, vec![v])
+    });
+    po.borrow_mut().set_enumerable("try", false);
     def(i, &po, "withResolvers", |i, _t, _a| {
         let (p, _) = i.new_promise();
         let (res, rej) = i.resolving_functions(&p);

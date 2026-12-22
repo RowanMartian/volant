@@ -174,6 +174,23 @@ impl Value {
     }
 }
 
+/// Where a document's primitives are in its text: JSON.parse's reviver hands
+/// them over as `context.source`.
+pub enum Source {
+    Prim(std::ops::Range<usize>),
+    Arr(Vec<Source>),
+    /// Keys in document order (a repeated key's last value is the one kept).
+    Obj(Vec<(String, Source)>),
+}
+
+/// The source tree of a JSON document, for `parse`'s callers that want it.
+pub fn parse_sources(text: &str) -> Option<Source> {
+    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
+    let v = p.source()?;
+    p.ws();
+    (p.i == p.s.len()).then_some(v)
+}
+
 /// Parses a JSON document. `None` if it isn't valid JSON (or nests absurdly deep).
 pub fn parse(text: &str) -> Option<Value> {
     let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
@@ -257,17 +274,100 @@ impl Parser<'_> {
             b'n' if self.eat(b"null") => Some(Value::Null),
             b'-' | b'0'..=b'9' => {
                 let start = self.i;
-                while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
-                    self.i += 1;
-                }
+                self.number()?;
                 std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok().map(Value::Num)
             }
             _ => None,
         }
     }
+    /// Steps over a number as JSON spells it: `-`? (`0` | [1-9][0-9]*) (`.` digits)? (e [+-]? digits)?
+    fn number(&mut self) -> Option<()> {
+        let digits = |p: &mut Self| {
+            let at = p.i;
+            while p.i < p.s.len() && p.s[p.i].is_ascii_digit() {
+                p.i += 1;
+            }
+            (p.i > at).then_some(())
+        };
+        self.eat(b"-");
+        if !self.eat(b"0") {
+            if !matches!(self.s.get(self.i), Some(b'1'..=b'9')) {
+                return None;
+            }
+            digits(self)?;
+        }
+        if self.eat(b".") {
+            digits(self)?;
+        }
+        if matches!(self.s.get(self.i), Some(b'e' | b'E')) {
+            self.i += 1;
+            if !self.eat(b"+") {
+                self.eat(b"-");
+            }
+            digits(self)?;
+        }
+        Some(())
+    }
+    /// The same walk as `value`, keeping where each primitive's text is.
+    fn source(&mut self) -> Option<Source> {
+        self.ws();
+        match *self.s.get(self.i)? {
+            b'{' => {
+                self.nest()?;
+                self.i += 1;
+                let mut kv = Vec::new();
+                self.ws();
+                if !self.eat(b"}") {
+                    loop {
+                        self.ws();
+                        let k = self.string()?;
+                        self.ws();
+                        if !self.eat(b":") {
+                            return None;
+                        }
+                        kv.push((k, self.source()?));
+                        self.ws();
+                        if self.eat(b"}") {
+                            break;
+                        }
+                        if !self.eat(b",") {
+                            return None;
+                        }
+                    }
+                }
+                self.depth -= 1;
+                Some(Source::Obj(kv))
+            }
+            b'[' => {
+                self.nest()?;
+                self.i += 1;
+                let mut a = Vec::new();
+                self.ws();
+                if !self.eat(b"]") {
+                    loop {
+                        a.push(self.source()?);
+                        self.ws();
+                        if self.eat(b"]") {
+                            break;
+                        }
+                        if !self.eat(b",") {
+                            return None;
+                        }
+                    }
+                }
+                self.depth -= 1;
+                Some(Source::Arr(a))
+            }
+            _ => {
+                let start = self.i;
+                self.value()?;
+                Some(Source::Prim(start..self.i))
+            }
+        }
+    }
     fn nest(&mut self) -> Option<()> {
         self.depth += 1;
-        (self.depth <= 256).then_some(())
+        (self.depth <= 1024).then_some(())
     }
     fn hex4(&mut self) -> Option<u32> {
         let h = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;

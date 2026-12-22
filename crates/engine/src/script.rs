@@ -6476,9 +6476,13 @@ impl Runtime {
         install(&mut interp, &state);
         interp.time_limit = Some(TIME_LIMIT);
         interp.reset_steps(BUDGET);
-        if let Err(e) = interp.run(PRELUDE) {
+        interp.lax_define = true;
+        let ran = interp.run(PRELUDE);
+        interp.lax_define = false;
+        if let Err(e) = ran {
             interp.errors.push(format!("prelude: {e}"));
         }
+        volant_js::builtins::native_lengths(&mut interp);
         Runtime { interp, state, started: std::time::Instant::now(), preload, budget: BUDGET }
     }
 

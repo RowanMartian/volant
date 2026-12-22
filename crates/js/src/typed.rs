@@ -427,7 +427,8 @@ fn construct(i: &mut Interp, elem: Elem, a: &[Value]) -> Res<Value> {
         Value::Undefined | Value::Null => 0.0,
         v => num(i, v)?,
     };
-    if !(0.0..=(MAX_BYTES / size) as f64).contains(&n) || n.is_nan() {
+    let n = if n.is_nan() { 0.0 } else { n.trunc() };
+    if !(0.0..=(MAX_BYTES / size) as f64).contains(&n) {
         return i.throw("RangeError", "invalid typed array length");
     }
     let len = n as usize;
@@ -459,7 +460,10 @@ fn hide_all(o: &Obj) {
 pub fn install(i: &mut Interp) {
     // ---------------------------------------------------------- ArrayBuffer
     let bp = i.buffer_proto.clone();
-    let buffer_ctor = i.native(|i, _t, a| {
+    let buffer_ctor = i.native(|i, t, a| {
+        if !matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
+            return i.throw("TypeError", "calling a builtin ArrayBuffer constructor without new is forbidden");
+        }
         let n = int(i, &a, 0, 0.0)?;
         if n < 0.0 || n as usize > MAX_BYTES {
             return i.throw("RangeError", "Array buffer allocation failed");
@@ -586,8 +590,11 @@ pub fn install(i: &mut Interp) {
     });
     // Sorted as numbers unless a comparison is given.
     def(i, &tp, "sort", |i, t, a| {
-        let v = this_view(i, &t)?;
         let cmp = arg(&a, 0);
+        if !matches!(cmp, Value::Undefined) && !Interp::is_callable(&cmp) {
+            return i.throw("TypeError", "The comparison function must be either a function or undefined");
+        }
+        let v = this_view(i, &t)?;
         let mut values = v.values();
         if Interp::is_callable(&cmp) {
             let mut err = None;
@@ -628,27 +635,36 @@ pub fn install(i: &mut Interp) {
         let v = this_view(i, &t)?;
         let n = int(i, &a, 0, 0.0)?;
         let k = if n < 0.0 { v.len as f64 + n } else { n };
+        // The value is converted (ToNumber, or ToBigInt) before the index is checked.
+        let x = if v.elem.is_big() { Value::BigInt(i.to_bigint(&arg(&a, 1))?) } else { Value::Num(num(i, &arg(&a, 1))?) };
         if k < 0.0 || k >= v.len as f64 {
             return i.throw("RangeError", "invalid index");
         }
-        let x = num(i, &arg(&a, 1))?;
         let copy = call_method(i, &t, "slice", vec![])?;
         if let Some(c) = view_of(&copy) {
-            c.put(k as usize, x);
+            c.put_value(i, k as usize, &x)?;
         }
         Ok(copy)
     });
     // The rest work as on arrays; those that make arrays make typed arrays here.
     let ap = i.array_proto.clone();
-    for name in ["forEach", "join", "indexOf", "lastIndexOf", "includes", "find", "findIndex", "findLast", "findLastIndex", "every", "some", "reduce", "reduceRight", "at", "keys", "values", "entries", "toLocaleString"] {
+    for name in ["forEach", "join", "indexOf", "lastIndexOf", "includes", "find", "findIndex", "findLast", "findLastIndex", "every", "some", "reduce", "reduceRight", "at"] {
         if let Some(Slot::Data(f)) = ap.borrow().get_own(name).cloned() {
             tp.borrow_mut().set_hidden(name, f);
         }
     }
-    let values_fn = ap.borrow().get_own(crate::promise::SYM_ITERATOR).cloned();
+    // keys, values and entries check that `this` is a typed array; values is
+    // also [Symbol.iterator].
+    for name in ["keys", "values", "entries", "toLocaleString"] {
+        let Some(Slot::Data(f)) = ap.borrow().get_own(name).cloned() else { continue };
+        def(i, &tp, name, move |i, t, a| {
+            this_view(i, &t)?;
+            i.call(&f, t, a)
+        });
+    }
+    let values_fn = tp.borrow().get_own("values").cloned();
     if let Some(Slot::Data(f)) = values_fn {
-        tp.borrow_mut().set_hidden(crate::promise::SYM_ITERATOR, f.clone());
-        tp.borrow_mut().set_hidden("values", f);
+        tp.borrow_mut().set_hidden(crate::promise::SYM_ITERATOR, f);
     }
     for name in ["map", "filter"] {
         let Some(Slot::Data(f)) = ap.borrow().get_own(name).cloned() else { continue };
@@ -667,7 +683,11 @@ pub fn install(i: &mut Interp) {
             Ok(out)
         });
     }
-    def(i, &tp, "toString", |i, t, _a| call_method(i, &t, "join", vec![]));
+    // %TypedArray%.prototype.toString is Array.prototype.toString itself.
+    let to_string = ap.borrow().get_own("toString").cloned();
+    if let Some(Slot::Data(f)) = to_string {
+        tp.borrow_mut().set_hidden("toString", f);
+    }
     hide_all(&tp);
     i.global_obj.borrow_mut().set_hidden("\0TypedArray", typed_ctor.clone());
 
@@ -675,7 +695,12 @@ pub fn install(i: &mut Interp) {
     for (name, elem) in ELEMS {
         let proto = i.typed_protos[elem.index()].clone();
         proto.borrow_mut().proto = Some(tp.clone());
-        let f = i.native(move |i, _t, a| construct(i, elem, &a));
+        let f = i.native(move |i, t, a| {
+            if !matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
+                return i.throw("TypeError", &format!("calling a builtin {name} constructor without new is forbidden"));
+            }
+            construct(i, elem, &a)
+        });
         let Value::Obj(fo) = f.clone() else { unreachable!() };
         {
             let mut b = fo.borrow_mut();
@@ -710,7 +735,10 @@ pub fn install(i: &mut Interp) {
 
     // ---------------------------------------------------------- DataView
     let dp = i.data_view_proto.clone();
-    let dv = i.native(|i, _t, a| {
+    let dv = i.native(|i, t, a| {
+        if !matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
+            return i.throw("TypeError", "calling a builtin DataView constructor without new is forbidden");
+        }
         let Value::Obj(buffer) = arg(&a, 0) else { return i.throw("TypeError", "First argument to DataView constructor must be an ArrayBuffer") };
         let total = match &buffer.borrow().kind {
             Kind::Buffer(b) => b.len(),

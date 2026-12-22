@@ -120,13 +120,22 @@ fn exec(i: &mut Interp, re: &Regex, o: &Obj, input: &Rc<str>) -> Res<Option<(Cap
 }
 
 /// Every match from the start (for global replace, match and matchAll).
+/// Past an empty match at `at`: one code unit, or a whole surrogate pair
+/// for a unicode regexp.
+fn step(re: &Regex, chars: &[u16], at: usize) -> usize {
+    let pair = re.unicode
+        && matches!(chars.get(at), Some(0xD800..=0xDBFF))
+        && matches!(chars.get(at + 1), Some(0xDC00..=0xDFFF));
+    at + if pair { 2 } else { 1 }
+}
+
 fn all_matches(re: &Regex, chars: &[u16]) -> Vec<Captures> {
     let mut out = Vec::new();
     let mut pos = 0;
     while pos <= chars.len() {
         let Some(caps) = re.exec_at(chars, pos) else { break };
         let (a, b) = caps[0].unwrap_or((pos, pos));
-        pos = if b == a { b + 1 } else { b };
+        pos = if b == a { step(re, chars, b) } else { b };
         out.push(caps);
         if !re.global || out.len() > 1_000_000 {
             break;
@@ -259,7 +268,7 @@ fn split_regex(i: &mut Interp, s: &Rc<str>, re: &Regex, limit: usize) -> Value {
             break;
         }
         if a == b && a == p {
-            q = a + 1;
+            q = step(re, &chars, a);
             continue;
         }
         out.push(substr(&chars, p, a));
@@ -267,7 +276,7 @@ fn split_regex(i: &mut Interp, s: &Rc<str>, re: &Regex, limit: usize) -> Value {
             out.push(c.map(|(x, y)| substr(&chars, x, y)).unwrap_or(Value::Undefined));
         }
         p = b;
-        q = if a == b { b + 1 } else { b };
+        q = if a == b { step(re, &chars, b) } else { b };
     }
     out.push(substr(&chars, p, chars.len()));
     out.truncate(limit);
@@ -288,7 +297,30 @@ fn to_regex(i: &mut Interp, v: &Value, flags: &str) -> Res<(Rc<Regex>, Obj)> {
 
 pub fn install(i: &mut Interp) {
     let rp = i.regexp_proto.clone();
-    let ctor = i.native(|i, _t, a| {
+    let ctor = i.native(|i, t, a| {
+        let is_new = matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some());
+        let pat = arg(&a, 0);
+        // RegExp(re) without `new` (and no flags) is `re` itself.
+        if !is_new && matches!(arg(&a, 1), Value::Undefined) && is_regexp(i, &pat)? {
+            let c = i.get(&pat, "constructor")?;
+            let me = i.get(&Value::Obj(i.global_obj.clone()), "RegExp")?;
+            if Interp::strict_eq(&c, &me) {
+                return Ok(pat);
+            }
+        }
+        // A regexp-like object (one with a truthy [Symbol.match]): its source and flags.
+        if matches!(&pat, Value::Obj(o) if !matches!(o.borrow().kind, Kind::RegExp(..))) && is_regexp(i, &pat)? {
+            let src = i.get(&pat, "source")?;
+            let src = i.to_str(&src)?;
+            let flags = match arg(&a, 1) {
+                Value::Undefined => {
+                    let f = i.get(&pat, "flags")?;
+                    i.to_str(&f)?
+                }
+                f => i.to_str(&f)?,
+            };
+            return i.regexp(&src, &flags);
+        }
         let (src, flags): (Rc<str>, Rc<str>) = match (&arg(&a, 0), arg(&a, 1)) {
             (Value::Obj(o), f) if matches!(o.borrow().kind, Kind::RegExp(..)) => {
                 let (s, fl) = match &o.borrow().kind {
@@ -334,32 +366,40 @@ pub fn install(i: &mut Interp) {
         let input = i.to_str(&arg(&a, 0))?;
         Ok(Value::Bool(exec(i, &re, &o, &input)?.is_some()))
     });
-    def(i, &rp, "toString", |_i, t, _a| {
-        Ok(Value::Str(match &t {
-            Value::Obj(o) => match &o.borrow().kind {
-                Kind::RegExp(_, sf) => format!("/{}/{}", sf.0, sf.1).into(),
-                _ => "/(?:)/".into(),
-            },
-            _ => "/(?:)/".into(),
-        }))
+    // Generic: "/" + source + "/" + flags of any object.
+    def(i, &rp, "toString", |i, t, _a| {
+        if !matches!(t, Value::Obj(_)) {
+            return i.throw("TypeError", "RegExp.prototype.toString called on a non-object");
+        }
+        let s = i.get(&t, "source")?;
+        let s = i.to_str(&s)?;
+        let f = i.get(&t, "flags")?;
+        let f = i.to_str(&f)?;
+        Ok(Value::Str(format!("/{s}/{f}").into()))
     });
-    getter(i, &rp, "source", |_i, t, _a| {
+    getter(i, &rp, "source", |i, t, _a| {
         Ok(match &t {
             Value::Obj(o) => match &o.borrow().kind {
-                Kind::RegExp(_, sf) => Value::Str(sf.0.clone()),
-                _ => Value::Undefined,
+                Kind::RegExp(_, sf) => Value::Str(escape_source(&sf.0).into()),
+                _ if Rc::ptr_eq(o, &i.regexp_proto) => Value::Str("(?:)".into()),
+                _ => return i.throw("TypeError", "RegExp.prototype.source getter called on a non-RegExp"),
             },
-            _ => Value::Undefined,
+            _ => return i.throw("TypeError", "RegExp.prototype.source getter called on a non-object"),
         })
     });
-    getter(i, &rp, "flags", |_i, t, _a| {
-        Ok(match &t {
-            Value::Obj(o) => match &o.borrow().kind {
-                Kind::RegExp(_, sf) => Value::Str(sf.1.clone()),
-                _ => Value::Undefined,
-            },
-            _ => Value::Undefined,
-        })
+    // The flags, read through the flag getters in the spec's order.
+    getter(i, &rp, "flags", |i, t, _a| {
+        if !matches!(t, Value::Obj(_)) {
+            return i.throw("TypeError", "RegExp.prototype.flags getter called on a non-object");
+        }
+        let mut out = String::new();
+        for (c, name) in [('d', "hasIndices"), ('g', "global"), ('i', "ignoreCase"), ('m', "multiline"), ('s', "dotAll"), ('u', "unicode"), ('v', "unicodeSets"), ('y', "sticky")] {
+            let v = i.get(&t, name)?;
+            if Interp::truthy(&v) {
+                out.push(c);
+            }
+        }
+        Ok(Value::Str(out.into()))
     });
     for (name, flag) in [("global", 'g'), ("ignoreCase", 'i'), ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("sticky", 'y'), ("hasIndices", 'd'), ("unicodeSets", 'v')] {
         getter(i, &rp, name, move |_i, t, _a| {
@@ -458,4 +498,155 @@ pub fn install(i: &mut Interp) {
         }
         i.call(&prev_split, t, a)
     });
+
+    // The RegExp protocol: String methods hand a pattern object to its
+    // [Symbol.match] (and so on); RegExp.prototype's take the native paths
+    // above for a plain regexp, else the spec's generic steps (which call
+    // `exec`, honor species and so on), from js/regexp_protocol.js.
+    let exec0 = match rp.borrow().get_own("exec") {
+        Some(Slot::Data(v)) => v.clone(),
+        _ => Value::Undefined,
+    };
+    let regexp_ctor = match rp.borrow().get_own("constructor") {
+        Some(Slot::Data(v)) => v.clone(),
+        _ => Value::Undefined,
+    };
+    let generic = match i.run(include_str!("js/regexp_protocol.js")) {
+        Ok(f) => i.call(&f, Value::Undefined, vec![exec0.clone()]).unwrap_or(Value::Undefined),
+        Err(_) => Value::Undefined,
+    };
+    let part = |i: &mut Interp, name: &str| i.get(&generic, name).unwrap_or(Value::Undefined);
+    // A regexp whose exec (and, where `species` matters, constructor) are the built-in ones.
+    let plain = {
+        let (exec0, regexp_ctor) = (exec0.clone(), regexp_ctor.clone());
+        Rc::new(move |i: &mut Interp, t: &Value, species: bool| -> Res<bool> {
+            if regex_of(t).is_none() {
+                return Ok(false);
+            }
+            let e = i.get(t, "exec")?;
+            if !Interp::strict_eq(&e, &exec0) {
+                return Ok(false);
+            }
+            Ok(!species || Interp::strict_eq(&i.get(t, "constructor")?, &regexp_ctor))
+        })
+    };
+    for (sym, fast_name, species) in [("match", "match", false), ("matchAll", "matchAll", true), ("search", "search", false), ("replace", "replace", false), ("split", "split", true)] {
+        let fast = old(fast_name);
+        let slow = part(i, sym);
+        let plain = plain.clone();
+        def(i, &rp, &format!("\0@{sym}"), move |i, t, a| {
+            let (global, sticky) = match regex_of(&t) {
+                Some((re, _)) => (re.global, re.sticky),
+                None => (false, false),
+            };
+            // The native paths ignore lastIndex: a sticky regexp (whose match
+            // starts there) and a search from a lastIndex other than +0 (which
+            // search must reset, and can fail to) take the spec steps.
+            let quick = plain(i, &t, species)?
+                && (sym != "matchAll" || global)
+                && (!sticky || sym == "split")
+                && (sym != "search" || matches!(i.get(&t, "lastIndex")?, Value::Num(n) if n == 0.0 && n.is_sign_positive()));
+            if quick {
+                let s = i.to_str(&arg(&a, 0))?;
+                let mut args = vec![t];
+                args.extend(a.into_iter().skip(1));
+                return i.call(&fast, Value::Str(s), args);
+            }
+            i.call(&slow, t, a)
+        });
+        let name = format!("[Symbol.{sym}]");
+        if let Some(Slot::Data(Value::Obj(f))) = rp.borrow().get_own(&format!("\0@{sym}")) {
+            f.borrow_mut().set_hidden("name", Value::Str(name.into()));
+            f.borrow_mut().set_hidden("length", Value::Num(if sym == "replace" || sym == "split" { 2.0 } else { 1.0 }));
+        }
+        rp.borrow_mut().set_enumerable(&format!("\0@{sym}"), false);
+    }
+    {
+        let fast = old_of(&rp, "test");
+        let slow = part(i, "test");
+        let plain = plain.clone();
+        def(i, &rp, "test", move |i, t, a| if plain(i, &t, false)? { i.call(&fast, t, a) } else { i.call(&slow, t, a) });
+    }
+    for (name, sym) in [("match", "match"), ("matchAll", "matchAll"), ("search", "search"), ("replace", "replace"), ("replaceAll", "replace"), ("split", "split")] {
+        let fast = old(name);
+        def(i, &sp, name, move |i, t, a| {
+            if matches!(t, Value::Undefined | Value::Null) {
+                return i.throw("TypeError", &format!("String.prototype.{name} called on null or undefined"));
+            }
+            let pat = arg(&a, 0);
+            if matches!(pat, Value::Obj(_)) {
+                if (name == "replaceAll" || name == "matchAll") && is_regexp(i, &pat)? {
+                    let f = i.get(&pat, "flags")?;
+                    if matches!(f, Value::Undefined | Value::Null) {
+                        return i.throw("TypeError", "the regular expression's flags are undefined");
+                    }
+                    if !i.to_str(&f)?.contains('g') {
+                        return i.throw("TypeError", &format!("{name} needs a global (g) regular expression"));
+                    }
+                }
+                let m = i.get(&pat, &format!("\0@{sym}"))?;
+                if !matches!(m, Value::Undefined | Value::Null) {
+                    if !Interp::is_callable(&m) {
+                        return i.throw("TypeError", &format!("the pattern's [Symbol.{sym}] is not a function"));
+                    }
+                    let mut args = vec![t];
+                    args.extend(a.into_iter().skip(1));
+                    return i.call(&m, pat, args);
+                }
+                // No method of its own: the pattern goes in as its string
+                // (a regexp whose [Symbol.match] is false is just "/a/").
+                let s = i.to_str(&pat)?;
+                let mut a = a;
+                a[0] = Value::Str(s);
+                return i.call(&fast, t, a);
+            }
+            i.call(&fast, t, a)
+        });
+    }
+}
+
+fn old_of(o: &Obj, name: &str) -> Value {
+    match o.borrow().get_own(name) {
+        Some(Slot::Data(v)) => v.clone(),
+        _ => Value::Undefined,
+    }
+}
+
+/// IsRegExp: an object's [Symbol.match] if it has one, else whether it's a regexp.
+pub fn is_regexp(i: &mut Interp, v: &Value) -> Res<bool> {
+    let Value::Obj(o) = v else { return Ok(false) };
+    let m = i.get(v, "\0@match")?;
+    if !matches!(m, Value::Undefined) {
+        return Ok(Interp::truthy(&m));
+    }
+    Ok(matches!(o.borrow().kind, Kind::RegExp(..)))
+}
+
+/// A pattern as `source` shows it: `/` and line breaks escaped (outside
+/// classes), so that `/${source}/` reads back as the same regexp.
+fn escape_source(s: &str) -> String {
+    if s.is_empty() {
+        return "(?:)".into();
+    }
+    let mut out = String::with_capacity(s.len());
+    let (mut class, mut escaped) = (false, false);
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            '/' if !escaped && !class => out.push_str("\\/"),
+            _ => out.push(c),
+        }
+        if !escaped {
+            if c == '[' {
+                class = true;
+            } else if c == ']' {
+                class = false;
+            }
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    out
 }

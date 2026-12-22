@@ -3,7 +3,7 @@
 //! operations, so code like Vue's reactivity sees every read and write.
 
 use crate::builtins::{arg, def};
-use crate::interp::{Interp, Kind, Obj, Res, Value};
+use crate::interp::{Interp, Kind, Obj, Res, Slot, Value};
 use std::rc::Rc;
 
 impl Interp {
@@ -80,6 +80,7 @@ impl Interp {
                 b.get_own(k).is_some()
                     || matches!(&b.kind, Kind::Array(arr) if k.parse::<usize>().map(|x| x < arr.len()).unwrap_or(false) || k == "length")
                     || matches!(&b.kind, Kind::Typed(t) if !t.data_view && k.parse::<usize>().map(|x| x < t.len).unwrap_or(false))
+                    || matches!(&b.kind, Kind::Boxed(Value::Str(s)) if k == "length" || (crate::interp::is_index(k) && k.parse::<usize>().is_ok_and(|x| x < s.chars().count())))
             }
             Value::Str(s) => k.parse::<usize>().map(|x| x < s.chars().count()).unwrap_or(false) || k == "length",
             _ => false,
@@ -99,8 +100,15 @@ impl Interp {
             };
         }
         let mut b = o.borrow_mut();
+        if !b.is_configurable(k) {
+            return Ok(false);
+        }
+        let sealed = b.lock >= crate::interp::SEALED;
         if let Kind::Array(a) = &mut b.kind {
             if let Ok(i) = k.parse::<usize>() {
+                if sealed && i < a.len() {
+                    return Ok(false);
+                }
                 if i < a.len() {
                     a[i] = Value::Undefined;
                 }
@@ -204,10 +212,65 @@ pub fn install(i: &mut Interp) {
         let k = i.key(&arg(&a, 1))?;
         i.get(&arg(&a, 0), &k)
     });
+    // Reflect.set(target, key, value, receiver?): whether the assignment took.
     def(i, &reflect, "set", |i, _t, a| {
+        let target = arg(&a, 0);
+        let Value::Obj(to) = &target else { return i.throw("TypeError", "Reflect.set called on a non-object") };
         let k = i.key(&arg(&a, 1))?;
-        i.set(&arg(&a, 0), &k, arg(&a, 2))?;
-        Ok(Value::Bool(true))
+        let v = arg(&a, 2);
+        let receiver = if a.len() > 3 { arg(&a, 3) } else { target.clone() };
+        let same = matches!(&receiver, Value::Obj(r) if Rc::ptr_eq(r, to));
+        if same || matches!(to.borrow().kind, Kind::Proxy(..)) {
+            let before = i.set_refused;
+            i.set_refused = false;
+            let r = i.set(&target, &k, v);
+            let refused = std::mem::replace(&mut i.set_refused, before);
+            r?;
+            return Ok(Value::Bool(!refused));
+        }
+        // OrdinarySet with a separate receiver: the first `k` up target's chain
+        // decides; a data property (or none) lands on the receiver itself.
+        let mut cur = Some(to.clone());
+        while let Some(c) = cur {
+            let found = match c.borrow().get_own(&k) {
+                Some(Slot::Accessor(_, s)) => Some(Err(s.clone())),
+                Some(Slot::Data(_)) => Some(Ok(c.borrow().is_readonly(&k))),
+                None => None,
+            };
+            match found {
+                Some(Err(setter)) => {
+                    let Some(setter) = setter else { return Ok(Value::Bool(false)) };
+                    i.call(&Value::Obj(setter), receiver, vec![v])?;
+                    return Ok(Value::Bool(true));
+                }
+                Some(Ok(true)) => return Ok(Value::Bool(false)),
+                Some(Ok(false)) => break,
+                None => cur = c.borrow().proto.clone(),
+            }
+        }
+        let Value::Obj(ro) = &receiver else { return Ok(Value::Bool(false)) };
+        if matches!(ro.borrow().kind, Kind::Array(_) | Kind::Typed(_) | Kind::Proxy(..)) {
+            // Elements live outside the property list: the ordinary path.
+            i.set(&receiver, &k, v)?;
+            return Ok(Value::Bool(true));
+        }
+        let own = match ro.borrow().get_own(&k) {
+            Some(Slot::Accessor(..)) => Some(false),
+            Some(Slot::Data(_)) => Some(!ro.borrow().is_readonly(&k)),
+            None => None,
+        };
+        match own {
+            Some(false) => Ok(Value::Bool(false)),
+            Some(true) => {
+                ro.borrow_mut().set_own(&k, v);
+                Ok(Value::Bool(true))
+            }
+            None if ro.borrow().lock != 0 => Ok(Value::Bool(false)),
+            None => {
+                ro.borrow_mut().set_own(&k, v);
+                Ok(Value::Bool(true))
+            }
+        }
     });
     def(i, &reflect, "has", |i, _t, a| {
         let k = i.key(&arg(&a, 1))?;
@@ -256,7 +319,7 @@ pub fn install(i: &mut Interp) {
         ("defineProperty", "(o, k, d) => { try { Object.defineProperty(o, k, d); return true } catch (e) { return false } }"),
         ("getOwnPropertyDescriptor", "(o, k) => Object.getOwnPropertyDescriptor(o, k)"),
         ("isExtensible", "o => Object.isExtensible(o)"),
-        ("preventExtensions", "o => { Object.preventExtensions(o); return true }"),
+        ("preventExtensions", "o => { Object.preventExtensions(o); return Object.isExtensible(o) === false }"),
     ] {
         if let Ok(f) = i.run(&format!("({src})")) {
             reflect.borrow_mut().set_own(name, f);
@@ -264,4 +327,16 @@ pub fn install(i: &mut Interp) {
     }
     reflect.borrow_mut().set_own("\0@toStringTag", Value::Str("Reflect".into()));
     i.global_obj.borrow_mut().set_own("Reflect", Value::Obj(reflect));
+    // The legacy accessor methods of Object.prototype.
+    let op = i.object_proto.clone();
+    for (name, src) in [
+        ("__defineGetter__", "function __defineGetter__(k, f) { 'use strict'; if (this == null) throw new TypeError('__defineGetter__ called on null or undefined'); if (typeof f !== 'function') throw new TypeError('the getter must be a function'); Object.defineProperty(Object(this), k, { get: f, enumerable: true, configurable: true }) }"),
+        ("__defineSetter__", "function __defineSetter__(k, f) { 'use strict'; if (this == null) throw new TypeError('__defineSetter__ called on null or undefined'); if (typeof f !== 'function') throw new TypeError('the setter must be a function'); Object.defineProperty(Object(this), k, { set: f, enumerable: true, configurable: true }) }"),
+        ("__lookupGetter__", "function __lookupGetter__(k) { 'use strict'; for (let o = Object(this); o; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d) return d.get } }"),
+        ("__lookupSetter__", "function __lookupSetter__(k) { 'use strict'; for (let o = Object(this); o; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d) return d.set } }"),
+    ] {
+        if let Ok(f) = i.run(&format!("({src})")) {
+            op.borrow_mut().set_hidden(name, f);
+        }
+    }
 }
