@@ -157,6 +157,18 @@ impl Page {
 pub trait Images {
     /// Intrinsic (width, height) in px.
     fn size(&self, src: &str) -> Option<(f32, f32)>;
+    /// An SVG picture, which layout draws at the size it's shown (and sizes by its partial natural size).
+    fn vector(&self, _src: &str) -> Option<std::rc::Rc<crate::vector::VectorImage>> {
+        None
+    }
+}
+
+/// What an image says about its size: any of a width, a height and a ratio (height over width).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Natural {
+    w: Option<f32>,
+    h: Option<f32>,
+    ratio: Option<f32>,
 }
 
 /// For when no images are loaded: only `width`/`height` attributes size them.
@@ -837,6 +849,43 @@ fn area_rect(area: Area, border: Rect4, bw: [f32; 4], pad: [f32; 4]) -> Rect4 {
 
 /// One background layer as tiles: sized and placed in its origin area (`origin`),
 /// repeated (or not) and clipped to `clip`. `natural` is the image's own size.
+/// A vector picture's tile size in an `area`, by CSS Backgrounds' sizing with a partial natural size.
+fn vector_tile(size: BgSize, v: &crate::vector::VectorImage, (aw, ah): (f32, f32)) -> (f32, f32) {
+    let r = v.ratio.filter(|r| *r > 0.0);
+    let fit = |cover: bool| match r {
+        Some(r) => {
+            let (kw, kh) = (aw, aw * r);
+            if (kh > ah) != cover {
+                (ah / r, ah)
+            } else {
+                (kw, kh)
+            }
+        }
+        None => (aw, ah),
+    };
+    match size {
+        BgSize::Cover => fit(true),
+        BgSize::Contain => fit(false),
+        BgSize::Len(a, b) => {
+            let w = (a != Len::Auto).then(|| a.resolve(aw));
+            let h = (b != Len::Auto).then(|| b.resolve(ah));
+            match (w, h) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, r.map(|r| w * r).or(v.height).unwrap_or(ah)),
+                (None, Some(h)) => (r.map(|r| h / r).or(v.width).unwrap_or(aw), h),
+                (None, None) => match (v.width, v.height, r) {
+                    (Some(w), Some(h), _) => (w, h),
+                    (Some(w), None, Some(r)) => (w, w * r),
+                    (None, Some(h), Some(r)) => (h / r, h),
+                    (Some(w), None, None) => (w, ah),
+                    (None, Some(h), None) => (aw, h),
+                    (None, None, _) => fit(false),
+                },
+            }
+        }
+    }
+}
+
 fn bg_tiles(layer: &BgLayer, natural: (f32, f32), origin: Rect4, clip: Rect4, radius: f32) -> Option<Item> {
     let (iw, ih) = natural;
     let (ox, oy, ow, oh) = origin;
@@ -1200,6 +1249,18 @@ impl<'r> Ctx<'_> {
             }
             return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
         }
+        if let Some(v) = self.images.vector(src) {
+            // Drawn at the size it's shown (its viewBox fits itself).
+            let k = crate::vector::scale();
+            let (pw, ph) = ((w * k).round() as u32, (h * k).round() as u32);
+            let key = format!("{src}#{pw}x{ph}");
+            if !self.pictures.borrow().contains_key(&key) {
+                if let Some(c) = v.draw(pw, ph) {
+                    self.pictures.borrow_mut().insert(key.clone(), std::sync::Arc::new(c));
+                }
+            }
+            return vec![Item::Image { x, y, w, h, src: key, radius: radius(s, w, h) }];
+        }
         let natural = if s.object_fit == Fit::Fill || src.starts_with("canvas:") { None } else { self.images.size(src).filter(|(nw, nh)| *nw > 0.0 && *nh > 0.0) };
         let Some((nw, nh)) = natural else {
             return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
@@ -1240,12 +1301,29 @@ impl<'r> Ctx<'_> {
         Some(content_h * r + frame)
     }
 
+    /// What's known of a picture's size: a vector picture's (or an inline svg's)
+    /// partial size, a bitmap's whole one; None while it's loading.
+    fn natural(&self, src: &str) -> Option<Natural> {
+        if src.is_empty() || src.starts_with("canvas:") {
+            return None;
+        }
+        if let Some(id) = src.strip_prefix("svg:").and_then(|n| n.parse::<NodeId>().ok()) {
+            let (w, h, ratio) = crate::vector::inline_natural(self.dom, id);
+            return Some(Natural { w, h, ratio });
+        }
+        if let Some(v) = self.images.vector(src) {
+            return Some(Natural { w: v.width, h: v.height, ratio: v.ratio });
+        }
+        self.images.size(src).map(|(w, h)| Natural { w: Some(w), h: Some(h), ratio: (w > 0.0).then(|| h / w) })
+    }
+
     /// An image's size in px: CSS width/height, then attributes, then its
     /// intrinsic size, keeping the aspect ratio; `max-width` scales it down.
     fn replaced_size(&self, node: NodeId, img: &Img, cb_w: f32) -> Option<(f32, f32)> {
         let s = &self.styles[node as usize];
-        let intrinsic = if img.src.is_empty() || img.src.starts_with("canvas:") { None } else { self.images.size(&img.src) };
-        let mut ratio = intrinsic.filter(|(w, _)| *w > 0.0).map(|(w, h)| h / w).or_else(|| Some(img.attr_h? / img.attr_w?));
+        let nat = self.natural(&img.src);
+        let intrinsic = nat.and_then(|n| Some((n.w?, n.h?)));
+        let mut ratio = nat.and_then(|n| n.ratio).filter(|r| *r > 0.0).or_else(|| Some(img.attr_h? / img.attr_w?));
         // aspect-ratio, unless it says `auto` and the image has a ratio of its own.
         let mut forced_ratio = false;
         if let Some((r, auto)) = s.aspect {
@@ -1264,19 +1342,32 @@ impl<'r> Ctx<'_> {
             _ => None,
         };
         if w.is_none() && h.is_none() {
-            w = img.attr_w.or(intrinsic.map(|i| i.0));
+            w = img.attr_w.or(nat.and_then(|n| n.w));
             // The natural width, and the height from aspect-ratio when it overrides the natural ratio.
             if !forced_ratio && (img.attr_w.is_none() || img.attr_h.is_some()) {
                 h = img.attr_h;
             }
         }
         if let (Some(wv), None) = (w, h) {
-            h = ratio.map(|r| wv * r).or(intrinsic.map(|i| i.1));
+            h = ratio.map(|r| wv * r).or(intrinsic.map(|i| i.1)).or(nat.and_then(|n| n.h));
         }
         if let (None, Some(hv)) = (w, h) {
-            w = ratio.filter(|r| *r > 0.0).map(|r| hv / r).or(intrinsic.map(|i| i.0));
+            w = ratio.filter(|r| *r > 0.0).map(|r| hv / r).or(intrinsic.map(|i| i.0)).or(nat.and_then(|n| n.w));
         }
-        let (mut w, mut h) = (w?, h?);
+        let (mut w, mut h) = match (w, h) {
+            (Some(w), Some(h)) => (w, h),
+            // A picture with only part of a size: the rest from CSS's defaults (a ratio alone fills the line).
+            _ if nat.is_some_and(|n| n.w.is_none() || n.h.is_none()) => match (w, h, ratio) {
+                (Some(w), _, _) => (w, 150.0),
+                (None, Some(h), _) => (300.0, h),
+                (None, None, Some(r)) => {
+                    let w = if cb_w > 0.0 { cb_w } else { 300.0 };
+                    (w, w * r)
+                }
+                (None, None, None) => (300.0, 150.0),
+            },
+            _ => return None,
+        };
         let max = match s.max_width {
             Len::Px(v) => Some(v),
             Len::Pct(p) if cb_w > 0.0 => Some(cb_w * p / 100.0),
@@ -2380,8 +2471,19 @@ impl<'r> Ctx<'_> {
             if layer.image.is_empty() {
                 continue;
             }
-            let Some(natural) = self.images.size(layer.image) else { continue };
             let origin = if layer.fixed { (0.0, 0.0, self.cbs[0].2, self.view_h) } else { area_rect(layer.origin, border, bw, pad) };
+            let vector = self.images.vector(layer.image);
+            let (natural, layer) = match &vector {
+                // A vector picture: its tile size from its partial natural size, then sized as given.
+                Some(v) => {
+                    let tile = vector_tile(layer.size, v, (origin.2, origin.3));
+                    (tile, BgLayer { size: BgSize::Len(Len::Auto, Len::Auto), ..layer })
+                }
+                None => match self.images.size(layer.image) {
+                    Some(n) => (n, layer),
+                    None => continue,
+                },
+            };
             let (clip, radius) = match canvas {
                 Some(c) => (c, 0.0),
                 None => {
@@ -2389,7 +2491,20 @@ impl<'r> Ctx<'_> {
                     (c, if layer.clip == Area::Border { r } else { (r - bw[0].max(bw[3])).max(0.0) })
                 }
             };
-            out.extend(bg_tiles(&layer, natural, origin, clip, radius));
+            let mut item = bg_tiles(&layer, natural, origin, clip, radius);
+            if let (Some(v), Some(Item::Tiled { src, tw, th, .. })) = (&vector, &mut item) {
+                let k = crate::vector::scale();
+                // (At least a pixel: tiny tiles still paint, averaged.)
+                let (pw, ph) = ((*tw * k).round().max(1.0) as u32, (*th * k).round().max(1.0) as u32);
+                let key = format!("{src}#{pw}x{ph}");
+                if !self.pictures.borrow().contains_key(&key) {
+                    if let Some(c) = v.draw(pw, ph) {
+                        self.pictures.borrow_mut().insert(key.clone(), std::sync::Arc::new(c));
+                    }
+                }
+                *src = key;
+            }
+            out.extend(item);
         }
         out
     }

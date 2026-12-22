@@ -278,8 +278,13 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
                 }
             }
             Item::Tiled { x, y, w, h, radius, src, ox, oy, tw, th, sx, sy } => {
+                let shape = Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius };
                 if let Some(b) = images.get(src) {
-                    cv.tiled(Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius }, b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
+                    cv.tiled(shape, b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
+                } else if let Some(p) = page.pictures.get(src) {
+                    let img = crate::canvas::Image { width: p.width, height: p.height, rgba: p.pixels.clone() };
+                    let b = Bitmap { width: p.width, height: p.height, rgba: img.straight() };
+                    cv.tiled(shape, &b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
                 }
             }
             Item::Clip { x, y, w, h, radius } => clips.push(Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius }),

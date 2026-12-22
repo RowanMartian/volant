@@ -79,6 +79,8 @@ struct Inner {
     laid: Option<(i64, bool, u32, bool, bool)>,
     /// The article's pictures: loading, loaded (with their size) or failed.
     images: HashMap<String, ImageState>,
+    /// The ones that are SVG, which the engine draws at the size it shows them.
+    vectors: HashMap<String, Rc<volant_engine::vector::VectorImage>>,
     relayout_soon: bool,
     /// Find on page: the query and where it was found.
     find_query: String,
@@ -199,6 +201,7 @@ enum ImageState {
 /// Image sizes for the engine; asks for the ones it hasn't seen yet.
 struct MacImages<'a> {
     known: &'a HashMap<String, ImageState>,
+    vectors: &'a HashMap<String, Rc<volant_engine::vector::VectorImage>>,
     wanted: RefCell<Vec<String>>,
 }
 
@@ -206,6 +209,9 @@ impl Images for MacImages<'_> {
     fn size(&self, src: &str) -> Option<(f32, f32)> {
         if src.starts_with("canvas:") {
             return None; // drawn by the page, sized by its attributes
+        }
+        if let Some(v) = self.vectors.get(src) {
+            return Some(v.concrete(300.0, 150.0));
         }
         match self.known.get(src) {
             Some(ImageState::Ready(w, h)) => Some((*w, *h)),
@@ -215,6 +221,10 @@ impl Images for MacImages<'_> {
                 None
             }
         }
+    }
+
+    fn vector(&self, src: &str) -> Option<Rc<volant_engine::vector::VectorImage>> {
+        self.vectors.get(src).cloned()
     }
 }
 
@@ -835,16 +845,15 @@ fn paint_marks(dirty: NSRect, hits: &(Vec<NSRect>, usize), selection: &[NSRect])
     }
 }
 
-/// An SVG picture, drawn by Canard at Retina density, the size it says it is.
-fn svg_image(bytes: &[u8]) -> Option<Retained<NSImage>> {
-    let (w, h, c) = volant_engine::vector::picture(bytes, 2.0)?;
+/// A picture layout drew, as an image `w` x `h` points big.
+fn picture_image(c: &volant_engine::canvas::Canvas, w: f64, h: f64) -> Option<Retained<NSImage>> {
     let rep = bitmap(c.width, c.height)?;
     let n = c.width as usize * c.height as usize * 4;
     if c.pixels.len() < n {
         return None;
     }
     unsafe { std::ptr::copy_nonoverlapping(c.pixels.as_ptr(), rep.bitmapData(), n) };
-    let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(w as f64, h as f64));
+    let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(w, h));
     img.addRepresentation(&rep);
     Some(img)
 }
@@ -958,6 +967,7 @@ pub fn show(b: &Browser, id: TabId, article: volant_core::reader::Article, url: 
         e.page = None;
         e.laid = None;
         e.images.clear();
+        e.vectors.clear();
         e.find_hits.clear();
         if let Some(v) = &e.view {
             v.ivars().images.borrow_mut().clear();
@@ -1039,7 +1049,7 @@ pub fn sync(b: &Browser) {
     let want = (width, dark, size, serif, simple);
     if e.laid != Some(want) {
         let started = std::time::Instant::now();
-        let images = MacImages { known: &e.images, wanted: RefCell::new(Vec::new()) };
+        let images = MacImages { known: &e.images, vectors: &e.vectors, wanted: RefCell::new(Vec::new()) };
         let env = volant_engine::Env { width: width as f32, height: (cb.size.height - top).max(1.0) as f32, dark };
         let (page, base) = if let Some(p) = &e.page {
             *view.ivars().map.borrow_mut() = p.snap.map.clone();
@@ -1080,6 +1090,19 @@ pub fn sync(b: &Browser) {
             } else if let Some(url) = resolve(&base, &src).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
                 e.images.insert(src.clone(), ImageState::Loading);
                 load_image(src, url);
+            }
+        }
+        // Backgrounds the engine drew (SVG tiles) go with the other pictures, by their key.
+        {
+            let mut imgs = view.ivars().images.borrow_mut();
+            for it in &page.items {
+                if let Item::Tiled { src, tw, th, .. } = it {
+                    if let (Some(c), false) = (page.pictures.get(src), imgs.contains_key(src)) {
+                        if let Some(i) = picture_image(c, *tw as f64, *th as f64) {
+                            imgs.insert(src.clone(), i);
+                        }
+                    }
+                }
             }
         }
         let bg = ns_color(page.background);
@@ -1349,6 +1372,7 @@ fn start_session(e: &mut Inner, tab: TabId, nav: Navigation, width: f32, dark: b
     e.loading = true;
     e.focused = false;
     e.images.clear();
+        e.vectors.clear();
     if let Some(v) = &e.view {
         v.ivars().images.borrow_mut().clear();
     }
@@ -1722,6 +1746,7 @@ fn adopt(e: &mut Inner, tab: TabId) -> bool {
         e.laid = None;
         e.pending_scroll = Some(live.scroll_y);
         e.images.clear();
+        e.vectors.clear();
         if let Some(v) = &e.view {
             v.ivars().images.borrow_mut().clear();
         }
@@ -1879,11 +1904,34 @@ fn image_arrived(b: &Browser, src: &str, bytes: Option<Vec<u8>>) {
     if !e.images.contains_key(src) {
         return; // a different article by now
     }
-    let img = bytes.and_then(|d| if volant_engine::vector::sniff(&d) { svg_image(&d) } else { NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d)) });
-    let state = match &img {
+    // SVG: kept as a document, drawn by the engine at the size it's shown.
+    let bytes = match bytes {
+        Some(d) if volant_engine::vector::sniff(&d) => {
+            let v = volant_engine::vector::VectorImage::load(&d).map(|v| match src.split_once('#') {
+                Some((_, frag)) => v.with_view(frag),
+                None => v,
+            });
+            let state = match &v {
+                Some(v) => {
+                    let (w, h) = v.concrete(300.0, 150.0);
+                    ImageState::Ready(w, h)
+                }
+                None => ImageState::Failed,
+            };
+            if let Some(v) = v {
+                e.vectors.insert(src.to_string(), Rc::new(v));
+            }
+            e.images.insert(src.to_string(), state);
+            None
+        }
+        other => other,
+    };
+    let svg = matches!(e.images.get(src), Some(ImageState::Ready(..))) && e.vectors.contains_key(src);
+    let img = if svg { None } else { bytes.and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) };
+    let state = if svg { e.images[src] } else { match &img {
         Some(i) if i.size().width > 0.0 && i.size().height > 0.0 => ImageState::Ready(i.size().width as f32, i.size().height as f32),
         _ => ImageState::Failed,
-    };
+    } };
     e.images.insert(src.to_string(), state);
     if let (Some(v), Some(i), ImageState::Ready(..)) = (&e.view, img, state) {
         v.ivars().images.borrow_mut().insert(src.to_string(), i);

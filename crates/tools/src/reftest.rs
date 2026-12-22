@@ -94,30 +94,55 @@ fn fuzzy(html: &str, url: &str, reference: &str) -> Option<((u32, u32), (u64, u6
     None
 }
 
+/// Decoded pictures: bitmaps, and SVG documents layout draws at the size it shows them.
+#[derive(Default)]
+struct Pictures {
+    bitmaps: HashMap<String, Bitmap>,
+    vectors: HashMap<String, std::rc::Rc<volant_engine::vector::VectorImage>>,
+}
+
+impl Pictures {
+    fn has(&self, src: &str) -> bool {
+        self.bitmaps.contains_key(src) || self.vectors.contains_key(src)
+    }
+
+    fn len(&self) -> usize {
+        self.bitmaps.len() + self.vectors.len()
+    }
+}
+
 /// The decoded pictures, and the ones layout asked for that weren't there.
-struct Images(HashMap<String, Bitmap>, std::cell::RefCell<Vec<String>>);
+struct Images(Pictures, std::cell::RefCell<Vec<String>>);
 
 impl volant_engine::Images for Images {
     fn size(&self, src: &str) -> Option<(f32, f32)> {
-        let b = self.0.get(src);
+        if let Some(v) = self.0.vectors.get(src) {
+            return Some(v.concrete(300.0, 150.0));
+        }
+        let b = self.0.bitmaps.get(src);
         if b.is_none() {
             self.1.borrow_mut().push(src.to_string());
         }
         b.map(|b| (b.width as f32, b.height as f32))
     }
+
+    fn vector(&self, src: &str) -> Option<std::rc::Rc<volant_engine::vector::VectorImage>> {
+        self.0.vectors.get(src).cloned()
+    }
 }
 
 /// Fetches and decodes a picture (PNG or SVG) for `src` as the page wrote it.
-fn load_picture(host: &dyn script::Host, page: &str, src: &str, into: &mut HashMap<String, Bitmap>) {
+fn load_picture(host: &dyn script::Host, page: &str, src: &str, into: &mut Pictures) {
     let abs = volant_core::url::resolve(page, src).unwrap_or_default();
     if let Some(r) = host.get_for(&abs, page).filter(|r| r.success()) {
         if let Ok((w, h, rgba)) = volant_core::png::decode(&r.body) {
-            into.insert(src.to_string(), Bitmap { width: w, height: h, rgba });
+            into.bitmaps.insert(src.to_string(), Bitmap { width: w, height: h, rgba });
         } else if volant_engine::vector::sniff(&r.body) {
-            // An SVG document, drawn at its natural size.
-            if let Some((_, _, c)) = volant_engine::vector::picture(&r.body, 1.0) {
-                let img = volant_engine::canvas::Image { width: c.width, height: c.height, rgba: c.pixels.clone() };
-                into.insert(src.to_string(), Bitmap { width: c.width, height: c.height, rgba: img.straight() });
+            if let Some(mut v) = volant_engine::vector::VectorImage::load(&r.body) {
+                if let Some((_, frag)) = src.split_once('#') {
+                    v = v.with_view(frag);
+                }
+                into.vectors.insert(src.to_string(), std::rc::Rc::new(v));
             }
         }
     }
@@ -158,13 +183,13 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
         }
     }
     // The page's pictures, by the src they're asked for with.
-    let mut images = HashMap::new();
+    let mut images = Pictures::default();
     for n in 0..snap.dom.nodes.len() as u32 {
         if snap.dom.tag(n) != Some("img") {
             continue;
         }
         let Some(src) = snap.dom.attr(n, "src") else { continue };
-        if images.contains_key(src) {
+        if images.has(src) {
             continue;
         }
         load_picture(&*host, &snap.url, src, &mut images);
@@ -175,7 +200,7 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
     let wanted = std::mem::take(&mut *images.1.borrow_mut());
     let before = images.0.len();
     for src in wanted {
-        if !images.0.contains_key(&src) {
+        if !images.0.has(&src) {
             load_picture(&*host, &snap.url, &src, &mut images.0);
         }
     }
@@ -189,7 +214,7 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
             eprintln!("{it:?}");
         }
     }
-    Ok((raster::draw(&page, W, H, &volant_engine::ApproxFonts, &images.0), html))
+    Ok((raster::draw(&page, W, H, &volant_engine::ApproxFonts, &images.0.bitmaps), html))
 }
 
 fn shot_name(path: &str) -> String {

@@ -170,17 +170,22 @@ struct Painter<'a> {
 /// Draws `svg` into a `w` x `h` pixel canvas (its box at the device scale),
 /// painted as the cascade's `styles` say.
 pub fn draw(dom: &Dom, svg: NodeId, w: u32, h: u32, styles: &[Style]) -> Option<Canvas> {
+    draw_in(dom, svg, w, h, styles, (None, None), scale())
+}
+
+/// [`draw`], with a viewBox to use when the svg has none, at `k` device pixels a CSS px.
+fn draw_in(dom: &Dom, svg: NodeId, w: u32, h: u32, styles: &[Style], (view, implied): (Option<[f32; 4]>, Option<[f32; 4]>), k: f32) -> Option<Canvas> {
     if w == 0 || h == 0 || w as u64 * h as u64 > 16 << 20 {
         return None;
     }
-    let (nw, nh) = natural_size(dom, svg);
     // A viewBox with no width or height turns drawing off.
     if view_box(dom, svg).is_some_and(|b| !(b[2] > 0.0 && b[3] > 0.0)) {
         return Some(Context::new(w, h).snapshot());
     }
-    let vb = view_box(dom, svg).filter(|b| b[2] > 0.0 && b[3] > 0.0);
-    let (vw, vh) = vb.map(|b| (b[2], b[3])).unwrap_or((nw.unwrap_or(w as f32), nh.unwrap_or(h as f32)));
-    let m = fit(dom, svg, vb, (w as f32, h as f32));
+    let vb = view.or(view_box(dom, svg)).or(implied).filter(|b| b[2] > 0.0 && b[3] > 0.0);
+    // Without a viewBox, a user unit is a CSS px and the viewport is the box.
+    let (vw, vh) = vb.map(|b| (b[2], b[3])).unwrap_or((w as f32 / k, h as f32 / k));
+    let m = if vb.is_some() { fit(dom, svg, vb, (w as f32, h as f32)) } else { [k, 0.0, 0.0, k, 0.0, 0.0] };
     let color = styles.get(svg as usize).map_or(Color::BLACK, |s| s.color);
     let pen = Pen { fill: Some(Ink::Solid(Color::BLACK)), stroke: None, width: 1.0, fill_opacity: 1.0, stroke_opacity: 1.0, opacity: 1.0, evenodd: false, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: Vec::new(), dash_offset: 0.0, color };
     let mut p = Painter { dom, styles, ctx: Context::new(w, h), viewport: (vw, vh), depth: 0 };
@@ -209,22 +214,99 @@ pub fn sniff(bytes: &[u8]) -> bool {
 /// An SVG document as a picture: its natural size (CSS px) and its pixels at
 /// `scale` device pixels per CSS px.
 pub fn picture(bytes: &[u8], scale: f32) -> Option<(f32, f32, Canvas)> {
-    let dom = volant_core::xml::parse(&String::from_utf8_lossy(bytes)).ok()?;
-    let svg = dom.children(volant_core::html::ROOT).iter().copied().find(|&n| dom.tag(n) == Some("svg"))?;
-    let (w, h) = natural_size(&dom, svg);
-    let ratio = view_box(&dom, svg).filter(|b| b[2] > 0.0 && b[3] > 0.0).map(|b| b[3] / b[2]);
-    let (w, h) = match (w, h, ratio) {
-        (Some(w), Some(h), _) => (w, h),
-        (Some(w), None, _) => (w, 150.0),
-        (None, Some(h), _) => (300.0, h),
-        (None, None, Some(r)) => (300.0, 300.0 * r),
-        (None, None, None) => (300.0, 150.0),
-    };
-    let env = crate::css::Env { width: w, height: h, dark: false };
-    let styled = crate::style::compute(&dom, &crate::style_sheets(&dom), &env);
+    let v = VectorImage::load(bytes)?;
+    let (w, h) = v.concrete(300.0, 150.0);
     let k = scale.clamp(1.0, 4.0);
-    let c = draw(&dom, svg, (w * k).round() as u32, (h * k).round() as u32, &styled.styles)?;
+    let c = v.draw_at((w * k).round() as u32, (h * k).round() as u32, k)?;
     Some((w, h, c))
+}
+
+/// An inline `<svg>`'s natural width, height and ratio (as an image's would be).
+pub fn inline_natural(dom: &Dom, svg: NodeId) -> (Option<f32>, Option<f32>, Option<f32>) {
+    let len = |k: &str| dom.attr(svg, k).filter(|v| !v.trim().ends_with('%')).and_then(|v| length(v, 0.0)).filter(|v| *v >= 0.0);
+    let (w, h) = (len("width"), len("height"));
+    let ratio = match (w, h) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(h / w),
+        _ => view_box(dom, svg).filter(|b| b[2] > 0.0 && b[3] > 0.0).map(|b| b[3] / b[2]),
+    };
+    (w, h, ratio)
+}
+
+/// An SVG document shown as an image (`<img>`, a background): drawn at whatever size it's shown.
+pub struct VectorImage {
+    dom: Dom,
+    styles: Vec<Style>,
+    svg: NodeId,
+    /// Its natural size, as far as it has one (absolute `width` and `height`).
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    /// Height over width, from its size or its viewBox.
+    pub ratio: Option<f32>,
+    /// The viewBox of the `<view>` its URL's fragment names.
+    view: Option<[f32; 4]>,
+}
+
+impl VectorImage {
+    pub fn load(bytes: &[u8]) -> Option<VectorImage> {
+        let dom = volant_core::xml::parse(&String::from_utf8_lossy(bytes)).ok()?;
+        let svg = dom.children(volant_core::html::ROOT).iter().copied().find(|&n| dom.tag(n) == Some("svg"))?;
+        let len = |k: &str| dom.attr(svg, k).filter(|v| !v.trim().ends_with('%')).and_then(|v| length(v, 0.0)).filter(|v| *v >= 0.0);
+        let (width, height) = (len("width"), len("height"));
+        let ratio = match (width, height) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(h / w),
+            _ => view_box(&dom, svg).filter(|b| b[2] > 0.0 && b[3] > 0.0).map(|b| b[3] / b[2]),
+        };
+        let (w, h) = (width.unwrap_or(300.0), height.unwrap_or(150.0));
+        let styled = crate::style::compute(&dom, &crate::style_sheets(&dom), &crate::css::Env { width: w, height: h, dark: false });
+        Some(VectorImage { styles: styled.styles, dom, svg, width, height, ratio, view: None })
+    }
+
+    /// Shown through the `<view>` a URL's `#fragment` names (`sprites.svg#icon`).
+    pub fn with_view(mut self, fragment: &str) -> VectorImage {
+        let v = by_id(&self.dom, fragment).filter(|&v| self.dom.tag(v) == Some("view")).and_then(|v| view_box(&self.dom, v)).filter(|b| b[2] > 0.0 && b[3] > 0.0);
+        if let Some(b) = v {
+            self.view = Some(b);
+            if self.width.is_none() || self.height.is_none() {
+                self.ratio = Some(b[3] / b[2]);
+            }
+        }
+        self
+    }
+
+    /// Its size with nothing else to go on: the natural size, the missing parts
+    /// from the ratio or else the default (CSS's default sizing, contained).
+    pub fn concrete(&self, dw: f32, dh: f32) -> (f32, f32) {
+        match (self.width, self.height, self.ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, Some(r)) => (w, w * r),
+            (None, Some(h), Some(r)) if r > 0.0 => (h / r, h),
+            (Some(w), None, _) => (w, dh),
+            (None, Some(h), _) => (dw, h),
+            (None, None, Some(r)) if r > 0.0 => {
+                if dh / dw > r {
+                    (dw, dw * r)
+                } else {
+                    (dh / r, dh)
+                }
+            }
+            _ => (dw, dh),
+        }
+    }
+
+    /// Drawn into a `w` x `h` pixel picture (at the device scale).
+    pub fn draw(&self, w: u32, h: u32) -> Option<Canvas> {
+        self.draw_at(w, h, scale())
+    }
+
+    /// Drawn into a `w` x `h` pixel picture, `k` pixels a CSS px.
+    pub fn draw_at(&self, w: u32, h: u32, k: f32) -> Option<Canvas> {
+        // Without a viewBox, its natural size is the picture: scaled to fit what it's drawn in.
+        let implied = match (self.width, self.height) {
+            (Some(w), Some(h)) => Some([0.0, 0.0, w, h]),
+            _ => None,
+        };
+        draw_in(&self.dom, self.svg, w, h, &self.styles, (self.view, implied), k)
+    }
 }
 
 /// A painter for measuring `id` (no pixels): its viewport is the nearest `<svg>`'s.
@@ -1046,6 +1128,16 @@ mod tests {
         let c = draw(&dom, svg, 10, 10, &[]).unwrap();
         assert_eq!(pixel(&c, 2, 5), [0, 255, 0, 255]);
         assert_eq!(pixel(&c, 7, 5)[3], 0);
+    }
+
+    #[test]
+    fn vector_images_have_partial_sizes() {
+        let v = VectorImage::load(br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 4 2"/>"#).unwrap();
+        assert_eq!((v.width, v.height, v.ratio), (None, None, Some(0.5)));
+        assert_eq!(v.concrete(300.0, 150.0), (300.0, 150.0));
+        assert_eq!(v.concrete(100.0, 100.0), (100.0, 50.0));
+        let v = VectorImage::load(br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"/>"#).unwrap();
+        assert_eq!((v.width, v.height, v.ratio), (Some(8.0), Some(6.0), Some(0.75)));
     }
 
     #[test]

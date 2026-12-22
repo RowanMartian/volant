@@ -101,8 +101,9 @@ and compound glyphs), and `FontFace`/`document.fonts` load them. Other text come
 **Inline SVG** is drawn with the same rasteriser (`vector.rs`): paths and basic shapes, groups, nested `svg`s,
 `<use>` of symbols, transforms, the viewBox with `preserveAspectRatio`, fill and stroke from presentation attributes
 and the CSS cascade (`currentColor`, opacities, rules, caps, joins), linear and radial gradients, clip paths and
-text with `<tspan>`s and `text-anchor`. SVG files shown by `<img>` go the same way, and `getBBox`/`getTotalLength`
-measure geometry for scripts.
+text with `<tspan>`s and `text-anchor`. SVG files in `<img>` and backgrounds are kept as documents and drawn at
+the size they're shown, sized by whatever natural width, height or ratio they have (and `#view` fragments), and
+`getBBox`/`getTotalLength` measure geometry for scripts.
 
 **Colours** follow CSS Color 4 and 5 to the letter (`color.rs`): legacy and modern `rgb()`/`hsl()` syntax, `hwb()`,
 `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` in nine colour spaces, and `color-mix()` (premultiplied, with hue
