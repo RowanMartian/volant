@@ -1006,6 +1006,17 @@ fn contents_of(dom: &mut Dom, template: NodeId) -> NodeId {
 }
 
 /// Copies a parsed fragment into the document under a new fragment node.
+/// Scripts made by the fragment parser (`innerHTML` and friends) or by
+/// DOMParser are "already started": they never run, even once inserted.
+/// (React makes its script elements this way so they stay inert.)
+fn mark_started(s: &mut State, frag: NodeId) {
+    for n in descendants(&s.dom, frag) {
+        if s.dom.tag(n) == Some("script") {
+            s.ran.insert(n);
+        }
+    }
+}
+
 fn import(dom: &mut Dom, src: &Dom) -> NodeId {
     fn copy(dom: &mut Dom, src: &Dom, sid: NodeId, parent: NodeId) {
         let data = match &src.nodes[sid as usize].data {
@@ -3993,6 +4004,7 @@ fn install(i: &mut Interp, st: &S) {
                 detach(&mut s.dom, c);
             }
             let frag = import(&mut s.dom, &parsed);
+            mark_started(&mut s, frag);
             let _ = insert(&mut s.dom, target, frag, None);
             s.generation += 1;
             Ok(())
@@ -4019,6 +4031,7 @@ fn install(i: &mut Interp, st: &S) {
             if p != id {
                 let parsed = parse_in(&s.dom, p, &h);
                 let frag = import(&mut s.dom, &parsed);
+                mark_started(&mut s, frag);
                 let _ = insert(&mut s.dom, p, frag, Some(id));
                 detach(&mut s.dom, id);
                 s.generation += 1;
@@ -4053,6 +4066,7 @@ fn install(i: &mut Interp, st: &S) {
         };
         let parsed = parse_in(&s.dom, ctx, &h);
         let frag = import(&mut s.dom, &parsed);
+        mark_started(&mut s, frag);
         adjacent(&mut s.dom, id, &pos, frag);
         s.generation += 1;
         Ok(Value::Undefined)
@@ -4984,6 +4998,26 @@ fn install(i: &mut Interp, st: &S) {
         let st2 = st.clone();
         let f = i.native(move |_i, _t, a| Ok(Value::Bool(st2.borrow().fully_active(Interp::realm_of(&arg(&a, 0))))));
         i.realms[0].0.borrow_mut().set_own("__fullyActive", f);
+        // __markScripts(node, started): whether the scripts in it count as
+        // already started (DOMParser's never run; createContextualFragment's may).
+        let st4 = st.clone();
+        let f = i.native(move |_i, _t, a| {
+            if let Some(n) = node_of(&arg(&a, 0)) {
+                let started = Interp::truthy(&arg(&a, 1));
+                let mut s = st4.borrow_mut();
+                for d in descendants(&s.dom, n) {
+                    if started {
+                        if s.dom.tag(d) == Some("script") {
+                            s.ran.insert(d);
+                        }
+                    } else {
+                        s.ran.remove(&d);
+                    }
+                }
+            }
+            Ok(Value::Undefined)
+        });
+        i.realms[0].0.borrow_mut().set_own("__markScripts", f);
         // Bumped by every change to the document (live collections compare it).
         let st3 = st.clone();
         let f = i.native(move |_i, _t, _a| Ok(Value::Num(st3.borrow().generation as f64)));

@@ -289,7 +289,26 @@ pub fn install(i: &mut Interp) {
             }
         }
         let Value::Obj(ro) = &receiver else { return Ok(Value::Bool(false)) };
-        if matches!(ro.borrow().kind, Kind::Array(_) | Kind::Typed(_) | Kind::Proxy(..)) {
+        if matches!(ro.borrow().kind, Kind::Proxy(..)) {
+            // A proxy receiver is asked, through its traps, what it has and
+            // to define the value (never to set it, which would come back here).
+            let existing = crate::builtins::own_descriptor(i, &receiver, &k)?;
+            let d = i.obj(Kind::Plain);
+            if matches!(existing, Value::Obj(_)) {
+                if i.has(&existing, "get")? || i.has(&existing, "set")? || !Interp::truthy(&i.get(&existing, "writable")?) {
+                    return Ok(Value::Bool(false));
+                }
+                i.set(&d, "value", v)?;
+            } else {
+                i.set(&d, "value", v)?;
+                for f in ["writable", "enumerable", "configurable"] {
+                    i.set(&d, f, Value::Bool(true))?;
+                }
+            }
+            let ro = ro.clone();
+            return Ok(Value::Bool(crate::builtins::define_own(i, &ro, &k, &d)?));
+        }
+        if matches!(ro.borrow().kind, Kind::Array(_) | Kind::Typed(_)) {
             // Elements live outside the property list: the ordinary path.
             i.set(&receiver, &k, v)?;
             return Ok(Value::Bool(true));

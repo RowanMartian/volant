@@ -641,3 +641,24 @@ fn data_url_scripts_run() {
     );
     assert_eq!(text_of(&rt, "out"), "1 2 hi");
 }
+
+#[test]
+fn markup_made_scripts_stay_inert() {
+    // innerHTML's and DOMParser's scripts never run, even once inserted (React
+    // makes its <script> elements that way); createContextualFragment's do.
+    let mut rt = page(r#"<body><div id=d></div><script>
+        const d = document.getElementById('d')
+        d.innerHTML = '<script>window.a = 1<\/script>'
+        document.body.appendChild(d.firstChild)
+        const t = document.createElement('div'); t.innerHTML = '<script><\/script>'
+        const s2 = t.removeChild(t.firstChild); s2.textContent = 'window.b = 2'; document.body.appendChild(s2)
+        const s3 = document.createElement('script'); s3.textContent = 'window.c = 3'; document.body.appendChild(s3)
+        d.insertAdjacentHTML('beforeend', '<script>window.e = 5<\/script>')
+        document.body.appendChild(document.createRange().createContextualFragment('<script>window.f = 6<\/script>'))
+        const doc = new DOMParser().parseFromString('<script>window.g = 7<\/script>', 'text/html')
+        document.body.appendChild(document.adoptNode(doc.querySelector('script')))
+        setTimeout(() => console.log([window.a, window.b, window.c, window.e, window.f, window.g].join()))
+    </script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), ",,3,,6,");
+}

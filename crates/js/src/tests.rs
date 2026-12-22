@@ -780,3 +780,31 @@ fn arguments_is_an_ordinary_object() {
     "#;
     assert_eq!(out(src), "false [object Arguments] {\"0\":1,\"1\":2} 1 1-2 12 2 undefined 2 0,1 2,4 2\n9,2,3 3 true");
 }
+
+#[test]
+fn proxy_descriptor_and_define_traps() {
+    // Reflect.set with the proxy as receiver defines through the proxy's traps
+    // (the WordPress Interactivity API's pattern) instead of setting again.
+    let src = r#"
+        const log = [];
+        const h = {
+            set(t, k, v, r) { log.push('set ' + k); return Reflect.set(t, k, v, r) },
+            defineProperty(t, k, d) { log.push('define ' + k + ' ' + JSON.stringify(d)); return Reflect.defineProperty(t, k, d) },
+            getOwnPropertyDescriptor(t, k) { log.push('gopd ' + k); return Reflect.getOwnPropertyDescriptor(t, k) },
+        };
+        const p = new Proxy({ a: 1 }, h);
+        p.a = 2; p.b = 3;
+        console.log(log.join(' | '));
+        console.log(p.a, p.b, JSON.stringify(Object.getOwnPropertyDescriptor(new Proxy({}, { getOwnPropertyDescriptor: () => ({ value: 7, configurable: true }) }), 'z')));
+        const r = new Proxy({}, { defineProperty: () => false });
+        try { Object.defineProperty(r, 'x', { value: 1 }); console.log('no throw') } catch (e) { console.log(e.constructor.name) }
+        console.log(Reflect.defineProperty(r, 'x', { value: 1 }));
+    "#;
+    assert_eq!(
+        out(src),
+        "set a | gopd a | define a {\"value\":2} | set b | gopd b | define b {\"value\":3,\"writable\":true,\"enumerable\":true,\"configurable\":true}\n\
+         2 3 {\"value\":7,\"writable\":false,\"enumerable\":false,\"configurable\":true}\n\
+         TypeError\n\
+         false"
+    );
+}

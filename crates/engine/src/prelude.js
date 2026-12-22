@@ -1525,7 +1525,9 @@
       if (arguments.length < 2) throw new TypeError('parseFromString needs 2 arguments')
       type = String(type)
       if (!['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) throw new TypeError('unsupported type ' + type)
-      return __parseDocument(String(markup), type)
+      const d = __parseDocument(String(markup), type)
+      g.__markScripts(d, true) // its scripts never run, even if moved into the page
+      return d
     }
   }
   g.XMLSerializer = class XMLSerializer { serializeToString(n) { return n.outerHTML || n.textContent || '' } }
@@ -3809,6 +3811,7 @@
         const f = doc.createDocumentFragment()
         const c = t.content || t
         while (c.firstChild) f.appendChild(c.firstChild)
+        g.__markScripts(f, false) // unlike innerHTML's, these scripts run when inserted
         return f
       }
       getClientRects() {

@@ -49,7 +49,9 @@ pub fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
     let (meta, body) = rest.split_once(',')?;
     let b64 = meta.to_ascii_lowercase().ends_with(";base64");
     let mime = meta.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let bytes = if b64 { decode(body)? } else { crate::url::percent_decode(body.as_bytes()) };
+    // The body is percent-decoded first, base64 or not (`%3D` padding is common).
+    let raw = crate::url::percent_decode(body.as_bytes());
+    let bytes = if b64 { decode(std::str::from_utf8(&raw).ok()?)? } else { raw };
     Some((if mime.is_empty() { "text/plain".into() } else { mime }, bytes))
 }
 
@@ -66,5 +68,6 @@ mod tests {
         assert_eq!(encode(b"fo"), "Zm8=");
         assert_eq!(data_url("data:image/png;base64,Zm8=").unwrap(), ("image/png".into(), b"fo".to_vec()));
         assert_eq!(data_url("data:,a%20b").unwrap().1, b"a b".to_vec());
+        assert_eq!(data_url("data:text/javascript;base64,Zm8%3D").unwrap().1, b"fo".to_vec());
     }
 }

@@ -48,6 +48,99 @@ pub fn hide_builtins(i: &Interp) {
 
 /// `Object.defineProperty`: an own data property or accessor, set directly
 /// (an inherited setter isn't run), enumerable only if the descriptor says so.
+/// [[GetOwnProperty]] as a descriptor object (or undefined): a proxy's
+/// `getOwnPropertyDescriptor` trap answers for it.
+pub(crate) fn own_descriptor(i: &mut Interp, o: &Value, k: &str) -> Res<Value> {
+    if let Some((target, handler)) = Interp::proxy_parts(o) {
+        if matches!(handler, Value::Null | Value::Undefined) {
+            return i.throw("TypeError", "the proxy was revoked");
+        }
+        let t = i.get(&handler, "getOwnPropertyDescriptor")?;
+        if !Interp::is_callable(&t) {
+            return own_descriptor(i, &target, k);
+        }
+        let r = i.call(&t, handler, vec![target, Value::Str(k.into())])?;
+        return match r {
+            Value::Undefined => Ok(Value::Undefined),
+            Value::Obj(_) => complete_descriptor(i, &r),
+            _ => i.throw("TypeError", "a proxy's getOwnPropertyDescriptor trap must return an object or undefined"),
+        };
+    }
+    let k: Rc<str> = k.into();
+    if !i.has_own(o, &k)? {
+        return Ok(Value::Undefined);
+    }
+    let o = o.clone();
+    let d = i.obj(Kind::Plain);
+    let (slot, enumerable, writable, configurable) = match &o {
+        Value::Obj(oo) => {
+            let b = oo.borrow();
+            let element = matches!(b.kind, Kind::Array(_)) && k.parse::<usize>().is_ok();
+            let fn_meta = matches!(b.kind, Kind::Function(_)) && matches!(&*k, "name" | "length");
+            let writable = if element { b.lock < crate::interp::FROZEN } else { !b.is_readonly(&k) && !fn_meta && !(matches!(b.kind, Kind::Array(_)) && &*k == "length" && (b.lock >= crate::interp::FROZEN || b.fixed_len)) };
+            let configurable = if element { b.lock < crate::interp::SEALED } else { b.is_configurable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length") };
+            (b.get_own(&k).cloned(), b.is_enumerable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length"), writable, configurable)
+        }
+        _ => (None, true, false, false),
+    };
+    match slot {
+        Some(Slot::Accessor(g, s)) => {
+            i.set(&d, "get", g.map_or(Value::Undefined, Value::Obj))?;
+            i.set(&d, "set", s.map_or(Value::Undefined, Value::Obj))?;
+        }
+        _ => {
+            let v = i.get(&o, &k)?;
+            i.set(&d, "value", v)?;
+            i.set(&d, "writable", Value::Bool(writable))?;
+        }
+    }
+    i.set(&d, "enumerable", Value::Bool(enumerable))?;
+    i.set(&d, "configurable", Value::Bool(configurable))?;
+    Ok(d)
+}
+
+/// ToPropertyDescriptor then CompletePropertyDescriptor: a fresh descriptor
+/// object with every field a data or accessor descriptor has.
+fn complete_descriptor(i: &mut Interp, desc: &Value) -> Res<Value> {
+    let d = i.obj(Kind::Plain);
+    let field = |i: &mut Interp, name: &str| -> Res<Option<Value>> { Ok(if i.has(desc, name)? { Some(i.get(desc, name)?) } else { None }) };
+    let (g, s) = (field(i, "get")?, field(i, "set")?);
+    if g.is_some() || s.is_some() {
+        i.set(&d, "get", g.unwrap_or(Value::Undefined))?;
+        i.set(&d, "set", s.unwrap_or(Value::Undefined))?;
+    } else {
+        let v = field(i, "value")?.unwrap_or(Value::Undefined);
+        i.set(&d, "value", v)?;
+        let w = field(i, "writable")?.is_some_and(|w| Interp::truthy(&w));
+        i.set(&d, "writable", Value::Bool(w))?;
+    }
+    let e = field(i, "enumerable")?.is_some_and(|e| Interp::truthy(&e));
+    i.set(&d, "enumerable", Value::Bool(e))?;
+    let c = field(i, "configurable")?.is_some_and(|c| Interp::truthy(&c));
+    i.set(&d, "configurable", Value::Bool(c))?;
+    Ok(d)
+}
+
+/// [[DefineOwnProperty]], answering whether it was done: a proxy's
+/// `defineProperty` trap decides for it; other objects throw when they refuse.
+pub(crate) fn define_own(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<bool> {
+    let ov = Value::Obj(o.clone());
+    if let Some((target, handler)) = Interp::proxy_parts(&ov) {
+        if matches!(handler, Value::Null | Value::Undefined) {
+            return i.throw("TypeError", "the proxy was revoked");
+        }
+        let t = i.get(&handler, "defineProperty")?;
+        if Interp::is_callable(&t) {
+            let r = i.call(&t, handler, vec![target, Value::Str(k.into()), desc.clone()])?;
+            return Ok(Interp::truthy(&r));
+        }
+        let Value::Obj(to) = &target else { return i.throw("TypeError", "the proxy's target isn't an object") };
+        return define_own(i, to, k, desc);
+    }
+    define_property(i, o, k, desc)?;
+    Ok(true)
+}
+
 fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
     let ov = Value::Obj(o.clone());
     if !matches!(desc, Value::Obj(_)) {
@@ -1080,7 +1173,9 @@ pub fn install(i: &mut Interp) {
         let (o, desc) = (arg(&a, 0), arg(&a, 2));
         let k = i.key(&arg(&a, 1))?;
         let Value::Obj(oo) = &o else { return i.throw("TypeError", "defineProperty on a non-object") };
-        define_property(i, oo, &k, &desc)?;
+        if !define_own(i, oo, &k, &desc)? {
+            return i.throw("TypeError", &format!("can't define property \"{k}\": the proxy refused"));
+        }
         Ok(o)
     });
     def(i, &object, "getOwnPropertyNames", |i, _t, a| {
@@ -1098,35 +1193,7 @@ pub fn install(i: &mut Interp) {
     def(i, &object, "getOwnPropertyDescriptor", |i, _t, a| {
         let o = arg(&a, 0);
         let k = i.key(&arg(&a, 1))?;
-        if !i.has_own(&o, &k)? {
-            return Ok(Value::Undefined);
-        }
-        let d = i.obj(Kind::Plain);
-        let (slot, enumerable, writable, configurable) = match &o {
-            Value::Obj(oo) => {
-                let b = oo.borrow();
-                let element = matches!(b.kind, Kind::Array(_)) && k.parse::<usize>().is_ok();
-                let fn_meta = matches!(b.kind, Kind::Function(_)) && matches!(&*k, "name" | "length");
-                let writable = if element { b.lock < crate::interp::FROZEN } else { !b.is_readonly(&k) && !fn_meta && !(matches!(b.kind, Kind::Array(_)) && &*k == "length" && (b.lock >= crate::interp::FROZEN || b.fixed_len)) };
-                let configurable = if element { b.lock < crate::interp::SEALED } else { b.is_configurable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length") };
-                (b.get_own(&k).cloned(), b.is_enumerable(&k) && !(matches!(b.kind, Kind::Array(_)) && &*k == "length"), writable, configurable)
-            }
-            _ => (None, true, false, false),
-        };
-        match slot {
-            Some(Slot::Accessor(g, s)) => {
-                i.set(&d, "get", g.map_or(Value::Undefined, Value::Obj))?;
-                i.set(&d, "set", s.map_or(Value::Undefined, Value::Obj))?;
-            }
-            _ => {
-                let v = i.get(&o, &k)?;
-                i.set(&d, "value", v)?;
-                i.set(&d, "writable", Value::Bool(writable))?;
-            }
-        }
-        i.set(&d, "enumerable", Value::Bool(enumerable))?;
-        i.set(&d, "configurable", Value::Bool(configurable))?;
-        Ok(d)
+        own_descriptor(i, &o, &k)
     });
     def(i, &op, "propertyIsEnumerable", |i, t, a| {
         let k = i.key(&arg(&a, 0))?;
