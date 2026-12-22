@@ -247,10 +247,10 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
     let bg = if page.background.a == 0 { Color { r: 255, g: 255, b: 255, a: 255 } } else { page.background };
     let mut cv = Canvas::new(width, height, bg);
     let view_h = height as f32;
-    let mut order: Vec<(usize, f32)> = (0..page.items.len()).filter(|&i| !page.in_layer(i)).map(|i| (i, 0.0)).collect();
-    for l in &page.layers {
-        let dy = page.layer_offset(l, 0.0, view_h);
-        order.extend((l.items.0..l.items.1).map(|i| (i, dy)));
+    let mut order: Vec<(usize, f32)> = Vec::with_capacity(page.items.len());
+    for (range, layer) in page.paint_runs() {
+        let dy = layer.map_or(0.0, |l| page.layer_offset(&page.layers[l], 0.0, view_h));
+        order.extend(range.map(|i| (i, dy)));
     }
     let mut clips: Vec<Shape> = Vec::new();
     for (i, dy) in order {

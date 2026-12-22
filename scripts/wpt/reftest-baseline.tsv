@@ -6143,7 +6143,7 @@ css/CSS2/visuren/inherit-static-offset-001.xht	0
 css/CSS2/visuren/inherit-static-offset-002.xht	0
 css/CSS2/visuren/inherit-static-offset-003.xht	0
 css/CSS2/visuren/inline-formatting-context-001.xht	0
-css/CSS2/visuren/left-offset-position-fixed-001.xht	0
+css/CSS2/visuren/left-offset-position-fixed-001.xht	1
 css/CSS2/visuren/percent-height-1.html	1
 css/CSS2/visuren/position-absolute-008a.xht	1
 css/CSS2/visuren/position-absolute-percentage-inherit-001.xht	1
@@ -8615,7 +8615,7 @@ css/css-position/position-fixed-dynamic-transformed-sibling.html	1
 css/css-position/position-fixed-root-element-flex.html	1
 css/css-position/position-fixed-root-element-grid.html	1
 css/css-position/position-fixed-scroll-nested-fixed.html	0
-css/css-position/position-fixed-scroll-overlap.html	0
+css/css-position/position-fixed-scroll-overlap.html	1
 css/css-position/position-relative-001.html	0
 css/css-position/position-relative-002.html	0
 css/css-position/position-relative-003.html	1

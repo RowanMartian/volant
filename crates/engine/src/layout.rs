@@ -143,6 +143,54 @@ impl Page {
         self.layers.iter().any(|l| i >= l.items.0 && i < l.items.1)
     }
 
+    /// The order to paint in: runs of the page's items, each either in place (None)
+    /// or a layer moved by scrolling (`Some(index)`). A layer paints where its items
+    /// fall in the stacking order, unless an overflow clip is open there: then last,
+    /// so the clip doesn't cut it.
+    pub fn paint_runs(&self) -> Vec<(std::ops::Range<usize>, Option<usize>)> {
+        let mut by_start: Vec<usize> = (0..self.layers.len()).collect();
+        by_start.sort_by_key(|&l| self.layers[l].items.0);
+        let (mut runs, mut last) = (Vec::new(), Vec::new());
+        let (mut i, mut start, mut depth, mut k) = (0, 0, 0usize, 0);
+        let n = self.items.len();
+        while i < n || k < by_start.len() {
+            // (A layer inside one already placed moves with it.)
+            while k < by_start.len() && self.layers[by_start[k]].items.0 < i {
+                k += 1;
+            }
+            if k < by_start.len() && self.layers[by_start[k]].items.0 == i {
+                let l = by_start[k];
+                let (s, e) = self.layers[l].items;
+                if start < s {
+                    runs.push((start..s, None));
+                }
+                if depth == 0 {
+                    runs.push((s..e, Some(l)));
+                } else {
+                    last.push(l);
+                }
+                i = e.max(i);
+                start = i;
+                k += 1;
+                continue;
+            }
+            if i >= n {
+                break;
+            }
+            match self.items[i] {
+                Item::Clip { .. } => depth += 1,
+                Item::Unclip => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            i += 1;
+        }
+        if start < n {
+            runs.push((start..n, None));
+        }
+        runs.extend(last.into_iter().map(|l| (self.layers[l].items.0..self.layers[l].items.1, Some(l))));
+        runs
+    }
+
     /// The innermost node drawn at (x, y): the smallest box containing the point.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
         self.hits

@@ -710,18 +710,19 @@ fn rounded(r: NSRect, radius: f64) -> Retained<NSBezierPath> {
 fn paint(page: &Page, dirty: NSRect, view: (f64, f64), images: &HashMap<String, Retained<NSImage>>, canvases: &HashMap<String, std::sync::Arc<volant_engine::canvas::Canvas>>, hits: &(Vec<NSRect>, usize), selection: &[NSRect]) {
     ns_color(page.background).setFill();
     NSBezierPath::fillRect(dirty);
-    let mut skip = page.layers.iter().map(|l| l.items).collect::<Vec<_>>();
-    skip.sort();
-    paint_items(page, 0..page.items.len(), &skip, dirty, images, canvases);
-    // Fixed and sticky boxes, on top, moved to where scrolling puts them.
-    for l in &page.layers {
+    for (range, layer) in page.paint_runs() {
+        let Some(l) = layer.map(|l| &page.layers[l]) else {
+            paint_items(page, range, &[], dirty, images, canvases);
+            continue;
+        };
+        // A fixed or sticky box, moved to where scrolling puts it.
         let dy = page.layer_offset(l, view.0 as f32, view.1 as f32) as f64;
         NSGraphicsContext::saveGraphicsState_class();
         let t = objc2_foundation::NSAffineTransform::transform();
         t.translateXBy_yBy(0.0, dy);
         objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*t);
         let shifted = NSRect::new(NSPoint::new(dirty.origin.x, dirty.origin.y - dy), dirty.size);
-        paint_items(page, l.items.0..l.items.1, &[], shifted, images, canvases);
+        paint_items(page, range, &[], shifted, images, canvases);
         NSGraphicsContext::restoreGraphicsState_class();
     }
     paint_marks(dirty, hits, selection);
