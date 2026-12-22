@@ -499,9 +499,9 @@ pub fn install(i: &mut Interp) {
     syp.borrow_mut().set_hidden("\0@toStringTag", Value::Str("Symbol".into()));
     fn this_symbol(i: &Interp, t: &Value) -> Res<Rc<str>> {
         match t {
-            Value::Str(s) if s.starts_with("\0@") => Ok(s.clone()),
+            Value::Str(s) if s.starts_with("\0@") => Ok(s.clone().into()),
             Value::Obj(o) => match &o.borrow().kind {
-                Kind::Boxed(Value::Str(s)) if s.starts_with("\0@") => Ok(s.clone()),
+                Kind::Boxed(Value::Str(s)) if s.starts_with("\0@") => Ok(s.clone().into()),
                 _ => i.throw("TypeError", "not a symbol"),
             },
             _ => i.throw("TypeError", "not a symbol"),
@@ -511,8 +511,8 @@ pub fn install(i: &mut Interp) {
         let s = this_symbol(i, &t)?;
         Ok(Value::Str(format!("Symbol({})", symbol_description(&s).unwrap_or_default()).into()))
     });
-    def(i, &syp, "valueOf", |i, t, _a| Ok(Value::Str(this_symbol(i, &t)?)));
-    def(i, &syp, "\0@toPrimitive", |i, t, _a| Ok(Value::Str(this_symbol(i, &t)?)));
+    def(i, &syp, "valueOf", |i, t, _a| Ok(Value::Str((this_symbol(i, &t)?).into())));
+    def(i, &syp, "\0@toPrimitive", |i, t, _a| Ok(Value::Str((this_symbol(i, &t)?).into())));
     let desc = i.native(|i, t, _a| {
         let s = this_symbol(i, &t)?;
         Ok(match symbol_description(&s) {

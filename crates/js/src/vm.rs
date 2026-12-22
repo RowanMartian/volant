@@ -11,6 +11,7 @@
 //! `next()`, or the promise reaction that the awaited value settles).
 
 use crate::compile::{Code, Op};
+use crate::jsstr::JsStr;
 use crate::interp::{num_to_string, string_at, to_i32, Callable, Interp, Kind, Obj, Object, Res, Slot, Value};
 use crate::promise::{PState, SYM_ITERATOR};
 use std::cell::{Cell, RefCell};
@@ -110,7 +111,7 @@ const IC_LEX: u32 = 1 << 31;
 #[inline]
 fn cstr(code: &Code, i: u32) -> &Rc<str> {
     match &code.consts[i as usize] {
-        Value::Str(s) => s,
+        Value::Str(s) => s.as_rc(),
         _ => unreachable!("a name constant"),
     }
 }
@@ -161,7 +162,7 @@ pub(crate) fn lazy_function_prop(i: &Interp, o: &Obj, k: &str) -> Option<Value> 
         _ => return None,
     };
     let v = match k {
-        "name" => Value::Str(name.unwrap_or_else(|| "".into())),
+        "name" => Value::Str((name.unwrap_or_else(|| "".into())).into()),
         "length" => Value::Num(nparams as f64),
         _ if wants_proto => {
             let proto = Rc::new(RefCell::new(Object::new(Some(i.object_proto.clone()), Kind::Plain)));
@@ -997,7 +998,7 @@ impl Interp {
                             let a = pop!();
                             let r = match (&a, &b) {
                                 (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
-                                (Value::Str(x), Value::Str(y)) => Value::Str(crate::interp::concat_str(x, y)),
+                                (Value::Str(x), Value::Str(y)) => Value::Str(JsStr::concat(x, y)),
                                 _ => tri!(self.add_slow(&a, &b)),
                             };
                             stack.push(r);
@@ -1543,19 +1544,39 @@ impl Interp {
                         }
                         Op::Template(n) => {
                             let parts: Vec<Value> = stack.drain(stack.len() - n as usize..).collect();
+                            // Short parts are copied together; a long string part is joined
+                            // on without copying (`html = `${html}<li>…</li>`` in a loop).
+                            let mut done: Option<JsStr> = None;
                             let mut s = String::new();
+                            let flush = |done: &mut Option<JsStr>, s: &mut String| {
+                                if !s.is_empty() {
+                                    let piece = JsStr::from(std::mem::take(s));
+                                    *done = Some(match done.take() {
+                                        Some(d) => JsStr::concat(&d, &piece),
+                                        None => piece,
+                                    });
+                                }
+                            };
                             for p in &parts {
                                 match p {
+                                    Value::Str(x) if x.len() >= 256 => {
+                                        flush(&mut done, &mut s);
+                                        done = Some(match done.take() {
+                                            Some(d) => JsStr::concat(&d, x),
+                                            None => x.clone(),
+                                        });
+                                    }
                                     Value::Str(x) => s.push_str(x),
                                     Value::Num(x) => s.push_str(&num_to_string(*x)),
                                     p => s.push_str(&tri!(self.to_str(p))),
                                 }
                             }
-                            stack.push(Value::Str(s.into()));
+                            flush(&mut done, &mut s);
+                            stack.push(Value::Str(done.unwrap_or_default()));
                         }
                         Op::Regex(c) => {
                             let (Value::Str(body), Value::Str(flags)) = (code.consts[c as usize].clone(), code.consts[c as usize + 1].clone()) else { unreachable!() };
-                            let r = tri!(self.regexp(&body, &flags));
+                            let r = tri!(self.regexp(body.as_rc(), flags.as_rc()));
                             stack.push(r);
                         }
                         Op::Yield => {
@@ -1736,14 +1757,14 @@ impl Interp {
                         Kind::Typed(t) if !t.data_view => return Ok(t.get_value(i).unwrap_or(Value::Undefined)),
                         _ => {}
                     },
-                    Value::Str(s) => return Ok(string_at(s, i)),
+                    Value::Str(s) => return Ok(string_at(s.as_rc(), i)),
                     _ => {}
                 }
             }
         }
         let key = match k {
             Value::Str(s) => s.clone(),
-            k => self.key(k)?,
+            k => self.key(k)?.into(),
         };
         self.get(o, &key)
     }
@@ -1774,7 +1795,7 @@ impl Interp {
         }
         let key = match k {
             Value::Str(s) => s.clone(),
-            k => self.key(k)?,
+            k => self.key(k)?.into(),
         };
         self.set(o, &key, v)
     }
@@ -1782,8 +1803,16 @@ impl Interp {
     fn add_slow(&mut self, a: &Value, b: &Value) -> Res<Value> {
         let (pa, pb) = (self.to_primitive_default(a)?, self.to_primitive_default(b)?);
         if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
-            let (x, y) = (self.to_str(&pa)?, self.to_str(&pb)?);
-            Ok(Value::Str(crate::interp::concat_str(&x, &y)))
+            // Strings stay as they are (a long one isn't put together just to be added to).
+            let x: JsStr = match pa {
+                Value::Str(s) => s,
+                p => self.to_str(&p)?.into(),
+            };
+            let y: JsStr = match pb {
+                Value::Str(s) => s,
+                p => self.to_str(&p)?.into(),
+            };
+            Ok(Value::Str(JsStr::concat(&x, &y)))
         } else {
             match (self.to_numeric(&pa)?, self.to_numeric(&pb)?) {
                 (Value::Num(x), Value::Num(y)) => Ok(Value::Num(x + y)),
@@ -2014,7 +2043,7 @@ impl Interp {
     /// `for (k in v)`: own enumerable keys, then inherited ones (not the built-in prototypes').
     fn for_in_keys(&mut self, v: &Value) -> Res<Vec<Value>> {
         Ok(match v {
-            Value::Obj(_) if Interp::proxy_parts(v).is_some() => self.enumerable_keys_of(v)?.into_iter().map(Value::Str).collect(),
+            Value::Obj(_) if Interp::proxy_parts(v).is_some() => self.enumerable_keys_of(v)?.into_iter().map(|s| Value::Str(s.into())).collect(),
             Value::Obj(o) => {
                 let mut keys = o.borrow().own_keys();
                 let mut cur = o.borrow().proto.clone();
@@ -2029,7 +2058,7 @@ impl Interp {
                     }
                     cur = p.borrow().proto.clone();
                 }
-                keys.into_iter().map(Value::Str).collect()
+                keys.into_iter().map(|s| Value::Str(s.into())).collect()
             }
             Value::Str(s) => (0..s.chars().count()).map(|i| Value::Str(i.to_string().into())).collect(),
             _ => Vec::new(),

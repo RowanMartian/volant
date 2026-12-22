@@ -268,7 +268,7 @@ impl Parser<'_> {
                 self.depth -= 1;
                 Some(Value::Arr(a))
             }
-            b'"' => self.string().map(Value::Str),
+            b'"' => self.string().map(|s| Value::Str(s.into())),
             b't' if self.eat(b"true") => Some(Value::Bool(true)),
             b'f' if self.eat(b"false") => Some(Value::Bool(false)),
             b'n' if self.eat(b"null") => Some(Value::Null),

@@ -27,7 +27,7 @@ fn key(v: &Value) -> Key {
         Value::Num(n) if *n == 0.0 => Key::Num(0),
         Value::Num(n) if n.is_nan() => Key::Num(f64::NAN.to_bits()),
         Value::Num(n) => Key::Num(n.to_bits()),
-        Value::Str(s) => Key::Str(s.clone()),
+        Value::Str(s) => Key::Str(s.clone().into()),
         Value::Obj(o) => Key::Obj(Rc::as_ptr(o) as *const u8 as usize),
         Value::BigInt(b) => Key::Big(b.clone()),
     }

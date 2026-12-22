@@ -891,7 +891,7 @@ pub fn install(i: &mut Interp) {
     def(i, &object, "keys", |i, _t, a| {
         let v = arg(&a, 0);
         let keys = i.enumerable_keys_of(&v)?;
-        Ok(i.array(keys.into_iter().map(Value::Str).collect()))
+        Ok(i.array(keys.into_iter().map(|s| Value::Str(s.into())).collect()))
     });
     /// The own keys a copy reads, each checked as it comes up (a getter
     /// may add, remove or hide later ones): strings, then symbols if asked.
@@ -957,7 +957,7 @@ pub fn install(i: &mut Interp) {
         }
         let mut out = Vec::new();
         live_entries(i, &v, false, |i, k, x| {
-            out.push(i.array(vec![Value::Str(k), x]));
+            out.push(i.array(vec![Value::Str(k.into()), x]));
             Ok(())
         })?;
         Ok(i.array(out))
@@ -1066,11 +1066,11 @@ pub fn install(i: &mut Interp) {
             Value::Obj(oo) if Interp::proxy_parts(&o).is_none() => oo.borrow().all_keys(),
             _ => i.keys_of(&o)?,
         };
-        Ok(i.array(keys.into_iter().map(Value::Str).collect()))
+        Ok(i.array(keys.into_iter().map(|s| Value::Str(s.into())).collect()))
     });
     def(i, &object, "getOwnPropertySymbols", |i, _t, a| {
         let keys: Vec<Value> = match &arg(&a, 0) {
-            Value::Obj(o) => o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| Value::Str(k.clone())).collect(),
+            Value::Obj(o) => o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| Value::Str(k.clone().into())).collect(),
             _ => Vec::new(),
         };
         Ok(i.array(keys))
@@ -1830,7 +1830,7 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Str(match a.first() {
             None => "".into(),
             Some(Value::Str(s)) if s.starts_with("\0@") && !is_new => format!("Symbol({})", crate::promise::symbol_description(s).unwrap_or_default()).into(),
-            Some(v) => i.to_str(v)?,
+            Some(v) => i.to_str(v)?.into(),
         }))
     });
     // Annex B's HTML methods ("a".bold() and the like).
@@ -1884,8 +1884,8 @@ pub fn install(i: &mut Interp) {
         }
         Ok(Value::Str(out.into()))
     });
-    def(i, &sp, "toString", |i, t, _a| Ok(Value::Str(this_str(i, &t)?)));
-    def(i, &sp, "valueOf", |i, t, _a| Ok(Value::Str(this_str(i, &t)?)));
+    def(i, &sp, "toString", |i, t, _a| Ok(Value::Str((this_str(i, &t)?).into())));
+    def(i, &sp, "valueOf", |i, t, _a| Ok(Value::Str((this_str(i, &t)?).into())));
     def(i, &sp, "charAt", |i, t, a| {
         let s = this_str(i, &t)?;
         let k = int_arg(i, &a, 0, 0.0)?;
@@ -1986,7 +1986,7 @@ pub fn install(i: &mut Interp) {
                     (x, (x + n).min(len))
                 }
             };
-            Ok(Value::Str(slice16(&s, start, end)))
+            Ok(Value::Str((slice16(&s, start, end)).into()))
         });
     }
     def(i, &sp, "toUpperCase", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.to_uppercase().into())));
@@ -2004,7 +2004,7 @@ pub fn install(i: &mut Interp) {
             _ => return i.throw("RangeError", "The normalization form should be one of NFC, NFD, NFKC, NFKD."),
         };
         if s.is_ascii() {
-            return Ok(Value::Str(s));
+            return Ok(Value::Str(s.into()));
         }
         Ok(Value::Str(crate::normalize::normalize(&s, compose).into()))
     });
@@ -2012,7 +2012,7 @@ pub fn install(i: &mut Interp) {
         this_str(i, &t)?;
         Ok(Value::Bool(true))
     });
-    def(i, &sp, "toWellFormed", |i, t, _a| Ok(Value::Str(this_str(i, &t)?)));
+    def(i, &sp, "toWellFormed", |i, t, _a| Ok(Value::Str((this_str(i, &t)?).into())));
     def(i, &sp, "trimEnd", |i, t, _a| Ok(Value::Str(this_str(i, &t)?.trim_end_matches(crate::interp::is_js_space).into())));
     for (name, start) in [("padStart", true), ("padEnd", false)] {
         def(i, &sp, name, move |i, t, a| {
@@ -2024,7 +2024,7 @@ pub fn install(i: &mut Interp) {
             };
             let len = utf16_len(&s);
             if target <= len || fill.is_empty() {
-                return Ok(Value::Str(s));
+                return Ok(Value::Str(s.into()));
             }
             // The filler repeated to exactly the missing number of UTF-16 units.
             let mut pad = String::new();
@@ -2071,7 +2071,7 @@ pub fn install(i: &mut Interp) {
             l => i.to_number(&l)? as usize,
         };
         let parts: Vec<Value> = match arg(&a, 0) {
-            Value::Undefined => vec![Value::Str(s.clone())],
+            Value::Undefined => vec![Value::Str(s.clone().into())],
             sep => {
                 let sep = i.to_str(&sep)?;
                 if sep.is_empty() {
@@ -2095,7 +2095,7 @@ pub fn install(i: &mut Interp) {
                 let Some(p) = rest.find(&*pat) else { break };
                 out.push_str(&rest[..p]);
                 let rep = if Interp::is_callable(&with) {
-                    let r = i.call(&with, Value::Undefined, vec![Value::Str(pat.clone()), Value::Num(index16(&s, offset + p) as f64), Value::Str(s.clone())])?;
+                    let r = i.call(&with, Value::Undefined, vec![Value::Str(pat.clone().into()), Value::Num(index16(&s, offset + p) as f64), Value::Str(s.clone().into())])?;
                     i.to_str(&r)?
                 } else {
                     i.to_str(&with)?.replace("$&", &pat).into()
@@ -2311,7 +2311,7 @@ pub fn install(i: &mut Interp) {
 
     let bp = i.boolean_proto.clone();
     ctor(i, "Boolean", &bp, |_i, _t, a| Ok(Value::Bool(Interp::truthy(&arg(&a, 0)))));
-    def(i, &bp, "toString", |i, t, _a| Ok(Value::Str(i.to_str(&t)?)));
+    def(i, &bp, "toString", |i, t, _a| Ok(Value::Str((i.to_str(&t)?).into())));
     def(i, &bp, "valueOf", |_i, t, _a| Ok(t));
 
     let parse_int = i.native(|i, _t, a| {
@@ -2539,7 +2539,7 @@ pub fn install(i: &mut Interp) {
                     }
                 }
             }
-            i.call(reviver, holder.clone(), vec![Value::Str(key), v, context])
+            i.call(reviver, holder.clone(), vec![Value::Str(key.into()), v, context])
         }
         let sources = volant_core::json::parse_sources(&s);
         let root = i.obj(Kind::Plain);
@@ -2579,7 +2579,7 @@ pub fn install(i: &mut Interp) {
                 o.borrow_mut().proto = Some(proto2.clone());
                 if !matches!(arg(&a, 0), Value::Undefined) {
                     let m = i.to_str(&arg(&a, 0))?;
-                    o.borrow_mut().set_own("message", Value::Str(m));
+                    o.borrow_mut().set_own("message", Value::Str(m.into()));
                 }
                 if let Value::Obj(opts) = arg(&a, 1) {
                     if opts.borrow().get_own("cause").is_some() {

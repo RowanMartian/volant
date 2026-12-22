@@ -1408,7 +1408,7 @@ impl Compiler {
             }
         };
         let st = self.st();
-        st.consts.push(Value::Str(rc.clone()));
+        st.consts.push(Value::Str(rc.clone().into()));
         let i = st.consts.len() as u32 - 1;
         st.const_strs.insert(rc, i);
         i
@@ -2144,7 +2144,7 @@ impl Compiler {
                     self.emit(Op::Dup);
                     match k {
                         Expr::Str(name) => {
-                            used.push(Value::Str(name.clone()));
+                            used.push(Value::Str(name.clone().into()));
                             self.get_prop(name);
                         }
                         k => {
@@ -2442,8 +2442,8 @@ impl Compiler {
             }
             Expr::Regex(body, flags) => {
                 let st = self.st();
-                st.consts.push(Value::Str(body.clone()));
-                st.consts.push(Value::Str(flags.clone()));
+                st.consts.push(Value::Str(body.clone().into()));
+                st.consts.push(Value::Str(flags.clone().into()));
                 let c = st.consts.len() as u32 - 2;
                 self.emit(Op::Regex(c));
             }

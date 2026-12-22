@@ -22,6 +22,7 @@
 pub mod builtins;
 pub mod compile;
 pub mod interp;
+pub mod jsstr;
 pub mod module;
 pub mod bigint;
 pub mod normalize;

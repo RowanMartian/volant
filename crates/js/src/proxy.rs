@@ -149,7 +149,7 @@ impl Interp {
                             for k in list {
                                 if let Value::Str(s) = k {
                                     if !s.starts_with('\0') {
-                                        out.push(s);
+                                        out.push(s.rc());
                                     }
                                 }
                             }
@@ -281,16 +281,16 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Bool(i.delete_property(&arg(&a, 0), &k)?))
     });
     def(i, &reflect, "ownKeys", |i, _t, a| {
-        let mut keys: Vec<Value> = i.keys_of(&arg(&a, 0))?.into_iter().map(Value::Str).collect();
+        let mut keys: Vec<Value> = i.keys_of(&arg(&a, 0))?.into_iter().map(|s| Value::Str(s.into())).collect();
         // Non-enumerable own keys too (hidden internals stay hidden).
         if let Value::Obj(o) = &arg(&a, 0) {
             for k in o.borrow().own_keys() {
                 if !k.starts_with('\0') && !keys.iter().any(|x| matches!(x, Value::Str(s) if *s == k)) {
-                    keys.push(Value::Str(k));
+                    keys.push(Value::Str(k.into()));
                 }
             }
             let symbols: Vec<Rc<str>> = o.borrow().entries().filter(|(k, _, _)| k.starts_with("\0@")).map(|(k, _, _)| k.clone()).collect();
-            keys.extend(symbols.into_iter().map(Value::Str));
+            keys.extend(symbols.into_iter().map(|s| Value::Str(s.into())));
         }
         Ok(i.array(keys))
     });

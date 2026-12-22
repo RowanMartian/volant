@@ -209,7 +209,7 @@ impl Interp {
         });
         if let Value::Obj(o) = &meta {
             let mut b = o.borrow_mut();
-            b.set_own("url", Value::Str(url));
+            b.set_own("url", Value::Str(url.into()));
             b.set_own("resolve", resolve);
         }
         meta

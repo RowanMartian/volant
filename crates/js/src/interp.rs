@@ -13,7 +13,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Num(f64),
-    Str(Rc<str>),
+    Str(crate::jsstr::JsStr),
     Obj(Obj),
     BigInt(Rc<crate::bigint::BigInt>),
 }
@@ -720,7 +720,9 @@ impl Interp {
     /// The JS functions being run, innermost first ("    at name (line N)").
     pub fn stack_trace(&self) -> String {
         let mut out = String::new();
-        for c in self.call_stack.iter().rev().take(10) {
+        // Ten frames, or the whole chain when tracing errors for debugging.
+        let depth = if std::env::var_os("VOLANT_TRACE_ERRORS").is_some() { 200 } else { 10 };
+        for c in self.call_stack.iter().rev().take(depth) {
             let at = crate::parse::Where::unpack(c.line);
             let n = c.name.as_deref().unwrap_or("<anonymous>");
             match &c.url {
@@ -881,7 +883,7 @@ impl Interp {
             Value::Bool(b) => if *b { "true" } else { "false" }.into(),
             Value::Num(n) => num_to_string(*n).into(),
             Value::Str(s) if s.starts_with("\0@") => return self.throw("TypeError", "can't convert a Symbol value to a string"),
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.clone().into(),
             Value::BigInt(b) => b.to_string_radix(10).into(),
             Value::Obj(_) => {
                 let p = self.to_primitive(v, false)?;
@@ -895,7 +897,7 @@ impl Interp {
         match v {
             Value::Num(n) if n.fract() == 0.0 && *n >= 0.0 && *n < 4294967295.0 => Ok((*n as u64).to_string().into()),
             // Strings, symbols included, are keys as they are.
-            Value::Str(s) => Ok(s.clone()),
+            Value::Str(s) => Ok(s.clone().into()),
             _ => self.to_str(v),
         }
     }
@@ -1002,10 +1004,10 @@ impl Interp {
             Value::Undefined | Value::Null => return self.throw("TypeError", &format!("can't read '{}' of {}", show_key(k), if matches!(v, Value::Null) { "null" } else { "undefined" })),
             Value::Str(s) => {
                 if k == "length" {
-                    return Ok(Value::Num(utf16_len(s) as f64));
+                    return Ok(Value::Num(s.utf16_len() as f64));
                 }
                 if let Some(i) = index_of(k) {
-                    return Ok(string_at(s, i));
+                    return Ok(string_at(s.as_rc(), i));
                 }
             }
             Value::Obj(o) => {
@@ -1035,7 +1037,7 @@ impl Interp {
                     }
                     Kind::Map(m) if k == "size" => return Ok(Value::Num(m.len() as f64)),
                     Kind::Set(s) if k == "size" => return Ok(Value::Num(s.len() as f64)),
-                    Kind::Boxed(Value::Str(s)) if k == "length" => return Ok(Value::Num(utf16_len(s) as f64)),
+                    Kind::Boxed(Value::Str(s)) if k == "length" => return Ok(Value::Num(s.utf16_len() as f64)),
                     _ => {}
                 }
             }

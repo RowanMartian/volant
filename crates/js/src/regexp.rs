@@ -54,7 +54,7 @@ fn match_array(i: &mut Interp, re: &Regex, caps: &Captures, chars: &[u16], input
     let arr = i.array(items);
     let start = caps[0].map(|c| c.0).unwrap_or(0);
     i.set(&arr, "index", Value::Num(start as f64))?;
-    i.set(&arr, "input", Value::Str(input.clone()))?;
+    i.set(&arr, "input", Value::Str(input.clone().into()))?;
     let groups = if re.names.is_empty() {
         Value::Undefined
     } else {
@@ -232,7 +232,7 @@ fn replace_regex(i: &mut Interp, s: &Rc<str>, re: &Regex, o: &Obj, with: &Value)
         let rep = if Interp::is_callable(with) {
             let mut args: Vec<Value> = caps.iter().map(|c| c.map(|(x, y)| substr(&chars, x, y)).unwrap_or(Value::Undefined)).collect();
             args.push(Value::Num(a as f64));
-            args.push(Value::Str(s.clone()));
+            args.push(Value::Str(s.clone().into()));
             if !re.names.is_empty() {
                 let g = i.obj(Kind::Plain);
                 for (name, k) in &re.names {
@@ -258,7 +258,7 @@ fn split_regex(i: &mut Interp, s: &Rc<str>, re: &Regex, limit: usize) -> Value {
     let chars = units_of(&s);
     let mut out: Vec<Value> = Vec::new();
     if chars.is_empty() {
-        return i.array(if re.exec_at(&chars, 0).is_some() { vec![] } else { vec![Value::Str(s.clone())] });
+        return i.array(if re.exec_at(&chars, 0).is_some() { vec![] } else { vec![Value::Str(s.clone().into())] });
     }
     let (mut p, mut q) = (0usize, 0usize);
     while q < chars.len() && out.len() < limit {
@@ -550,7 +550,7 @@ pub fn install(i: &mut Interp) {
                 let s = i.to_str(&arg(&a, 0))?;
                 let mut args = vec![t];
                 args.extend(a.into_iter().skip(1));
-                return i.call(&fast, Value::Str(s), args);
+                return i.call(&fast, Value::Str(s.into()), args);
             }
             i.call(&slow, t, a)
         });
@@ -597,7 +597,7 @@ pub fn install(i: &mut Interp) {
                 // (a regexp whose [Symbol.match] is false is just "/a/").
                 let s = i.to_str(&pat)?;
                 let mut a = a;
-                a[0] = Value::Str(s);
+                a[0] = Value::Str(s.into());
                 return i.call(&fast, t, a);
             }
             i.call(&fast, t, a)
