@@ -1806,6 +1806,7 @@ pub fn install(i: &mut Interp) {
                 v.reverse();
             }
             let cb = arg(&a, 0);
+            let n = v.len();
             let mut it = v.into_iter().enumerate();
             let mut acc = if a.len() > 1 {
                 arg(&a, 1)
@@ -1816,7 +1817,9 @@ pub fn install(i: &mut Interp) {
                 }
             };
             for (k, x) in it {
-                acc = i.call(&cb, Value::Undefined, vec![acc, x, Value::Num(k as f64), t.clone()])?;
+                // (Each element's own index: from the end, for reduceRight.)
+                let at = if right { n - 1 - k } else { k };
+                acc = i.call(&cb, Value::Undefined, vec![acc, x, Value::Num(at as f64), t.clone()])?;
             }
             Ok(acc)
         });

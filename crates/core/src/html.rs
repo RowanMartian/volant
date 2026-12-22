@@ -44,6 +44,31 @@ pub struct Dom {
     /// Form controls' state apart from their markup: what was typed into
     /// them and what was checked or chosen (the attributes stay the defaults).
     pub live: std::collections::HashMap<NodeId, Live>,
+    /// Shadow trees (see [`Shadow`]).
+    pub shadow: Shadow,
+}
+
+/// Shadow trees. In a page's tree: each host's shadow root (a detached
+/// `#shadow-root` node, like a template's contents) and each root's host.
+/// In a copy composed for rendering (the flat tree, each host holding its
+/// shadow tree with the slotted nodes in its slots): each node's tree scope
+/// (the document's, 0, isn't stored), the scope each host's shadow tree is,
+/// and slotted nodes' parents in their own tree (their host), which
+/// selectors go by.
+#[derive(Clone, Debug, Default)]
+pub struct Shadow {
+    pub roots: std::collections::HashMap<NodeId, NodeId>,
+    pub hosts: std::collections::HashMap<NodeId, NodeId>,
+    pub scope: std::collections::HashMap<NodeId, u32>,
+    pub host_scope: std::collections::HashMap<NodeId, u32>,
+    pub sel_parent: std::collections::HashMap<NodeId, NodeId>,
+}
+
+impl Shadow {
+    /// A node's tree scope in a composed copy (0: the document's).
+    pub fn scope_of(&self, id: NodeId) -> u32 {
+        if self.scope.is_empty() { 0 } else { self.scope.get(&id).copied().unwrap_or(0) }
+    }
 }
 
 /// A form control's own state, once something changed it.
@@ -73,6 +98,8 @@ pub enum Change {
 pub const ROOT: NodeId = 0;
 /// The name of the element that stands for a document fragment.
 pub const FRAGMENT: &str = "#document-fragment";
+/// The name of a shadow root's node.
+pub const SHADOW_ROOT: &str = "#shadow-root";
 
 impl Dom {
     pub fn tag(&self, id: NodeId) -> Option<&str> {
@@ -146,6 +173,65 @@ pub fn parse(html: &str) -> Dom {
 /// Parses a whole document for running it: scripting on, everything kept.
 pub fn parse_with_scripts(html: &str) -> Dom {
     crate::html5::parse(html, crate::html5::Options { scripting: true, keep_all: true })
+}
+
+/// A page's (or a frame's) document: as `parse_with_scripts`, with its
+/// declarative shadow roots attached (DOMParser and XHR leave them templates).
+pub fn parse_page(html: &str) -> Dom {
+    let mut dom = parse_with_scripts(html);
+    attach_declared_shadows(&mut dom);
+    dom
+}
+
+/// Declarative shadow DOM: each `<template shadowrootmode>` becomes its
+/// parent's shadow root (holding what the template held), innermost first.
+/// The root keeps the template's options as attributes (`mode`,
+/// `delegatesfocus`, `clonable`, `serializable`) and is marked `declarative`.
+pub fn attach_declared_shadows(dom: &mut Dom) {
+    attach_declared_shadows_from(dom, 0)
+}
+
+/// The same for the nodes from `from` on (what `setHTMLUnsafe` just parsed).
+pub fn attach_declared_shadows_from(dom: &mut Dom, from: NodeId) {
+    const HOSTS: [&str; 18] = ["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"];
+    let n = dom.nodes.len() as NodeId;
+    // (In document order: of repeated templates the first one wins.)
+    for t in from..n {
+        if dom.tag(t) != Some("template") {
+            continue;
+        }
+        let Some(mode) = dom.attr(t, "shadowrootmode").map(|m| m.to_ascii_lowercase()).filter(|m| m == "open" || m == "closed") else { continue };
+        let host = dom.parent(t);
+        let ok = host != t
+            && dom.tag(host).is_some_and(|h| !h.starts_with('#') && (HOSTS.contains(&h) || (h.contains('-') && h.starts_with(|c: char| c.is_ascii_lowercase()))))
+            && !dom.shadow.roots.contains_key(&host);
+        if !ok {
+            continue;
+        }
+        let mut attrs: Vec<(Box<str>, String)> = vec![("mode".into(), mode), ("declarative".into(), String::new())];
+        for (from, to) in [("shadowrootdelegatesfocus", "delegatesfocus"), ("shadowrootclonable", "clonable"), ("shadowrootserializable", "serializable")] {
+            if dom.attr(t, from).is_some() {
+                attrs.push((to.into(), String::new()));
+            }
+        }
+        if dom.attr(t, "shadowrootslotassignment").is_some_and(|v| v.eq_ignore_ascii_case("manual")) {
+            attrs.push(("slotassignment".into(), "manual".into()));
+        }
+        let root = dom.nodes.len() as NodeId;
+        dom.nodes.push(Node { parent: root, children: Vec::new(), data: Data::Element { name: SHADOW_ROOT.into(), attrs } });
+        let kids = match dom.contents.remove(&t) {
+            Some(frag) => std::mem::take(&mut dom.nodes[frag as usize].children),
+            None => std::mem::take(&mut dom.nodes[t as usize].children),
+        };
+        for &k in &kids {
+            dom.nodes[k as usize].parent = root;
+        }
+        dom.nodes[root as usize].children = kids;
+        dom.nodes[host as usize].children.retain(|&c| c != t);
+        dom.nodes[t as usize].parent = t;
+        dom.shadow.roots.insert(host, root);
+        dom.shadow.hosts.insert(root, host);
+    }
 }
 
 /// Parses `html` as the content of an element named `context` (in namespace

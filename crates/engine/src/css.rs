@@ -100,6 +100,12 @@ pub enum Pseudo {
     Link,
     /// `:empty`: no element children and no text.
     Empty,
+    /// `:host` and `:host(...)`: the shadow tree's host (that matches these).
+    Host(Option<Vec<Selector>>),
+    /// `:host-context(...)`: the host, when it or an ancestor matches these.
+    HostContext(Vec<Selector>),
+    /// From `::slotted(...)`: an element in a slot (the compound before is the slot).
+    Slotted,
 }
 
 /// Hidden attributes a page snapshot puts on elements in an interaction
@@ -880,7 +886,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                     has = true;
                     continue;
                 }
-                if double {
+                if double && name != "slotted" {
                     return None; // ::marker, ::selection... come later
                 }
                 let arg = if s.get(i) == Some(&'(') {
@@ -905,7 +911,34 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                 } else {
                     None
                 };
+                if double {
+                    // A::slotted(B): B, a child of the slot A in the flat tree.
+                    let inner = parse_selector(arg?.trim())?;
+                    if inner.parts.len() != 1 || inner.element.is_some() {
+                        return None;
+                    }
+                    let mut c = inner.parts.into_iter().next()?.0;
+                    c.pseudos.push(Pseudo::Slotted);
+                    compounds.push((std::mem::take(&mut cur), Combinator::Child));
+                    cur = c;
+                    has = true;
+                    continue;
+                }
+                let list = |a: &str| -> Option<Vec<Selector>> {
+                    let mut out = Vec::new();
+                    for part in split_top(a, b',') {
+                        let inner = parse_selector(part.trim())?;
+                        if inner.element.is_some() {
+                            return None;
+                        }
+                        out.push(inner);
+                    }
+                    Some(out)
+                };
                 cur.pseudos.push(match (name.as_str(), arg) {
+                    ("host", None) => Pseudo::Host(None),
+                    ("host", Some(a)) => Pseudo::Host(Some(list(&a)?)),
+                    ("host-context", Some(a)) => Pseudo::HostContext(list(&a)?),
                     ("first-child", None) => Pseudo::FirstChild,
                     ("last-child", None) => Pseudo::LastChild,
                     ("only-child", None) => Pseudo::OnlyChild,
@@ -1048,6 +1081,12 @@ fn compound_specificity(c: &Compound) -> (u16, u16, u16) {
                 spec = (spec.0 + m.0, spec.1 + m.1, spec.2 + m.2);
             }
             Pseudo::Is(_, true) => {}
+            // ::slotted() counts as a pseudo-element; :host() as a pseudo-class plus its argument.
+            Pseudo::Slotted => spec.2 += 1,
+            Pseudo::Host(Some(list)) | Pseudo::HostContext(list) => {
+                let m = list.iter().map(|s| s.specificity).max().unwrap_or((0, 0, 0));
+                spec = (spec.0 + m.0, spec.1 + m.1 + 1, spec.2 + m.2);
+            }
             _ => spec.1 += 1,
         }
     }

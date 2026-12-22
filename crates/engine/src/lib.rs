@@ -19,6 +19,7 @@
 pub mod canvas;
 mod color;
 pub mod css;
+pub mod cssmath;
 pub mod fonts;
 pub mod forms;
 pub mod layout;
@@ -65,6 +66,8 @@ pub fn ordered_sheets_in(dom: &volant_core::html::Dom, root: u32, linked: &[Stri
     let mut stack: Vec<u32> = dom.children(root).iter().rev().copied().collect();
     while let Some(n) = stack.pop() {
         match dom.tag(n) {
+            // (A shadow tree's sheets are its own.)
+            Some("style" | "link") if dom.shadow.scope_of(n) != 0 => continue,
             Some("style") => {
                 if dom.attr(n, "disabled").is_none() {
                     out.push(dom.text(n));

@@ -730,6 +730,11 @@ fn paint(page: &Page, dirty: NSRect, view: (f64, f64), images: &HashMap<String, 
 
 /// Draws `range` of the page's items, leaving out those in `skip` (sorted ranges).
 fn paint_items(page: &Page, range: std::ops::Range<usize>, skip: &[(usize, usize)], dirty: NSRect, images: &HashMap<String, Retained<NSImage>>, canvases: &HashMap<String, std::sync::Arc<volant_engine::canvas::Canvas>>) {
+    // Inside a transform, what's drawn can land anywhere: nothing is left out as off screen.
+    let everywhere = NSRect::new(NSPoint::new(-1e7, -1e7), NSSize::new(2e7, 2e7));
+    let mut dirty = dirty;
+    // For each open Clip or Transform, the area being drawn before it (Some for a transform).
+    let mut frames: Vec<Option<NSRect>> = Vec::new();
     let mut i = range.start;
     let mut next = 0;
     while i < range.end {
@@ -747,8 +752,24 @@ fn paint_items(page: &Page, range: std::ops::Range<usize>, skip: &[(usize, usize
                 // overflow: what follows is clipped until the matching Unclip.
                 NSGraphicsContext::saveGraphicsState_class();
                 rounded(rect(*x as f64, *y as f64, *w as f64, *h as f64), *radius as f64).addClip();
+                frames.push(None);
             }
-            Item::Unclip => NSGraphicsContext::restoreGraphicsState_class(),
+            Item::Transform { m } => {
+                // transform: what follows is drawn through the matrix until the matching Unclip.
+                NSGraphicsContext::saveGraphicsState_class();
+                let t = objc2_foundation::NSAffineTransform::transform();
+                let [a, b, c, d, e, f] = m.map(|v| v as f64);
+                t.setTransformStruct(objc2_foundation::NSAffineTransformStruct { m11: a, m12: b, m21: c, m22: d, tX: e, tY: f });
+                objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*t);
+                frames.push(Some(dirty));
+                dirty = everywhere;
+            }
+            Item::Unclip => {
+                NSGraphicsContext::restoreGraphicsState_class();
+                if let Some(Some(d)) = frames.pop() {
+                    dirty = d;
+                }
+            }
             Item::Rect { x, y, w, h, color, radius } => {
                 if intersects(dirty, *x as f64, *y as f64, *w as f64, *h as f64) {
                     ns_color(*color).setFill();

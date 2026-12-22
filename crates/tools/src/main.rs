@@ -70,7 +70,16 @@ impl volant_engine::script::Host for CurlHost {
                 let nl = b.iter().position(|&x| x == b'\n')?;
                 let head = String::from_utf8_lossy(&b[..nl]).to_string();
                 let (code, ty) = head.split_once(' ').unwrap_or((&head, ""));
-                return Some(Reply::ok(code.parse().ok()?, ty, b[nl + 1..].to_vec()));
+                let mut reply = Reply::ok(code.parse().ok()?, ty, b[nl + 1..].to_vec());
+                // Its address after redirects and its headers, kept beside it (when recorded).
+                if let Ok(side) = std::fs::read_to_string(format!("{c}.h")) {
+                    let mut lines = side.lines();
+                    if let Some(u) = lines.next().filter(|u| !u.is_empty() && *u != url) {
+                        reply.url = u.to_string();
+                    }
+                    reply.headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect();
+                }
+                return Some(reply);
             }
         }
         let mut cmd = std::process::Command::new("curl");
@@ -100,11 +109,6 @@ impl volant_engine::script::Host for CurlHost {
             let _ = std::fs::write(format!("{dir}/{n:03}.txt"), &body);
             eprintln!("fetched {n:03}: {url}");
         }
-        if let Some(c) = &cache {
-            let mut rec = format!("{code} {ty}\n").into_bytes();
-            rec.extend_from_slice(&body);
-            let _ = std::fs::write(c, rec);
-        }
         let mut reply = Reply::ok(code.parse().ok()?, ty, body);
         // The headers (curl writes one block per redirect; the last is the answer's).
         let head = String::from_utf8_lossy(&out.stderr);
@@ -112,6 +116,13 @@ impl volant_engine::script::Host for CurlHost {
         reply.headers = last.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
         if final_url != url {
             reply.url = final_url.to_string();
+        }
+        if let Some(c) = &cache {
+            let mut rec = format!("{code} {ty}\n").into_bytes();
+            rec.extend_from_slice(&reply.body);
+            let _ = std::fs::write(c, rec);
+            let side: String = std::iter::once(final_url.to_string()).chain(reply.headers.iter().map(|(k, v)| format!("{k}: {v}"))).collect::<Vec<_>>().join("\n");
+            let _ = std::fs::write(format!("{c}.h"), side);
         }
         Some(reply)
     }

@@ -923,3 +923,107 @@ console.log([h('b'), h('i'), h('f'), t('a1'), t('a2'), t('a3'), t('a4'), t('a6')
     assert_eq!(console(&mut rt), "30,20,10,150,180,35,50,590,50");
 }
 
+#[test]
+fn transition_events() {
+    // A change to a property an element transitions: run, start (after the delay) and end
+    // (after the duration), with the property and elapsed time; one cut short is cancelled.
+    let mut rt = page(r#"<style>#a{transition:opacity 2ms linear 1ms}#a.on{opacity:.5}
+#b{transition:margin 5s}#b.on{margin-left:9px}#b.off{margin-left:3px}</style>
+<div id=a></div><div id=b></div>
+<script>
+const log = []
+for (const ty of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel'])
+  for (const id of ['a', 'b'])
+    document.getElementById(id).addEventListener(ty, e => log.push(id + ' ' + e.type + ' ' + e.propertyName + ' ' + e.elapsedTime + ' ' + (e instanceof TransitionEvent)))
+setTimeout(() => { a.className = 'on'; b.className = 'on' }, 1)
+setTimeout(() => { b.className = 'off' }, 1500)
+setTimeout(() => console.log(log.join(', ')), 1600)
+</script>"#);
+    for _ in 0..4 {
+        rt.tick();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+    rt.tick();
+    assert_eq!(
+        console(&mut rt),
+        "a transitionrun opacity 0 true, b transitionrun margin-left 0 true, b transitionstart margin-left 0 true, a transitionstart opacity 0 true, a transitionend opacity 0.002 true, \
+b transitioncancel margin-left 0 true, b transitionrun margin-left 0 true, b transitionstart margin-left 0 true"
+    );
+}
+
+#[test]
+fn rotate_scale_and_skew_transforms() {
+    // Geometry through the matrix (bounding boxes), about the transform origin; the
+    // `rotate` and `scale` properties; children carried round; the computed matrix.
+    let mut rt = page(r#"<style>body{margin:0}.b{width:100px;height:50px;margin:40px}</style>
+<div class=b id=r style="transform:rotate(90deg)"></div>
+<div class=b id=s style="transform:scale(.5);transform-origin:0 0"></div>
+<div class=b id=k style="transform:translate(10px,5px) rotate(180deg)"></div>
+<div style="position:relative;transform:rotate(90deg);width:100px;height:100px"><div id=a style="position:absolute;width:20px;height:20px"></div></div>
+<div class=b id=p style="rotate:90deg;scale:2"></div>
+<script>
+const g = id => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(' ') }
+console.log(['r', 's', 'k', 'a', 'p'].map(g).join(','), getComputedStyle(document.getElementById('r')).transform)
+</script>"#);
+    rt.tick();
+    assert_eq!(console(&mut rt), "65 15 50 100,40 130 50 25,50 225 100 50,80 310 20 20,40 375 100 200 matrix(0, 1, -1, 0, 0, 0)");
+}
+
+
+#[test]
+fn custom_elements_and_shadow_trees() {
+    // A custom element upgraded on define and made by createElement, with its callbacks;
+    // its shadow tree: options, slots, retargeted events, scoped styles and the flat tree drawn.
+    let mut rt = page(r#"<style>p{color:#f00}</style>
+<x-card id=c a=1><b slot=title>Title</b><i>body</i></x-card>
+<script>
+const log = []
+customElements.define('x-card', class extends HTMLElement {
+  static observedAttributes = ['a']
+  constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = '<style>:host{display:block}p{color:#00f}::slotted(i){color:#0a0}</style><slot name=title></slot><p>inside</p><slot>none</slot>' }
+  connectedCallback() { log.push('connected') }
+  disconnectedCallback() { log.push('disconnected') }
+  attributeChangedCallback(n, o, v) { log.push(n + ':' + o + '>' + v) }
+})
+const c = document.getElementById('c'), p = c.shadowRoot.querySelector('p')
+c.setAttribute('a', '2')
+const made = document.createElement('x-card')
+document.body.addEventListener('click', e => log.push('click at ' + e.target.id))
+p.click()
+document.body.append(made); made.remove()
+log.push(made.shadowRoot.mode, p.isConnected, p.getRootNode({composed: true}) === document, c.shadowRoot.querySelector('slot').assignedNodes()[0].localName, c.querySelector('i').assignedSlot.name === '')
+console.log(log.join(' '))
+</script>"#);
+    assert_eq!(console(&mut rt), "a:null>1 connected a:1>2 click at c connected disconnected open true true b true");
+    let snap = rt.snapshot();
+    let page = render_snapshot(&snap, &[], Env { width: 800.0, height: 600.0, dark: false }, &ApproxFonts, &NoImages);
+    let svg = crate::svg::to_svg(&page);
+    assert!(svg.contains(r##"fill="#0000ff" style="white-space:pre">inside</text>"##), "{svg}");
+    assert!(svg.contains(r##"fill="#00aa00" style="white-space:pre">body</text>"##) && svg.contains(">Title</text>") && !svg.contains(">none</text>"), "{svg}");
+}
+
+#[test]
+fn declarative_shadow_roots() {
+    // <template shadowrootmode> in the page and through setHTMLUnsafe; getHTML writes them back;
+    // DOMParser leaves them templates; a clonable root comes with its host's copy.
+    let mut rt = page(r#"<div id=a><template shadowrootmode=open shadowrootserializable shadowrootclonable><b>in</b><slot></slot></template><i>out</i></div>
+<div id=c><template shadowrootmode=closed><p>hidden</p></template></div>
+<script>
+const a = document.getElementById('a'), log = []
+log.push(a.shadowRoot.mode, a.children.length, document.getElementById('c').shadowRoot)
+log.push(a.getHTML({serializableShadowRoots: true}))
+const w = document.createElement('div')
+w.setHTMLUnsafe('<span><template shadowrootmode=open>x</template></span>')
+log.push(w.firstChild.shadowRoot.textContent, w.innerHTML)
+log.push(new DOMParser().parseFromString('<div><template shadowrootmode=open></template></div>', 'text/html').querySelectorAll('template').length)
+log.push(Document.parseHTMLUnsafe('<div><template shadowrootmode=open>y</template></div>').querySelector('div').shadowRoot.textContent)
+log.push(a.cloneNode(false).shadowRoot.innerHTML)
+try { a.attachShadow({mode: 'closed'}) } catch (e) { log.push(e.name) }
+log.push(a.attachShadow({mode: 'open'}) === a.shadowRoot, a.shadowRoot.innerHTML === '')
+console.log(log.join(' | '))
+</script>"#);
+    assert_eq!(
+        console(&mut rt),
+        r#"open | 1 |  | <template shadowrootmode="open" shadowrootserializable="" shadowrootclonable=""><b>in</b><slot></slot></template><i>out</i> | x | <span></span> | 1 | y | <b>in</b><slot></slot> | NotSupportedError | true | true"#
+    );
+}

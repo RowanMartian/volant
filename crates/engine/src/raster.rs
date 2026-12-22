@@ -82,6 +82,11 @@ impl Canvas {
         Canvas { width, height, rgba }
     }
 
+    /// A transparent canvas (what a transformed box draws into first).
+    fn clear(width: u32, height: u32) -> Canvas {
+        Canvas { width, height, rgba: vec![0; (width * height * 4) as usize] }
+    }
+
     /// Blends `color` over the pixel with this much coverage.
     fn blend(&mut self, px: u32, py: u32, color: [u8; 4], cover: f32) {
         let a = color[3] as f32 / 255.0 * cover;
@@ -89,9 +94,81 @@ impl Canvas {
             return;
         }
         let k = ((py * self.width + px) * 4) as usize;
+        let da = self.rgba[k + 3];
+        if da == 255 {
+            for c in 0..3 {
+                let d = self.rgba[k + c] as f32;
+                self.rgba[k + c] = (d + (color[c] as f32 - d) * a).round() as u8;
+            }
+            return;
+        }
+        // Over a see-through pixel (in a transformed box's own canvas).
+        let da = da as f32 / 255.0;
+        let out = a + da * (1.0 - a);
         for c in 0..3 {
             let d = self.rgba[k + c] as f32;
-            self.rgba[k + c] = (d + (color[c] as f32 - d) * a).round() as u8;
+            self.rgba[k + c] = ((color[c] as f32 * a + d * da * (1.0 - a)) / out).round().min(255.0) as u8;
+        }
+        self.rgba[k + 3] = (out * 255.0).round() as u8;
+    }
+
+    /// Draws `layer` (a transformed box's canvas) through the matrix `m`, clipped.
+    fn composite(&mut self, layer: &Canvas, m: [f32; 6], clips: &[Shape]) {
+        let Some(inv) = crate::layout::mat_invert(m) else { return };
+        // What the layer drew.
+        let (mut l, mut t, mut r, mut b) = (u32::MAX, u32::MAX, 0, 0);
+        for py in 0..layer.height {
+            for px in 0..layer.width {
+                if layer.rgba[((py * layer.width + px) * 4 + 3) as usize] > 0 {
+                    l = l.min(px);
+                    t = t.min(py);
+                    r = r.max(px + 1);
+                    b = b.max(py + 1);
+                }
+            }
+        }
+        if l >= r || t >= b {
+            return;
+        }
+        let (bx, by, bw, bh) = crate::layout::mat_bounds(m, l as f32, t as f32, (r - l) as f32, (b - t) as f32);
+        let Some((x0, y0, x1, y1)) = self.span(Shape { x: bx, y: by, w: bw, h: bh, r: 0.0 }, clips) else { return };
+        let texel = |x: i64, y: i64| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= layer.width as i64 || y >= layer.height as i64 {
+                return [0.0; 4];
+            }
+            let k = ((y as u32 * layer.width + x as u32) * 4) as usize;
+            let a = layer.rgba[k + 3] as f32 / 255.0;
+            [layer.rgba[k] as f32 * a, layer.rgba[k + 1] as f32 * a, layer.rgba[k + 2] as f32 * a, a]
+        };
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let mut cover = 1.0;
+                for k in clips {
+                    cover *= k.coverage(px, py);
+                }
+                if cover <= 0.0 {
+                    continue;
+                }
+                // The layer under this pixel's centre, blended from the four nearest texels.
+                let (sx, sy) = crate::layout::mat_apply(inv, px as f32 + 0.5, py as f32 + 0.5);
+                let (fx, fy) = (sx - 0.5, sy - 0.5);
+                let (ix, iy) = (fx.floor() as i64, fy.floor() as i64);
+                let (wx, wy) = (fx - ix as f32, fy - iy as f32);
+                let mut p = [0.0f32; 4];
+                for (dx, dy, w) in [(0, 0, (1.0 - wx) * (1.0 - wy)), (1, 0, wx * (1.0 - wy)), (0, 1, (1.0 - wx) * wy), (1, 1, wx * wy)] {
+                    if w > 0.0 {
+                        let t = texel(ix + dx, iy + dy);
+                        for c in 0..4 {
+                            p[c] += t[c] * w;
+                        }
+                    }
+                }
+                if p[3] <= 0.0 {
+                    continue;
+                }
+                let color = [(p[0] / p[3]).round().min(255.0) as u8, (p[1] / p[3]).round().min(255.0) as u8, (p[2] / p[3]).round().min(255.0) as u8, (p[3] * 255.0).round().min(255.0) as u8];
+                self.blend(px, py, color, cover);
+            }
         }
     }
 
@@ -253,6 +330,10 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
         order.extend(range.map(|i| (i, dy)));
     }
     let mut clips: Vec<Shape> = Vec::new();
+    // What each open Clip or Transform was (true: a transform), and for each transform the
+    // canvas and clips it set aside.
+    let mut frames: Vec<bool> = Vec::new();
+    let mut set_aside: Vec<(Canvas, Vec<Shape>, [f32; 6])> = Vec::new();
     for (i, dy) in order {
         match &page.items[i] {
             Item::Rect { x, y, w, h, color, radius } => cv.fill(snapped(*x, y + dy, *w, *h, *radius), rgba(*color), &clips),
@@ -287,10 +368,29 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
                     cv.tiled(shape, &b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
                 }
             }
-            Item::Clip { x, y, w, h, radius } => clips.push(Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius }),
-            Item::Unclip => {
-                clips.pop();
+            Item::Clip { x, y, w, h, radius } => {
+                clips.push(Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius });
+                frames.push(false);
             }
+            Item::Transform { m } => {
+                // Drawn into a canvas of its own, then through the matrix.
+                let m = crate::layout::mat_moved(*m, 0.0, dy);
+                let under = std::mem::replace(&mut cv, Canvas::clear(width, height));
+                set_aside.push((under, std::mem::take(&mut clips), m));
+                frames.push(true);
+            }
+            Item::Unclip => match frames.pop() {
+                Some(true) => {
+                    if let Some((under, outer, m)) = set_aside.pop() {
+                        let layer = std::mem::replace(&mut cv, under);
+                        clips = outer;
+                        cv.composite(&layer, m, &clips);
+                    }
+                }
+                _ => {
+                    clips.pop();
+                }
+            },
         }
     }
     cv

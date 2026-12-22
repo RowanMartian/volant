@@ -1541,12 +1541,231 @@
     g.Crypto = Crypto; g.SubtleCrypto = SubtleCrypto
     g.crypto = Object.create(Crypto.prototype)
   }
-  const registry = new Map()
-  g.customElements = {
-    define(name, cls) { registry.set(name, cls) },
-    get(name) { return registry.get(name) },
-    whenDefined(name) { return Promise.resolve(registry.get(name)) },
-    upgrade: noop,
+  // ---------------------------------------------------------------- custom elements
+  {
+    const XHTML = 'http://www.w3.org/1999/xhtml'
+    const defs = new Map(), byCtor = new Map(), waiting = new Map()
+    const state = new WeakMap(), defOf = new WeakMap() // element -> 'custom' | 'failed', and its definition
+    const ALREADY = {}
+    const reserved = new Set(['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'])
+    const pcen = /^[a-z](?:[-.0-9_a-z\xB7\xC0-\xD6\xD8-\xF6\xF8-\u037D\u037F-\u1FFF\u200C\u200D\u203F\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]|[\u{10000}-\u{EFFFF}])*$/u
+    const validName = n => n.includes('-') && !reserved.has(n) && pcen.test(n)
+    const report = e => { if (g.reportError) g.reportError(e); else setTimeout(() => { throw e }) }
+    const call = (el, f, args) => { if (typeof f === 'function') try { f.apply(el, args) } catch (e) { report(e) } }
+    const lower = n => String(n).replace(/[A-Z]+/g, c => c.toLowerCase())
+    const D = Document.prototype
+    const create = D.createElement, createNS = D.createElementNS
+
+    // HTMLElement can be constructed, by a defined custom element's constructor:
+    // a new element, or the one being upgraded.
+    const Native = g.HTMLElement
+    const HTMLElement = function HTMLElement() {
+      const nt = new.target
+      if (!nt) throw new TypeError("Failed to construct 'HTMLElement': Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
+      const def = byCtor.get(nt)
+      if (!def) throw new TypeError("Failed to construct 'HTMLElement': Illegal constructor")
+      let el
+      if (def.stack.length) {
+        el = def.stack[def.stack.length - 1]
+        if (el === ALREADY) throw new TypeError("Failed to construct 'HTMLElement': this element was already constructed")
+        def.stack[def.stack.length - 1] = ALREADY
+      } else {
+        el = create.call(document, def.name)
+        state.set(el, 'custom'); defOf.set(el, def)
+      }
+      const proto = nt.prototype
+      Object.setPrototypeOf(el, proto !== null && typeof proto === 'object' ? proto : Native.prototype)
+      return el
+    }
+    HTMLElement.prototype = Native.prototype
+    Object.defineProperty(HTMLElement, 'prototype', { writable: false, enumerable: false, configurable: false })
+    Object.defineProperty(Native.prototype, 'constructor', { value: HTMLElement, writable: true, configurable: true })
+    Object.setPrototypeOf(HTMLElement, Object.getPrototypeOf(Native))
+    for (const k of Object.getOwnPropertyNames(g)) {
+      if (!k.startsWith('HTML') || k === 'HTMLElement') continue
+      const d = Object.getOwnPropertyDescriptor(g, k)
+      if (d && typeof d.value === 'function' && Object.getPrototypeOf(d.value) === Native) Object.setPrototypeOf(d.value, HTMLElement)
+    }
+    Object.defineProperty(g, 'HTMLElement', { value: HTMLElement, writable: true, configurable: true, enumerable: false })
+
+    const upgrade = (el, def) => {
+      if (state.has(el)) return
+      state.set(el, 'failed'); defOf.set(el, def)
+      def.stack.push(el)
+      try {
+        const r = Reflect.construct(def.ctor, [])
+        if (r !== el) throw new TypeError("custom element constructor for '" + def.name + "' didn't return the element")
+      } catch (e) {
+        report(e)
+        return
+      } finally { def.stack.pop() }
+      state.set(el, 'custom')
+      if (def.changed) for (const a of def.observed) { const v = el.getAttribute(a); if (v !== null) call(el, def.changed, [a, null, v, null]) }
+      if (el.isConnected) call(el, def.connected, [])
+    }
+    const candidate = el => !state.has(el) && el.namespaceURI === XHTML && el.ownerDocument === document && defs.get(el.localName)
+    // The tree changed (connected nodes, attributes of hyphenated elements).
+    g.__ceChanged = list => {
+      if (!defs.size) return
+      for (let j = 0; j < list.length; j++) {
+        const r = list[j], k = r[0]
+        if (k === 1 || k === 0) {
+          const node = r[2]
+          if (node.nodeType !== 1) continue
+          if (k === 1 && !node.isConnected) continue
+          for (const el of __hyphened(node)) {
+            const s = state.get(el)
+            if (s === 'custom') call(el, k ? defOf.get(el).connected : defOf.get(el).disconnected, [])
+            else if (k && !s) { const d = candidate(el); if (d) upgrade(el, d) }
+          }
+        } else if (k === 2 && state.get(r[1]) === 'custom') {
+          const el = r[1], d = defOf.get(el)
+          if (d.changed && d.observed.includes(r[2])) call(el, d.changed, [r[2], r[3], el.getAttribute(r[2]), null])
+        }
+      }
+    }
+    // Attribute changes of elements outside the document (the tree records only connected ones).
+    const EP = g.Element.prototype
+    for (const m of ['setAttribute', 'removeAttribute', 'toggleAttribute', 'setAttributeNS', 'removeAttributeNS']) {
+      const f = EP[m]
+      if (typeof f !== 'function') continue
+      const ns = m.endsWith('NS')
+      EP[m] = { [m](...a) {
+        if (state.get(this) !== 'custom' || this.isConnected) return f.apply(this, a)
+        const d = defOf.get(this)
+        const name = String(ns ? a[1] : a[0])
+        const local = ns ? name.slice(name.indexOf(':') + 1) : lower(name)
+        if (!d.changed || !d.observed.includes(local)) return f.apply(this, a)
+        const old = this.getAttribute(local)
+        const r = f.apply(this, a)
+        const now = this.getAttribute(local)
+        if (old !== now || m === 'setAttribute' || m === 'setAttributeNS') call(this, d.changed, [local, old, now, null])
+        return r
+      } }[m]
+    }
+
+    const construct = (def, fallback) => {
+      try {
+        const r = Reflect.construct(def.ctor, [])
+        if (!(r instanceof Native)) throw new TypeError("custom element constructor for '" + def.name + "' didn't return an HTML element")
+        if (r.attributes.length || r.hasChildNodes() || r.parentNode || r.ownerDocument !== document || r.localName !== def.name || r.namespaceURI !== XHTML) {
+          throw new DOMException("custom element constructor for '" + def.name + "' returned an element that isn't new and empty", 'NotSupportedError')
+        }
+        return r
+      } catch (e) {
+        report(e)
+        const el = fallback()
+        state.set(el, 'failed')
+        if (g.HTMLUnknownElement) Object.setPrototypeOf(el, g.HTMLUnknownElement.prototype)
+        return el
+      }
+    }
+    D.createElement = { createElement(name, opts) {
+      if (this === document && defs.size && arguments.length) {
+        const def = defs.get(lower(name))
+        if (def) return construct(def, () => create.call(this, name))
+      }
+      return create.apply(this, arguments)
+    } }.createElement
+    D.createElementNS = { createElementNS(ns, name, opts) {
+      if (this === document && defs.size && ns === XHTML) {
+        const def = defs.get(String(name))
+        if (def) return construct(def, () => createNS.call(this, ns, name))
+      }
+      return createNS.apply(this, arguments)
+    } }.createElementNS
+
+    // A frame's registry keeps its definitions apart (its elements aren't upgraded).
+    const others = new WeakMap()
+    const other = r => { let o = others.get(r); if (!o) others.set(r, o = { defs: new Map(), ctors: new Set(), waiting: new Map() }); return o }
+    class CustomElementRegistry {
+      define(name, ctor, options) {
+        if (arguments.length < 2) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': 2 arguments required")
+        if (this !== registry) {
+          name = String(name)
+          const o = other(this)
+          if (typeof ctor !== 'function' || !('prototype' in ctor)) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The provided value is not a constructor")
+          if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError')
+          if (o.defs.has(name) || o.ctors.has(ctor)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" has already been used with this registry', 'NotSupportedError')
+          o.defs.set(name, ctor); o.ctors.add(ctor)
+          const w = o.waiting.get(name)
+          if (w) { o.waiting.delete(name); w[1](ctor) }
+          return
+        }
+        name = String(name)
+        if (typeof ctor !== 'function' || !('prototype' in ctor)) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The provided value is not a constructor")
+        if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError')
+        if (defs.has(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" has already been used with this registry', 'NotSupportedError')
+        if (byCtor.has(ctor)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError')
+        if (this._defining) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': a definition is already running", 'NotSupportedError')
+        const ext = options && options.extends != null ? String(options.extends) : null
+        if (ext !== null && validName(ext)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + ext + '" is a custom element name', 'NotSupportedError')
+        let def
+        this._defining = true
+        try {
+          const proto = ctor.prototype
+          if (proto === null || typeof proto !== 'object') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': the constructor's prototype isn't an object")
+          const cb = k => {
+            const f = proto[k]
+            if (f !== undefined && typeof f !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': '" + k + "' isn't a function")
+            return f
+          }
+          def = { name, ctor, stack: [], extends: ext, connected: cb('connectedCallback'), disconnected: cb('disconnectedCallback'), adopted: cb('adoptedCallback'), changed: cb('attributeChangedCallback'), observed: [] }
+          if (def.changed) {
+            const o = ctor.observedAttributes
+            if (o !== undefined) def.observed = Array.from(o, String)
+          }
+          const dis = ctor.disabledFeatures
+          if (dis !== undefined) Array.from(dis, String)
+          if (ctor.formAssociated) for (const k of ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback']) cb(k)
+        } finally { this._defining = false }
+        // (Customized built-in elements, `is`, aren't supported, as in Safari.)
+        if (ext !== null) { byCtor.set(ctor, def); return }
+        defs.set(name, def); byCtor.set(ctor, def)
+        if (defs.size === 1) __ceWatch()
+        for (const el of __hyphened(document)) if (el.localName === name && candidate(el)) upgrade(el, def)
+        const w = waiting.get(name)
+        if (w) { waiting.delete(name); w[1](ctor) }
+      }
+      get(name) { if (this !== registry) return other(this).defs.get(String(name)); const d = defs.get(String(name)); return d ? d.ctor : undefined }
+      getName(ctor) {
+        if (this !== registry) { for (const [n, c] of other(this).defs) if (c === ctor) return n; return null }
+        const d = byCtor.get(ctor); return d && !d.extends ? d.name : null
+      }
+      whenDefined(name) {
+        name = String(name)
+        if (!validName(name)) return Promise.reject(new DOMException('"' + name + '" is not a valid custom element name', 'SyntaxError'))
+        if (this !== registry) {
+          const o = other(this), c = o.defs.get(name)
+          if (c) return Promise.resolve(c)
+          let w = o.waiting.get(name)
+          if (!w) { let res; const p = new Promise(r => { res = r }); o.waiting.set(name, w = [p, res]) }
+          return w[0]
+        }
+        const d = defs.get(name)
+        if (d) return Promise.resolve(d.ctor)
+        let w = waiting.get(name)
+        if (!w) { let res; const p = new Promise(r => { res = r }); waiting.set(name, w = [p, res]) }
+        return w[0]
+      }
+      upgrade(root) {
+        if (this !== registry) return
+        if (!(root instanceof Node)) throw new TypeError("Failed to execute 'upgrade' on 'CustomElementRegistry': parameter 1 is not of type 'Node'")
+        for (const el of __hyphened(root)) {
+          if (state.has(el) || el.namespaceURI !== XHTML) continue
+          const d = defs.get(el.localName)
+          if (d) upgrade(el, d)
+        }
+      }
+    }
+    Object.defineProperty(CustomElementRegistry.prototype, '_defining', { value: false, writable: true })
+    Object.defineProperty(CustomElementRegistry.prototype, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true })
+    const registry = new CustomElementRegistry()
+    g.CustomElementRegistry = function CustomElementRegistry() { throw new TypeError('Illegal constructor') }
+    g.CustomElementRegistry.prototype = CustomElementRegistry.prototype
+    Object.defineProperty(CustomElementRegistry.prototype, 'constructor', { value: g.CustomElementRegistry, writable: true, configurable: true })
+    g.customElements = registry
+    g.__newRegistry = () => new CustomElementRegistry()
   }
   // ---------------------------------------------------------------- more documents
   const NS = { html: 'http://www.w3.org/1999/xhtml', svg: 'http://www.w3.org/2000/svg' }
@@ -1607,6 +1826,24 @@
   g.XMLSerializer = class XMLSerializer { serializeToString(n) { return n.outerHTML || n.textContent || '' } }
   const cssSupports = g.__cssSupports; delete g.__cssSupports
   g.CSS = { supports(...a) { if (!a.length) throw new TypeError('CSS.supports needs an argument'); return cssSupports(...a.slice(0, 2)) }, escape: s => String(s).replace(/([^\w-])/g, '\\$1') }
+  {
+    // CSS.registerProperty: a custom property's initial value (inherited from
+    // the root, or on every element for one that doesn't inherit).
+    const registered = new Set()
+    g.CSS.registerProperty = function registerProperty(def) {
+      if (def === null || typeof def !== 'object') throw new TypeError("CSS.registerProperty: The provided value is not of type 'PropertyDefinition'.")
+      const name = String(def.name), syntax = def.syntax === undefined ? '*' : String(def.syntax)
+      if (!name.startsWith('--')) throw new DOMException("CSS.registerProperty: '" + name + "' is not a custom property name", 'SyntaxError')
+      if (registered.has(name)) throw new DOMException("CSS.registerProperty: '" + name + "' is already registered", 'InvalidModificationError')
+      if (def.inherits === undefined) throw new TypeError("CSS.registerProperty: 'inherits' is required")
+      if (syntax.trim() !== '*' && def.initialValue === undefined) throw new DOMException("CSS.registerProperty: an initial value is needed for syntax '" + syntax + "'", 'SyntaxError')
+      registered.add(name)
+      if (def.initialValue === undefined) return
+      const sheet = new g.CSSStyleSheet()
+      sheet.replaceSync((def.inherits ? ':root' : '*, ::before, ::after') + ' { ' + name + ': ' + String(def.initialValue) + ' }')
+      document.adoptedStyleSheets = [sheet, ...document.adoptedStyleSheets]
+    }
+  }
   g.trustedTypes = undefined
   // ---------------------------------------------------------------- Intl
   // Number and date formatting as pages show it: English patterns, the
@@ -3358,9 +3595,68 @@
     constructor(text, sheet, parent) { this.cssText = text; this.parentStyleSheet = sheet || null; this.parentRule = parent || null }
   }
   Object.assign(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 })
+  // A style rule's declarations, live: changes write the rule (and its sheet) back.
+  const liveDecls = rule => {
+    const list = [] // [name, value, important]
+    const norm = n => { n = String(n).trim(); return n.startsWith('--') ? n : n.toLowerCase() }
+    const parse = t => {
+      for (const part of String(t).split(';')) {
+        const k = part.indexOf(':')
+        if (k < 0) continue
+        const name = norm(part.slice(0, k))
+        let v = part.slice(k + 1).trim()
+        if (!name) continue
+        const imp = /!\s*important$/i.test(v)
+        if (imp) v = v.replace(/!\s*important$/i, '').trim()
+        const at = list.findIndex(x => x[0] === name)
+        if (at >= 0) list.splice(at, 1)
+        list.push([name, v, imp])
+      }
+    }
+    parse(ruleBody(rule.cssText))
+    const text = () => list.map(([n, v, i]) => n + ': ' + v + (i ? ' !important' : '') + ';').join(' ')
+    const write = () => {
+      rule.cssText = rule.selectorText + ' { ' + text() + (list.length ? ' ' : '') + '}'
+      const sh = rule.parentStyleSheet
+      if (sh && sh._sync) sh._sync()
+    }
+    const find = n => list.findIndex(x => x[0] === n)
+    const dash = k => k.startsWith('--') ? k : k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-')
+    const api = {
+      get length() { return list.length },
+      item(i) { return list[i] ? list[i][0] : '' },
+      getPropertyValue(n) { const k = find(norm(n)); return k < 0 ? '' : list[k][1] },
+      getPropertyPriority(n) { const k = find(norm(n)); return k >= 0 && list[k][2] ? 'important' : '' },
+      setProperty(n, v, prio) {
+        n = norm(n)
+        v = v == null ? '' : String(v).trim()
+        if (!v) { this.removeProperty(n); return }
+        const e = [n, v, String(prio || '').toLowerCase() === 'important'], k = find(n)
+        if (k < 0) list.push(e); else list[k] = e
+        write()
+      },
+      removeProperty(n) { n = norm(n); const k = find(n); if (k < 0) return ''; const old = list[k][1]; list.splice(k, 1); write(); return old },
+      get cssText() { return text() },
+      set cssText(t) { list.length = 0; parse(t); write() },
+      get parentRule() { return rule },
+    }
+    return new Proxy(api, {
+      get(t, k, r) { if (typeof k === 'string' && !(k in t)) return /^\d+$/.test(k) ? (list[+k] ? list[+k][0] : undefined) : t.getPropertyValue(dash(k)); return Reflect.get(t, k, r) },
+      set(t, k, v, r) { if (typeof k === 'string' && !(k in t)) { t.setProperty(dash(k), v); return true } return Reflect.set(t, k, v, r) },
+    })
+  }
   class CSSStyleRule extends CSSRule {
-    constructor(text, sheet, parent) { super(text, sheet, parent); this.type = 1; this.selectorText = text.slice(0, braceAt(text)).trim() }
-    get style() { const d = declsOf(ruleBody(this.cssText)); Object.defineProperty(this, 'style', { value: d, configurable: true }); return d }
+    constructor(text, sheet, parent) { super(text, sheet, parent); this.type = 1; Object.defineProperty(this, '_sel', { value: text.slice(0, braceAt(text)).trim(), writable: true }) }
+    get selectorText() { return this._sel }
+    set selectorText(v) {
+      v = String(v).trim()
+      if (!v) return
+      try { document.createDocumentFragment().querySelector(v) } catch (_) { return }
+      this._sel = v
+      this.cssText = v + ' {' + ruleBody(this.cssText) + '}'
+      if (this.parentStyleSheet && this.parentStyleSheet._sync) this.parentStyleSheet._sync()
+    }
+    get style() { const d = liveDecls(this); Object.defineProperty(this, 'style', { value: d, configurable: true }); return d }
   }
   class CSSGroupingRule extends CSSRule {
     constructor(text, sheet, parent) { super(text, sheet, parent); this.cssRules = parseRules(ruleBody(text), sheet, this) }
@@ -3461,6 +3757,7 @@
       const text = this._rules.map(r => r.cssText).join('\n')
       if (this._owner && this._owner.localName === 'style') { this._owner.textContent = text; this._text = this._owner.textContent }
       else if (this._style) this._style.textContent = this._disabled ? '' : text
+      if (this._roots) for (const r of this._roots) g.__adoptedChanged(r)
     }
   }
   {
@@ -3505,14 +3802,7 @@
         for (const s of adopted) show(s)
       },
     })
-    // Shadow roots are their hosts here, so a shadow root's adopted sheets apply to the page.
     const show = s => { if (s instanceof CSSStyleSheet && !s._style) { s._style = document.createElement('style'); kept.add(s._style); (document.head || document.documentElement).appendChild(s._style); s._sync() } }
-    const byHost = new WeakMap()
-    Object.defineProperty(Element.prototype, 'adoptedStyleSheets', {
-      configurable: true,
-      get() { let l = byHost.get(this); if (!l) byHost.set(this, l = []); return l },
-      set(list) { const l = Array.from(list); byHost.set(this, l); for (const s of l) show(s) },
-    })
   }
 
   // <a> and <area> expose the parts of their address, like location does.
@@ -3657,7 +3947,19 @@
     const need = (n, k, what) => { if (n < k) throw new TypeError(what + ': ' + k + ' argument' + (k > 1 ? 's' : '') + ' required, but only ' + n + ' present.') }
     const liveRanges = new Set()
     // window.reportError: the error reaches the page's error handling as an uncaught one would.
-    const reportError = g.reportError || (g.reportError = e => { setTimeout(() => { throw e }, 0) })
+    // (An error event at the window first; one a handler cancels goes no further.)
+    if (!g.reportError) {
+      g.reportError = { reportError(e) {
+        if (!arguments.length) throw new TypeError("Window.reportError: 1 argument required, but only 0 present.")
+        let ev = null
+        try {
+          ev = new ErrorEvent('error', { message: e && e.message !== undefined ? `Uncaught ${e.name || 'Error'}: ${e.message}` : 'Uncaught ' + String(e), filename: location.href, error: e, cancelable: true })
+          g.dispatchEvent(ev)
+        } catch (_) {}
+        if (!ev || !ev.defaultPrevented) setTimeout(() => { throw e }, 0)
+      } }.reportError
+    }
+    const reportError = g.reportError
     const observed = new Map()
     const pending = new Set()
     let scheduled = false
@@ -4087,6 +4389,8 @@
     // The tree changed: move live ranges' boundaries, and tell observers
     // (one childList record per operation, as the DOM groups them).
     g.__domChanged = list => {
+      if (g.__ceChanged) g.__ceChanged(list)
+      if (g.__slotsChanged) g.__slotsChanged(list)
       const out = [], accs = new Map()
       for (const r of list) {
         const k = r[0]
@@ -4823,6 +5127,7 @@
         location: { get: () => loc, set: v => navigate(f, v), configurable: true },
         length: { get: () => win.document ? win.document.getElementsByTagName('iframe').length : 0, configurable: true },
         onload: own(null), onerror: own(null), onmessage: own(null),
+        customElements: own(g.__newRegistry()),
       })
       return win
     }
@@ -4876,13 +5181,13 @@
         if (gen !== f.gen) return
         const ty = (r.headers.get('content-type') || 'text/html').split(';')[0].trim().toLowerCase()
         const url = r.url || href
-        show(f, __parseDocument(t, ty, url), url, gen)
+        show(f, __parseDocument(t, ty, url, true), url, gen)
       })).catch(() => { if (gen === f.gen) fireLoad(f) })
     }
     const start = el => {
       const f = frameOf(el)
       const sd = el.getAttribute('srcdoc')
-      if (sd !== null) { show(f, __parseDocument(sd, 'text/html', 'about:srcdoc'), 'about:srcdoc', ++f.gen); return }
+      if (sd !== null) { show(f, __parseDocument(sd, 'text/html', 'about:srcdoc', true), 'about:srcdoc', ++f.gen); return }
       const src = el.getAttribute('src')
       const p = src && src.trim() ? __urlParse(src, document.baseURI) : null
       load(f, p ? p[0] : 'about:blank')
@@ -4908,6 +5213,189 @@
         seen.add(P)
         const d = Object.getOwnPropertyDescriptor(P, 'style')
         if (d && d.get && !d.set) Object.defineProperty(P, 'style', { get: d.get, set(v) { this.style.cssText = v }, configurable: true, enumerable: d.enumerable })
+      }
+    }
+  }
+  // ---------------------------------------------------------------- shadow trees
+  {
+    const SR = g.ShadowRoot.prototype, EP = g.Element.prototype
+    const info = new WeakMap() // shadow root -> its options
+    const rootOf = { get: h => shadowGet.call(h), set() {} } // host -> shadow root (closed ones too)
+    const attach = EP.attachShadow
+    const valid = new Set(['article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'main', 'nav', 'p', 'section', 'span'])
+    let watching = false
+    EP.attachShadow = { attachShadow(init) {
+      if (!arguments.length) throw new TypeError("Failed to execute 'attachShadow' on 'Element': 1 argument required, but only 0 present.")
+      if (init === null || typeof init !== 'object') throw new TypeError("Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.")
+      const mode = init.mode
+      if (mode !== 'open' && mode !== 'closed') throw new TypeError("Failed to execute 'attachShadow' on 'Element': The provided value '" + mode + "' is not a valid enum value of type ShadowRootMode.")
+      const name = this.localName
+      if (this.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !(valid.has(name) || (name.includes('-') && /^[a-z]/.test(name)))) {
+        throw new DOMException("Failed to execute 'attachShadow' on 'Element': This element does not support attachShadow", 'NotSupportedError')
+      }
+      const old = shadowGet.call(this)
+      if (old) {
+        if (getAttr.call(old, 'declarative') === null || infoOf(old).mode !== mode) throw new DOMException("Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.", 'NotSupportedError')
+        return attach.call(this)
+      }
+      const r = attach.call(this, mode, !!init.delegatesFocus, !!init.clonable, !!init.serializable, init.slotAssignment === 'manual')
+      info.set(r, { mode, delegatesFocus: !!init.delegatesFocus, slotAssignment: init.slotAssignment === 'manual' ? 'manual' : 'named', clonable: !!init.clonable, serializable: !!init.serializable, sheets: [] })
+      rootOf.set(this, r)
+      if (!watching) { watching = true; __ceWatch() }
+      return r
+    } }.attachShadow
+    const shadowGet = Object.getOwnPropertyDescriptor(EP, 'shadowRoot').get
+    const getAttr = EP.getAttribute
+    // (A root the parser made from a <template shadowrootmode> has its options as attributes.)
+    const infoOf = r => {
+      let o = info.get(r)
+      if (!o && r) {
+        const has = k => getAttr.call(r, k) !== null
+        o = { mode: getAttr.call(r, 'mode') === 'closed' ? 'closed' : 'open', delegatesFocus: has('delegatesfocus'), slotAssignment: has('slotassignment') ? 'manual' : 'named', clonable: has('clonable'), serializable: has('serializable'), sheets: [] }
+        info.set(r, o)
+        if (!watching) { watching = true; __ceWatch() }
+      }
+      return o
+    }
+    Object.defineProperty(EP, 'shadowRoot', { configurable: true, enumerable: true, get() { const r = shadowGet.call(this); return r && infoOf(r).mode === 'open' ? r : null } })
+    const opt = k => ({ configurable: true, enumerable: true, get() { const o = infoOf(this); return o ? o[k] : undefined } })
+    for (const k of ['mode', 'delegatesFocus', 'slotAssignment', 'clonable', 'serializable']) Object.defineProperty(SR, k, opt(k))
+    const inner = Object.getOwnPropertyDescriptor(EP, 'innerHTML') || Object.getOwnPropertyDescriptor(g.HTMLElement.prototype, 'innerHTML')
+    if (inner) Object.defineProperty(SR, 'innerHTML', { configurable: true, enumerable: true, get() { return inner.get.call(this) }, set(v) { inner.set.call(this, v) } })
+    // <template shadowrootmode> and friends, reflected.
+    const TP = g.HTMLTemplateElement && g.HTMLTemplateElement.prototype
+    if (TP) {
+      const acc = (name, get, set) => Object.defineProperty(TP, name, { configurable: true, enumerable: true, get, set })
+      acc('shadowRootMode', function () { const v = (this.getAttribute('shadowrootmode') || '').toLowerCase(); return v === 'open' || v === 'closed' ? v : '' }, function (v) { this.setAttribute('shadowrootmode', v) })
+      for (const [p, a] of [['shadowRootDelegatesFocus', 'shadowrootdelegatesfocus'], ['shadowRootClonable', 'shadowrootclonable'], ['shadowRootSerializable', 'shadowrootserializable']]) {
+        acc(p, function () { return this.hasAttribute(a) }, function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a) })
+      }
+      acc('shadowRootSlotAssignment', function () { return (this.getAttribute('shadowrootslotassignment') || '').toLowerCase() === 'manual' ? 'manual' : 'named' }, function (v) { this.setAttribute('shadowrootslotassignment', v) })
+    }
+    Object.defineProperty(g.Document, 'parseHTMLUnsafe', { configurable: true, writable: true, value: function parseHTMLUnsafe(html) {
+      if (!arguments.length) throw new TypeError("Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present.")
+      return __parseDocument(String(html), 'text/html', undefined, true)
+    } })
+    const getHTML = function getHTML(o) {
+      const roots = o && o.shadowRoots ? Array.from(o.shadowRoots) : []
+      return this.__getHTML(!!(o && o.serializableShadowRoots), ...roots)
+    }
+    for (const P of [SR, EP]) {
+      Object.defineProperty(P, 'getHTML', { value: getHTML, writable: true, configurable: true })
+      Object.defineProperty(P, '__getHTML', { enumerable: false })
+      Object.defineProperty(P, 'setHTMLUnsafe', { enumerable: false })
+    }
+    Object.defineProperty(SR, 'activeElement', { configurable: true, enumerable: true, get() {
+      let a = document.activeElement
+      while (a) { const r = a.getRootNode(); if (r === this) return a; if (!(r instanceof g.ShadowRoot)) return null; a = r.host }
+      return null
+    } })
+    Object.defineProperty(SR, 'styleSheets', { configurable: true, enumerable: true, get() {
+      const list = Array.from(this.querySelectorAll('style'), el => el.sheet).filter(Boolean)
+      list.item = i => list[i] || null
+      return list
+    } })
+    // Adopted sheets: their texts go to the engine with the root's scope.
+    const push = r => { const o = infoOf(r); if (o) __setAdopted(r, o.sheets.filter(s => !s.disabled).map(s => s.cssRules ? Array.from(s.cssRules, x => x.cssText).join('\n') : '')) }
+    g.__adoptedChanged = push
+    Object.defineProperty(SR, 'adoptedStyleSheets', { configurable: true, enumerable: true,
+      get() { const o = infoOf(this); return o ? o.sheets : [] },
+      set(list) {
+        const o = infoOf(this)
+        if (!o) return
+        const l = Array.from(list)
+        for (const s of l) if (!(s instanceof g.CSSStyleSheet)) throw new TypeError("Failed to set the 'adoptedStyleSheets' property on 'ShadowRoot': Failed to convert value to 'CSSStyleSheet'.")
+        for (const s of o.sheets) if (s._roots && !l.includes(s)) s._roots.delete(this)
+        for (const s of l) { if (!s._roots) Object.defineProperty(s, '_roots', { value: new Set() }); s._roots.add(this) }
+        o.sheets = l
+        push(this)
+      } })
+    Object.defineProperty(SR, 'onslotchange', { configurable: true, enumerable: true, writable: true, value: null })
+
+    // Slots: a host's children go in the first slot of their slot name.
+    const slotName = n => n.nodeType === 1 ? (n.getAttribute('slot') || '') : n.nodeType === 3 ? '' : null
+    const hostRoot = n => { const r = n.getRootNode(); return r instanceof g.ShadowRoot ? r : null }
+    const slotsOf = r => Array.from(r.querySelectorAll('slot'))
+    const assigned = slot => {
+      const r = hostRoot(slot)
+      if (!r) return []
+      const name = slot.getAttribute('name') || ''
+      if (slotsOf(r).find(s => (s.getAttribute('name') || '') === name) !== slot) return []
+      return Array.from(r.host.childNodes).filter(n => slotName(n) === name)
+    }
+    const flat = (slot, out) => {
+      const a = assigned(slot)
+      const list = a.length ? a : Array.from(slot.childNodes)
+      for (const n of list) { if (n.localName === 'slot' && hostRoot(n)) flat(n, out); else out.push(n) }
+      return out
+    }
+    const Slot = g.HTMLSlotElement
+    if (Slot) {
+      const P = Slot.prototype
+      P.assignedNodes = function assignedNodes(o) { return o && o.flatten ? flat(this, []).filter(n => !(n.parentNode === this && !assigned(this).length) || true) : assigned(this) }
+      P.assignedElements = function assignedElements(o) { return this.assignedNodes(o).filter(n => n.nodeType === 1) }
+      P.assign = function assign() {}
+      if (!Object.getOwnPropertyDescriptor(P, 'name')) Object.defineProperty(P, 'name', { configurable: true, enumerable: true, get() { return this.getAttribute('name') || '' }, set(v) { this.setAttribute('name', v) } })
+    }
+    const slotOf = n => {
+      const host = n.parentNode
+      if (!host || host.nodeType !== 1) return null
+      const r = rootOf.get(host)
+      if (!r || infoOf(r).mode !== 'open') return null
+      const name = slotName(n)
+      if (name === null) return null
+      return slotsOf(r).find(s => (s.getAttribute('name') || '') === name) || null
+    }
+    // ElementInternals: custom elements' states and ARIA (form participation is not drawn).
+    {
+      const had = new WeakSet()
+      class CustomStateSet extends Set {}
+      class ElementInternals {
+        constructor(el) { Object.defineProperties(this, { _el: { value: el }, states: { value: new CustomStateSet(), enumerable: true } }) }
+        get shadowRoot() { const r = rootOf.get(this._el); return r || null }
+        get form() { return this._el.closest('form') }
+        get labels() { return [] }
+        get willValidate() { return false }
+        get validity() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false } }
+        get validationMessage() { return '' }
+        setFormValue() {}
+        setValidity() {}
+        checkValidity() { return true }
+        reportValidity() { return true }
+      }
+      g.ElementInternals = ElementInternals; g.CustomStateSet = CustomStateSet
+      g.HTMLElement.prototype.attachInternals = function attachInternals() {
+        if (!this.localName.includes('-')) throw new DOMException("Failed to execute 'attachInternals' on 'HTMLElement': Unable to attach ElementInternals to non-custom elements.", 'NotSupportedError')
+        if (had.has(this)) throw new DOMException("Failed to execute 'attachInternals' on 'HTMLElement': ElementInternals for the specified element was already attached.", 'NotSupportedError')
+        had.add(this)
+        return new ElementInternals(this)
+      }
+    }
+    Object.defineProperty(EP, 'assignedSlot', { configurable: true, enumerable: true, get() { return slotOf(this) } })
+    Object.defineProperty(g.Text.prototype, 'assignedSlot', { configurable: true, enumerable: true, get() { return slotOf(this) } })
+    if (!Object.getOwnPropertyDescriptor(EP, 'slot')) Object.defineProperty(EP, 'slot', { configurable: true, enumerable: true, get() { return this.getAttribute('slot') || '' }, set(v) { this.setAttribute('slot', v) } })
+
+    // slotchange: when a slot's assigned nodes change (checked at the next microtask).
+    const last = new WeakMap(), dirty = new Set()
+    let queued = false
+    const flush = () => {
+      queued = false
+      const roots = [...dirty]
+      dirty.clear()
+      for (const r of roots) for (const s of slotsOf(r)) {
+        const now = assigned(s), was = last.get(s) || []
+        if (now.length === was.length && now.every((n, k) => n === was[k])) continue
+        last.set(s, now)
+        s.dispatchEvent(new Event('slotchange', { bubbles: true }))
+      }
+    }
+    const mark = r => { if (!r) return; dirty.add(r); if (!queued) { queued = true; queueMicrotask(flush) } }
+    g.__slotsChanged = list => {
+      if (!watching) return
+      for (let j = 0; j < list.length; j++) {
+        const r = list[j], k = r[0]
+        if (k === 0 || k === 1) { mark(rootOf.get(r[1])); if (r[2].nodeType === 1 && (r[2].localName === 'slot' || r[2].firstElementChild)) mark(hostRoot(r[1])) }
+        else if (k === 2) { if (r[2] === 'slot' && r[1].parentNode) mark(rootOf.get(r[1].parentNode)); else if (r[2] === 'name') mark(hostRoot(r[1])) }
       }
     }
   }

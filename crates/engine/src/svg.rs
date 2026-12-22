@@ -33,6 +33,7 @@ pub fn to_svg(page: &Page) -> String {
                 ));
             }
             Item::Unclip => out.push_str("</g>"),
+            Item::Transform { m } => out.push_str(&format!(r#"<g transform="matrix({} {} {} {} {} {})">"#, m[0], m[1], m[2], m[3], m[4], m[5])),
             Item::Tiled { x, y, w, h, radius, src, ox, oy, tw, th, sx, sy } => {
                 clips += 1;
                 out.push_str(&format!(

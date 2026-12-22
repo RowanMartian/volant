@@ -37,7 +37,99 @@ pub enum Item {
     Tiled { x: f32, y: f32, w: f32, h: f32, radius: f32, src: String, ox: f32, oy: f32, tw: f32, th: f32, sx: f32, sy: f32 },
     /// Clips what follows, up to the matching `Unclip`, to a (rounded) rectangle (`overflow`).
     Clip { x: f32, y: f32, w: f32, h: f32, radius: f32 },
+    /// Draws what follows, up to the matching `Unclip`, through a 2D matrix (CSS
+    /// `transform`) in page coordinates: x' = a x + c y + e, y' = b x + d y + f.
+    Transform { m: [f32; 6] },
     Unclip,
+}
+
+/// `a` after `b`: the matrix that applies `b`, then `a`.
+pub fn mat_mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+/// Where a matrix takes a point.
+pub fn mat_apply(m: [f32; 6], x: f32, y: f32) -> (f32, f32) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// A matrix's inverse (`None` when it flattens everything).
+pub fn mat_invert(m: [f32; 6]) -> Option<[f32; 6]> {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
+    Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
+}
+
+/// The box a rectangle covers once through a matrix.
+pub fn mat_bounds(m: [f32; 6], x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let pts = [mat_apply(m, x, y), mat_apply(m, x + w, y), mat_apply(m, x, y + h), mat_apply(m, x + w, y + h)];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (px, py) in pts {
+        x0 = x0.min(px);
+        y0 = y0.min(py);
+        x1 = x1.max(px);
+        y1 = y1.max(py);
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// A matrix moved by (dx, dy) along with what it draws.
+pub fn mat_moved(m: [f32; 6], dx: f32, dy: f32) -> [f32; 6] {
+    [m[0], m[1], m[2], m[3], m[4] + dx - (m[0] * dx + m[2] * dy), m[5] + dy - (m[1] * dx + m[3] * dy)]
+}
+
+/// The matrix a box's transform properties make, for its border box at (x, y), w × h
+/// (`None` when it only moves the box, or nothing).
+fn box_matrix(s: &Style, x: f32, y: f32, w: f32, h: f32) -> Option<[f32; 6]> {
+    if s.xform.is_none() && s.rotate.is_none() && s.scale.is_none() {
+        return None;
+    }
+    let tr = |dx: f32, dy: f32| [1.0, 0.0, 0.0, 1.0, dx, dy];
+    let (ox, oy) = (x + s.transform_origin.0.resolve(w), y + s.transform_origin.1.resolve(h));
+    let mut m = tr(ox, oy);
+    if let Some((tx, ty)) = s.translate_own {
+        m = mat_mul(m, tr(tx.resolve(w), ty.resolve(h)));
+    }
+    if let Some(r) = s.rotate {
+        m = mat_mul(m, ops_matrix(&[r], w, h));
+    }
+    if let Some((sx, sy)) = s.scale {
+        m = mat_mul(m, [sx, 0.0, 0.0, sy, 0.0, 0.0]);
+    }
+    m = mat_mul(m, ops_matrix(s.xform.as_deref().unwrap_or(&[]), w, h));
+    m = mat_mul(m, tr(-ox, -oy));
+    let identity = (m[0] - 1.0).abs() < 1e-6 && m[1].abs() < 1e-6 && m[2].abs() < 1e-6 && (m[3] - 1.0).abs() < 1e-6;
+    (!identity || m[4].abs() > 1e-4 || m[5].abs() > 1e-4).then_some(m)
+}
+
+/// The matrix a list of transform functions makes (percentages of a w × h box).
+pub fn ops_matrix(ops: &[css_style::TOp], w: f32, h: f32) -> [f32; 6] {
+    let tr = |dx: f32, dy: f32| [1.0, 0.0, 0.0, 1.0, dx, dy];
+    let mut m = tr(0.0, 0.0);
+    for op in ops {
+        let k = match *op {
+            css_style::TOp::Translate(dx, dy) => tr(dx.resolve(w), dy.resolve(h)),
+            css_style::TOp::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
+            css_style::TOp::Rotate(t) => {
+                let (sn, cs) = t.sin_cos();
+                [cs, sn, -sn, cs, 0.0, 0.0]
+            }
+            css_style::TOp::Skew(ax, ay) => [1.0, ay.tan(), ax.tan(), 1.0, 0.0, 0.0],
+            css_style::TOp::Matrix(m) => m,
+        };
+        m = mat_mul(m, k);
+    }
+    m
 }
 
 /// Where a node was drawn, for finding what a click hit.
@@ -178,7 +270,7 @@ impl Page {
                 break;
             }
             match self.items[i] {
-                Item::Clip { .. } => depth += 1,
+                Item::Clip { .. } | Item::Transform { .. } => depth += 1,
                 Item::Unclip => depth = depth.saturating_sub(1),
                 _ => {}
             }
@@ -1228,6 +1320,8 @@ struct Seg {
     bg: usize,
     z: Option<i32>,
     ctx: bool,
+    /// Its items start with a `Transform` and end with its `Unclip`.
+    wrapped: bool,
 }
 
 fn font_of(s: &Style) -> Font {
@@ -2641,13 +2735,34 @@ impl<'r> Ctx<'_> {
                 }
             }
         }
-        // Positioned boxes, flex and grid items with a z-index, and the root element are painted in stacking order.
+        // A transform that rotates, scales or skews: everything the box drew, through its
+        // matrix (and where things are, for clicks and geometry, as their bounding boxes).
+        let (mut wrapped, mut matrixed) = (false, false);
+        if self.items.len() > paint_at || self.hits.len() > hits_at || self.links.len() > links_at {
+            if let Some(m) = box_matrix(&s, box_x, y, border_w, height) {
+                matrixed = true;
+                if self.items.len() > paint_at {
+                    self.items.insert(paint_at, Item::Transform { m });
+                    self.layers_moved(paint_at, 1);
+                    self.items.push(Item::Unclip);
+                    wrapped = true;
+                }
+                for h in &mut self.hits[hits_at..] {
+                    (h.x, h.y, h.w, h.h) = mat_bounds(m, h.x, h.y, h.w, h.h);
+                }
+                for l in &mut self.links[links_at..] {
+                    (l.x, l.y, l.w, l.h) = mat_bounds(m, l.x, l.y, l.w, l.h);
+                }
+            }
+        }
+        // Positioned boxes, flex and grid items with a z-index, transformed boxes and the root element are painted in stacking order.
         let flex_item = s.z_index.is_some() && self.dom.nodes.get(b.node as usize).and_then(|n| self.styles.get(n.parent as usize)).is_some_and(|p| matches!(p.display, Display::Flex | Display::Grid));
         let root = b.node == self.root_el;
-        if (positioned || flex_item || root) && self.items.len() > paint_at {
-            let ctx = s.z_index.is_some() || root || matches!(s.position, Position::Fixed | Position::Sticky);
+        if (positioned || flex_item || root || wrapped) && self.items.len() > paint_at {
+            let ctx = s.z_index.is_some() || root || wrapped || matches!(s.position, Position::Fixed | Position::Sticky);
             let z = if root { Some(0) } else { s.z_index };
-            self.segs.push(Seg { items: (paint_at, self.items.len()), bg: n_under.min(self.items.len() - paint_at), z, ctx });
+            let bg = n_under.min(self.items.len() - paint_at - if wrapped { 2 } else { 0 });
+            self.segs.push(Seg { items: (paint_at, self.items.len()), bg, z, ctx, wrapped });
         }
         // position: relative and transform: translate move the box (and everything in it) after layout.
         let (mut dx, mut dy) = (0.0, 0.0);
@@ -2655,7 +2770,8 @@ impl<'r> Ctx<'_> {
             dx += if s.inset[3] != Len::Auto { s.inset[3].resolve(cb_w) } else if s.inset[1] != Len::Auto { -s.inset[1].resolve(cb_w) } else { 0.0 };
             dy += if s.inset[0] != Len::Auto { s.inset[0].resolve(cb_w) } else if s.inset[2] != Len::Auto { -s.inset[2].resolve(cb_w) } else { 0.0 };
         }
-        for (tx, ty) in [s.translate, s.translate_own].into_iter().flatten() {
+        // (With a matrix, `translate` is in it.)
+        for (tx, ty) in [s.translate, s.translate_own.filter(|_| !matrixed)].into_iter().flatten() {
             dx += tx.resolve(border_w);
             dy += ty.resolve(height);
         }
@@ -2763,6 +2879,8 @@ impl<'r> Ctx<'_> {
             } else if let Item::Tiled { y, oy, .. } = it {
                 *y += dy;
                 *oy += dy;
+            } else if let Item::Transform { m } = it {
+                *m = mat_moved(*m, 0.0, dy);
             }
         }
         for l in &mut self.links[links.0..links.1] {
@@ -2793,6 +2911,7 @@ impl<'r> Ctx<'_> {
                     *ox += dx;
                     *oy += dy;
                 }
+                Item::Transform { m } => *m = mat_moved(*m, dx, dy),
                 Item::Unclip => {}
             }
         }
@@ -4710,9 +4829,11 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
     let n = segs.len();
     // segs[n] is the page itself.
     let mut all: Vec<Seg> = segs.to_vec();
-    all.push(Seg { items: (0, items.len()), bg: 0, z: Some(0), ctx: true });
+    all.push(Seg { items: (0, items.len()), bg: 0, z: Some(0), ctx: true, wrapped: false });
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| (all[i].items.0, std::cmp::Reverse(all[i].items.1)));
+    // (Outer boxes first; of two with the same items, the later one recorded, as a box is
+    // recorded after those inside it.)
+    order.sort_by_key(|&i| (all[i].items.0, std::cmp::Reverse(all[i].items.1), std::cmp::Reverse(i)));
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
     let mut open = vec![n];
     // The clips in force where each box starts.
@@ -4723,7 +4844,7 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
         let (s, e) = all[i].items;
         while at < s {
             match items[at] {
-                Item::Clip { .. } => clip_stack.push(at),
+                Item::Clip { .. } | Item::Transform { .. } => clip_stack.push(at),
                 Item::Unclip => {
                     clip_stack.pop();
                 }
@@ -4751,10 +4872,9 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
         placed: Vec<Option<(usize, usize)>>,
     }
     impl Painter<'_> {
-        /// A box's items less those of the positioned boxes inside it, skipping the first `skip`.
-        fn own(&mut self, i: usize, skip: usize) {
-            let (s, e) = self.all[i].items;
-            let mut k = s + skip;
+        /// A box's items from `k` to `e`, less those of the positioned boxes inside it.
+        fn own(&mut self, i: usize, k: usize, e: usize) {
+            let mut k = k;
             for &c in &self.children[i] {
                 let (cs, ce) = self.all[c].items;
                 if cs > k {
@@ -4777,7 +4897,13 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
         /// A stacking context.
         fn context(&mut self, i: usize) {
             let start = self.out.len();
-            let Seg { items: (s, e), bg, .. } = self.all[i];
+            let Seg { items: (mut s, mut e), bg, wrapped, .. } = self.all[i];
+            // (A transformed box: all of it, positioned boxes inside too, through its matrix.)
+            if wrapped {
+                self.out.push(self.items[s].clone());
+                s += 1;
+                e -= 1;
+            }
             let bg = bg.min(e - s);
             self.out.extend_from_slice(&self.items[s..s + bg]);
             let mut list = Vec::new();
@@ -4790,12 +4916,15 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
             for c in neg {
                 self.entry(i, c);
             }
-            self.own(i, bg);
+            self.own(i, s + bg, e);
             for c in list.iter().copied().filter(|&c| z(c) == 0) {
                 self.entry(i, c);
             }
             for c in pos {
                 self.entry(i, c);
+            }
+            if wrapped {
+                self.out.push(Item::Unclip);
             }
             self.placed[i] = Some((start, self.out.len()));
         }
@@ -4809,7 +4938,8 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
             if self.all[c].ctx {
                 self.context(c);
             } else {
-                self.own(c, 0);
+                let (s, e) = self.all[c].items;
+                self.own(c, s, e);
             }
             for _ in &wrap {
                 self.out.push(Item::Unclip);

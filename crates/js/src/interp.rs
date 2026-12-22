@@ -260,6 +260,10 @@ impl Object {
     pub fn is_enumerable(&self, k: &str) -> bool {
         self.find(k, 0).map(|i| self.props[i].flags & HIDDEN == 0).unwrap_or(true)
     }
+    /// Every own property key in order, internals (`\0…`) included.
+    pub fn raw_keys(&self) -> Vec<Rc<str>> {
+        self.props.iter().map(|e| e.key.clone()).collect()
+    }
     /// Every own key, enumerable or not (hidden internals excepted).
     pub fn all_keys(&self) -> Vec<Rc<str>> {
         let mut out: Vec<Rc<str>> = match &self.kind {
@@ -1931,6 +1935,9 @@ pub fn slice16(s: &Rc<str>, a: usize, b: usize) -> Rc<str> {
 /// UTF-16 unit `k` of a string (`charCodeAt`).
 pub fn utf16_unit(s: &Rc<str>, k: usize) -> Option<u16> {
     if s.len() < CACHE_AT {
+        if s.is_ascii() {
+            return s.as_bytes().get(k).map(|&b| b as u16);
+        }
         return s.encode_utf16().nth(k);
     }
     with_info(s, |e| {

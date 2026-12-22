@@ -213,6 +213,209 @@ pub enum Clear {
     Both,
 }
 
+/// The `transition-*` lists: which properties change gradually, over how long, after how
+/// long, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transitions {
+    /// Property names (`all`, or `none`).
+    pub props: Vec<String>,
+    /// Seconds.
+    pub durations: Vec<f32>,
+    pub delays: Vec<f32>,
+    pub timing: Vec<String>,
+}
+
+impl Default for Transitions {
+    fn default() -> Self {
+        Transitions { props: vec!["all".into()], durations: vec![0.0], delays: vec![0.0], timing: vec!["ease".into()] }
+    }
+}
+
+impl Transitions {
+    /// The duration and delay for a property that changed, if it transitions.
+    pub fn of(&self, prop: &str) -> Option<(f32, f32)> {
+        // (A shorthand covers its parts: `margin` → `margin-top`.)
+        let k = self.props.iter().rposition(|p| p == prop || p == "all" || prop.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('-')))?;
+        let d = self.durations[k % self.durations.len().max(1)];
+        let w = self.delays[k % self.delays.len().max(1)];
+        // (It runs when the combined duration is above zero.)
+        (d.max(0.0) + w > 0.0).then_some((d, w))
+    }
+}
+
+/// A time (`1.5s`, `200ms`) in seconds.
+pub fn time(v: &str) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    if let Some(n) = v.strip_suffix("ms") {
+        return n.parse::<f32>().ok().map(|n| n / 1000.0);
+    }
+    v.strip_suffix('s')?.parse().ok()
+}
+
+/// Whether a word is a timing function (`ease-in`, `steps(4)`…).
+fn timing_fn(w: &str) -> bool {
+    matches!(w, "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end") || w.starts_with("cubic-bezier(") || w.starts_with("steps(") || w.starts_with("linear(")
+}
+
+/// One function of a `transform` (3D ones flattened onto the page).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TOp {
+    /// Percentages of the border box.
+    Translate(Len, Len),
+    Scale(f32, f32),
+    /// Radians, clockwise.
+    Rotate(f32),
+    Skew(f32, f32),
+    /// (a, b, c, d, e, f): x' = a x + c y + e, y' = b x + d y + f.
+    Matrix([f32; 6]),
+}
+
+/// An angle (`45deg`, `0.5turn`, `1rad`, `100grad`, or a bare 0) in radians.
+pub fn angle(v: &str) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    let v = v.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')).map(str::trim).unwrap_or(&v).to_string();
+    let num = |s: &str| s.trim().parse::<f32>().ok();
+    if let Some(n) = v.strip_suffix("deg").and_then(num) {
+        return Some(n.to_radians());
+    }
+    if let Some(n) = v.strip_suffix("grad").and_then(num) {
+        return Some(n * std::f32::consts::PI / 200.0);
+    }
+    if let Some(n) = v.strip_suffix("rad").and_then(num) {
+        return Some(n);
+    }
+    if let Some(n) = v.strip_suffix("turn").and_then(num) {
+        return Some(n * std::f32::consts::TAU);
+    }
+    num(&v).filter(|n| *n == 0.0)
+}
+
+/// A `transform` list: its functions, or `None` for `none` (or one it can't read).
+pub fn transform_ops(v: &str, em: f32, rem: f32) -> Option<Vec<TOp>> {
+    let v = v.trim().to_ascii_lowercase();
+    if v == "none" || v.is_empty() {
+        return None;
+    }
+    let len = |x: &str| parse_len(x, em, rem);
+    let num = |x: &str| -> Option<f32> {
+        let x = x.trim();
+        x.strip_suffix('%').and_then(|p| p.trim().parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| x.parse().ok())
+    };
+    let mut ops = Vec::new();
+    let mut rest = v.as_str();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let open = rest.find('(')?;
+        let name = rest[..open].trim();
+        // The matching bracket (calc() and the like inside).
+        let mut depth = 0;
+        let mut close = None;
+        for (k, c) in rest[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = close?;
+        let inner = &rest[open + 1..close];
+        let args = split_args(inner);
+        let a = |k: usize| args.get(k).map(String::as_str);
+        let op = match name {
+            "translate" | "translate3d" => TOp::Translate(len(a(0)?)?, a(1).map(len).unwrap_or(Some(Len::Px(0.0)))?),
+            "translatex" => TOp::Translate(len(a(0)?)?, Len::Px(0.0)),
+            "translatey" => TOp::Translate(Len::Px(0.0), len(a(0)?)?),
+            "translatez" | "perspective" => no_op()?,
+            "scale" | "scale3d" => {
+                let x = num(a(0)?)?;
+                TOp::Scale(x, a(1).map(num).unwrap_or(Some(x))?)
+            }
+            "scalex" => TOp::Scale(num(a(0)?)?, 1.0),
+            "scaley" => TOp::Scale(1.0, num(a(0)?)?),
+            "scalez" => no_op()?,
+            "rotate" | "rotatez" => TOp::Rotate(angle(a(0)?)?),
+            // Turned about an axis in the page's plane: seen flat, it's narrower.
+            "rotatex" => TOp::Scale(1.0, angle(a(0)?)?.cos()),
+            "rotatey" => TOp::Scale(angle(a(0)?)?.cos(), 1.0),
+            "rotate3d" => {
+                let (x, y, z) = (num(a(0)?)?, num(a(1)?)?, num(a(2)?)?);
+                let t = angle(a(3)?)?;
+                if x == 0.0 && y == 0.0 {
+                    TOp::Rotate(if z < 0.0 { -t } else { t })
+                } else if y == 0.0 && z == 0.0 {
+                    TOp::Scale(1.0, t.cos())
+                } else if x == 0.0 && z == 0.0 {
+                    TOp::Scale(t.cos(), 1.0)
+                } else {
+                    no_op()?
+                }
+            }
+            "skew" => TOp::Skew(angle(a(0)?)?, a(1).map(angle).unwrap_or(Some(0.0))?),
+            "skewx" => TOp::Skew(angle(a(0)?)?, 0.0),
+            "skewy" => TOp::Skew(0.0, angle(a(0)?)?),
+            "matrix" => {
+                let m: Vec<f32> = args.iter().filter_map(|x| x.trim().parse().ok()).collect();
+                if m.len() != 6 {
+                    return None;
+                }
+                TOp::Matrix([m[0], m[1], m[2], m[3], m[4], m[5]])
+            }
+            "matrix3d" => {
+                let m: Vec<f32> = args.iter().filter_map(|x| x.trim().parse().ok()).collect();
+                if m.len() != 16 {
+                    return None;
+                }
+                TOp::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
+            }
+            _ => return None,
+        };
+        ops.push(op);
+        rest = &rest[close + 1..];
+    }
+    Some(ops)
+}
+
+/// A transform function that changes nothing on the page (a 3D depth).
+fn no_op() -> Option<TOp> {
+    Some(TOp::Translate(Len::Px(0.0), Len::Px(0.0)))
+}
+
+/// `transform-origin` (or a position like it): x and y, as lengths or percentages.
+pub fn origin(v: &str, em: f32, rem: f32) -> Option<(Len, Len)> {
+    let words: Vec<&str> = v.split_whitespace().collect();
+    let kw = |w: &str| match w {
+        "left" | "top" => Some(Len::Pct(0.0)),
+        "center" => Some(Len::Pct(50.0)),
+        "right" | "bottom" => Some(Len::Pct(100.0)),
+        _ => None,
+    };
+    let one = |w: &str| kw(w).or_else(|| parse_len(w, em, rem));
+    match words.as_slice() {
+        [w] => {
+            let l = one(w)?;
+            Some(if matches!(*w, "top" | "bottom") { (Len::Pct(50.0), l) } else { (l, Len::Pct(50.0)) })
+        }
+        [a, b, ..] => {
+            // (`top left`: the vertical keyword first.)
+            if matches!(*a, "top" | "bottom") || matches!(*b, "left" | "right") {
+                Some((one(b)?, one(a)?))
+            } else {
+                Some((one(a)?, one(b)?))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// An intrinsic size keyword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sizing {
@@ -450,6 +653,17 @@ pub struct Style {
     pub translate: Option<(Len, Len)>,
     /// The `translate` property (applied with the transform's).
     pub translate_own: Option<(Len, Len)>,
+    /// A transform that does more than move the box (rotates, scales, skews), as its
+    /// functions in order; `translate` is then `None` and the moves are among them.
+    pub xform: Option<Rc<[TOp]>>,
+    /// `transform-origin`, of the border box.
+    pub transform_origin: (Len, Len),
+    /// The `rotate` property (as seen flat on the page).
+    pub rotate: Option<TOp>,
+    /// The `scale` property.
+    pub scale: Option<(f32, f32)>,
+    /// `transition-*` (lists that cycle), when any is set.
+    pub transitions: Option<Rc<Transitions>>,
     pub min_width: Len,
     /// min-width and max-width as min-content, max-content, fit-content (the Len is then auto).
     pub min_kw: Option<Sizing>,
@@ -579,6 +793,11 @@ impl Default for Style {
             overflow_clip: false,
             translate: None,
             translate_own: None,
+            xform: None,
+            transform_origin: (Len::Pct(50.0), Len::Pct(50.0)),
+            rotate: None,
+            scale: None,
+            transitions: None,
             min_width: Len::Auto,
             min_kw: None,
             max_kw: None,
@@ -624,6 +843,7 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 main, p, plaintext, pre, xmp, search, details, summary, dl, dt, dd, ol, ul, menu, dir, h1, h2, h3, h4, h5, h6, hgroup,
 article, aside, nav, section, fieldset, picture, video, canvas { display: block }
 li { display: list-item }
+slot { display: contents }
 table { display: table; border-spacing: 2px; box-sizing: border-box; border-color: gray }
 thead, tbody, tfoot { display: table-row-group }
 tr { display: table-row }
@@ -870,7 +1090,7 @@ const PROPERTIES: &[&str] = &[
     "justify-items", "justify-self", "place-items", "place-self", "place-content", "inset", "justify-content", "left", "line-height", "list-style",
     "list-style-type", "margin", "margin-bottom", "margin-left", "margin-right", "margin-top", "mask", "mask-image", "max-height", "max-width", "min-height", "min-width", "object-fit",
     "object-position", "opacity", "order", "overflow", "overflow-wrap", "overflow-x", "overflow-y", "padding", "padding-bottom", "padding-left", "padding-right", "padding-top", "position", "right", "row-gap", "table-layout", "text-align", "text-align-last", "text-decoration", "text-decoration-line",
-    "text-indent", "text-transform", "top", "transform", "translate", "vertical-align", "visibility", "white-space", "width", "word-break", "word-spacing", "word-wrap",
+    "text-indent", "text-transform", "top", "transform", "translate", "rotate", "scale", "vertical-align", "visibility", "white-space", "width", "word-break", "word-spacing", "word-wrap",
     "z-index",
     // Read but not drawn, and harmless to answer for.
     "animation", "animation-delay", "animation-duration", "animation-name", "box-shadow", "cursor", "letter-spacing", "outline", "outline-color", "outline-offset", "outline-style", "outline-width",
@@ -910,6 +1130,9 @@ pub fn supports_declaration(name: &str, value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
         return logical(name).is_some() || PROPERTIES.contains(&name);
+    }
+    if !crate::cssmath::valid(name, value) {
+        return false;
     }
     // Functions it doesn't know.
     if ["anchor(", "anchor-size(", "if(", "attr(", "sibling-index(", "sibling-count(", "progress(", "-webkit-image-set(", "paint("].iter().any(|f| lower.contains(f)) {
@@ -1847,7 +2070,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Logical properties as physical ones, for horizontal, left-to-right text:
 /// (name, [(physical name, which of the value's two parts)]).
-fn logical(name: &str) -> Option<Vec<(String, usize)>> {
+pub(crate) fn logical(name: &str) -> Option<Vec<(String, usize)>> {
     let one = |p: &str| Some(vec![(p.to_string(), 0)]);
     match name {
         "inline-size" => return one("width"),
@@ -1898,6 +2121,20 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
         return;
     }
     let v = d.value.trim();
+    // Math functions (calc(), min(), round()…), worked out to plain values where they can be.
+    let worked;
+    let v = if crate::cssmath::has_math(v) {
+        let em = if matches!(d.name.as_str(), "font-size" | "font") { parent.font_size } else { s.font_size };
+        let (vw, vh) = VIEWPORT.with(|v| v.get());
+        worked = crate::cssmath::computed(&d.name, v, crate::cssmath::Rel { em: em as f64, rem: rem as f64, vw: vw as f64, vh: vh as f64 });
+        match &worked {
+            Some(w) => w.as_str(),
+            None if crate::cssmath::valid(&d.name, v) => v,
+            None => return,
+        }
+    } else {
+        v
+    };
     let lower = v.to_ascii_lowercase();
     if lower == "inherit" {
         inherit_one(s, &d.name, parent);
@@ -2117,6 +2354,37 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
         "empty-cells" => s.empty_cells_hide = lower == "hide",
         "border-collapse" => s.border_collapse = lower == "collapse",
         "z-index" => s.z_index = lower.trim().parse::<i32>().ok(),
+        "transition-property" | "transition-duration" | "transition-delay" | "transition-timing-function" => {
+            let mut t = s.transitions.as_deref().cloned().unwrap_or_default();
+            let parts = split_args(&lower);
+            match d.name.as_str() {
+                "transition-property" => t.props = parts,
+                "transition-duration" => t.durations = parts.iter().map(|p| time(p).unwrap_or(0.0).max(0.0)).collect(),
+                "transition-delay" => t.delays = parts.iter().map(|p| time(p).unwrap_or(0.0)).collect(),
+                _ => t.timing = parts,
+            }
+            s.transitions = Some(Rc::new(t));
+        }
+        "transition" => {
+            let mut t = Transitions { props: Vec::new(), durations: Vec::new(), delays: Vec::new(), timing: Vec::new() };
+            for one in split_args(&lower) {
+                let (mut prop, mut times, mut timing) = ("all".to_string(), Vec::new(), "ease".to_string());
+                for w in split_spaces(&one) {
+                    if let Some(x) = time(&w) {
+                        times.push(x);
+                    } else if timing_fn(&w) {
+                        timing = w;
+                    } else if w != "normal" && w != "allow-discrete" {
+                        prop = w;
+                    }
+                }
+                t.props.push(prop);
+                t.durations.push(times.first().copied().unwrap_or(0.0).max(0.0));
+                t.delays.push(times.get(1).copied().unwrap_or(0.0));
+                t.timing.push(timing);
+            }
+            s.transitions = (!t.props.is_empty()).then(|| Rc::new(t));
+        }
         "object-fit" => {
             s.object_fit = match lower.trim() {
                 "contain" => Fit::Contain,
@@ -2188,43 +2456,75 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 _ => None,
             };
         }
-        "transform" => {
-            s.translate = None;
-            let mut dx = Len::Px(0.0);
-            let mut dy = Len::Px(0.0);
-            let mut any = false;
-            let mut rest = lower.as_str();
-            while let Some(open) = rest.find('(') {
-                let fname = rest[..open].trim().trim_start_matches(|c: char| c == ',' || c.is_whitespace());
-                let Some(close) = rest[open..].find(')') else { break };
-                let args: Vec<&str> = rest[open + 1..open + close].split(|c: char| c == ',' || c.is_whitespace()).filter(|a| !a.is_empty()).collect();
-                let l = |k: usize| args.get(k).and_then(|a| len(a));
-                match fname {
-                    "translate" | "translate3d" => {
-                        dx = l(0).unwrap_or(Len::Px(0.0));
-                        dy = l(1).unwrap_or(Len::Px(0.0));
-                        any = true;
-                    }
-                    "translatex" => {
-                        dx = l(0).unwrap_or(Len::Px(0.0));
-                        any = true;
-                    }
-                    "translatey" => {
-                        dy = l(0).unwrap_or(Len::Px(0.0));
-                        any = true;
-                    }
-                    "matrix" if args.len() == 6 => {
-                        dx = Len::Px(args[4].parse().unwrap_or(0.0));
-                        dy = Len::Px(args[5].parse().unwrap_or(0.0));
-                        any = true;
-                    }
-                    _ => {}
+        "transform-origin" => {
+            if let Some(o) = origin(&lower, em, rem) {
+                s.transform_origin = o;
+            }
+        }
+        "rotate" => {
+            let words: Vec<&str> = lower.split_whitespace().collect();
+            // `<angle>`, `x|y|z <angle>` or `<x> <y> <z> <angle>` (either way round): as rotate3d().
+            let (axis, a): (Vec<&str>, Option<&str>) = match words.as_slice() {
+                [first, rest @ ..] if angle(first).is_some() && !rest.is_empty() => (rest.to_vec(), Some(*first)),
+                [rest @ .., last] => (rest.to_vec(), Some(*last)),
+                [] => (Vec::new(), None),
+            };
+            let axis = match axis.as_slice() {
+                [] | ["z"] => Some("0,0,1".to_string()),
+                ["x"] => Some("1,0,0".to_string()),
+                ["y"] => Some("0,1,0".to_string()),
+                [x, y, z] => Some(format!("{x},{y},{z}")),
+                _ => None,
+            };
+            s.rotate = if lower == "none" {
+                None
+            } else {
+                match (axis, a) {
+                    (Some(axis), Some(a)) => transform_ops(&format!("rotate3d({axis},{a})"), em, rem).and_then(|o| o.first().copied()).or(s.rotate),
+                    _ => s.rotate,
                 }
-                rest = &rest[open + close + 1..];
-            }
-            if any {
-                s.translate = Some((dx, dy));
-            }
+            };
+        }
+        "scale" => {
+            let nums: Vec<f32> = lower
+                .split_whitespace()
+                .filter_map(|w| w.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| w.parse().ok()))
+                .collect();
+            s.scale = match nums.as_slice() {
+                _ if lower == "none" => None,
+                [x] => Some((*x, *x)),
+                [x, y, ..] => Some((*x, *y)),
+                _ => s.scale,
+            };
+        }
+        "transform" if transform_ops(&lower, em, rem).is_some_and(|ops| ops.iter().any(|o| !matches!(o, TOp::Translate(..)))) => {
+            // More than a move: kept as the list, for painting.
+            s.translate = None;
+            s.xform = transform_ops(&lower, em, rem).map(Rc::from);
+        }
+        "transform" => {
+            s.xform = None;
+            // Only moves: added up into one.
+            s.translate = transform_ops(&lower, em, rem).filter(|ops| !ops.is_empty()).map(|ops| {
+                let add = |a: Len, b: Len| match (a, b) {
+                    (Len::Px(x), Len::Px(y)) => Len::Px(x + y),
+                    (Len::Pct(x), Len::Pct(y)) => Len::Pct(x + y),
+                    (a, b) => {
+                        let parts = |l: Len| match l {
+                            Len::Px(v) => (v, 0.0),
+                            Len::Pct(p) => (0.0, p),
+                            Len::Mix(v, p) => (v, p),
+                            Len::Auto => (0.0, 0.0),
+                        };
+                        let ((x1, p1), (x2, p2)) = (parts(a), parts(b));
+                        Len::Mix(x1 + x2, p1 + p2)
+                    }
+                };
+                ops.iter().fold((Len::Px(0.0), Len::Px(0.0)), |(x, y), o| match o {
+                    TOp::Translate(dx, dy) => (add(x, *dx), add(y, *dy)),
+                    _ => (x, y),
+                })
+            });
         }
         "min-width" => {
             if let Some(kw) = sizing_kw(&lower) {
@@ -2778,6 +3078,14 @@ fn is_html(dom: &Dom, id: NodeId) -> bool {
     dom.ns.get(&id).is_none_or(|(ns, _)| ns.as_deref() == Some("http://www.w3.org/1999/xhtml"))
 }
 
+/// A node's parent in its own tree, in a composed copy (a slotted node's is its host).
+fn sel_up(dom: &Dom, id: NodeId) -> NodeId {
+    match dom.shadow.sel_parent.get(&id) {
+        Some(&h) => h,
+        None => dom.parent(id),
+    }
+}
+
 fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
     let Some((tag, attrs)) = element(dom, id) else { return false };
     if let Some(t) = &c.tag {
@@ -2848,9 +3156,14 @@ fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
                             break Some(l.to_ascii_lowercase());
                         }
                     }
-                    let p = dom.parent(at);
+                    // (Through a shadow root to its host; a slotted element by its own tree.)
+                    let p = sel_up(dom, at);
                     if p == at {
-                        break None;
+                        match dom.shadow.hosts.get(&at) {
+                            Some(&h) => at = h,
+                            None => break None,
+                        }
+                        continue;
                     }
                     at = p;
                 };
@@ -2886,6 +3199,23 @@ fn matches_compound(dom: &Dom, id: NodeId, c: &Compound) -> bool {
                 Data::Comment(_) | Data::Pi { .. } => true,
                 _ => false,
             }),
+            Pseudo::Host(arg) => dom.shadow.host_scope.contains_key(&id) && arg.as_ref().is_none_or(|l| l.iter().any(|s| matches(dom, id, s))),
+            Pseudo::HostContext(l) => {
+                dom.shadow.host_scope.contains_key(&id) && {
+                    let mut n = id;
+                    loop {
+                        if element(dom, n).is_some() && l.iter().any(|s| matches(dom, n, s)) {
+                            break true;
+                        }
+                        let p = sel_up(dom, n);
+                        if p == n {
+                            break false;
+                        }
+                        n = p;
+                    }
+                }
+            }
+            Pseudo::Slotted => dom.shadow.sel_parent.contains_key(&id),
         };
         if !ok {
             return false;
@@ -2920,10 +3250,20 @@ fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usiz
     let comb = parts[k].1;
     match comb {
         Combinator::Child | Combinator::Descendant => {
-            let mut p = dom.parent(id);
+            // In a composed tree, selectors go by each tree's own parents and
+            // leave a shadow tree only for its host (`:host`), or from a
+            // slotted element to its slot (`::slotted`).
+            let shadowy = !dom.shadow.host_scope.is_empty();
+            let slotted = shadowy && parts[k].0.pseudos.iter().any(|x| matches!(x, Pseudo::Slotted));
+            let mut p = if shadowy && !slotted { sel_up(dom, id) } else { dom.parent(id) };
+            let mut from = id;
             loop {
-                if p == id || element(dom, p).is_none() {
+                if p == from || element(dom, p).is_none() {
                     return false;
+                }
+                if shadowy && !(slotted && from == id) && dom.shadow.scope_of(p) != dom.shadow.scope_of(from) {
+                    let host = parts[k + 1].0.pseudos.iter().any(|x| matches!(x, Pseudo::Host(_) | Pseudo::HostContext(_)));
+                    return host && matches_from(dom, p, parts, k + 1, masks);
                 }
                 if matches_from(dom, p, parts, k + 1, masks) {
                     return true;
@@ -2931,10 +3271,11 @@ fn matches_from(dom: &Dom, id: NodeId, parts: &[(Compound, Combinator)], k: usiz
                 if comb == Combinator::Child {
                     return false;
                 }
-                let next = dom.parent(p);
+                let next = if shadowy { sel_up(dom, p) } else { dom.parent(p) };
                 if next == p {
                     return false;
                 }
+                from = p;
                 p = next;
             }
         }
@@ -3153,11 +3494,19 @@ pub fn compute(dom: &Dom, author_css: &[String], env: &Env) -> Styled {
     Cascade::new(author_css, env).compute(dom)
 }
 
+/// [`compute`] for a composed tree: the document's sheets, then each shadow
+/// tree's (with that tree's scope).
+pub fn compute_scoped(dom: &Dom, author_css: &[String], scoped: &[(String, u32)], env: &Env) -> Styled {
+    Cascade::with_scoped(author_css, scoped, env).compute(dom)
+}
+
 /// A document's style rules, parsed and indexed once so they can style the
 /// whole tree or (for `getComputedStyle`) just one element and its ancestors.
 pub struct Cascade {
     rules: Vec<Rule>,
     origins: Vec<u8>,
+    /// Each rule's tree scope: 0, the document's; others a shadow tree's.
+    scopes: Vec<u32>,
     /// Selectors by id, class, tag name, anywhere, and attribute name.
     index: [HashMap<String, Vec<Entry>>; 5],
     /// What each selector's ancestors need (see [`ancestor_needs`]).
@@ -3167,6 +3516,8 @@ pub struct Cascade {
     /// Each rule's place in the order of cascade layers (rules in no layer last).
     layers: Vec<u16>,
     viewport: (f32, f32),
+    /// Whether any rule sets a transition (so changes may need watching).
+    pub transitions: bool,
 }
 
 /// The place of each rule's cascade layer in the order of layers: layers rank in
@@ -3209,15 +3560,23 @@ fn layer_ranks(rules: &[Rule]) -> Vec<u16> {
 
 impl Cascade {
 pub fn new(author_css: &[String], env: &Env) -> Cascade {
+    Cascade::with_scoped(author_css, &[], env)
+}
+
+/// The document's sheets and shadow trees' (each with its tree's scope).
+pub fn with_scoped(author_css: &[String], scoped: &[(String, u32)], env: &Env) -> Cascade {
     // Origin 0: user agent; 1: author sheets (in order), then inline styles.
-    // Rules whose @media doesn't apply are dropped up front.
+    // Rules whose @media doesn't apply are dropped up front. (The user
+    // agent's rules apply in every tree.)
     let mut rules: Vec<Rule> = Vec::new();
     let mut origins: Vec<u8> = Vec::new();
-    for (origin, text) in std::iter::once((0u8, UA)).chain(author_css.iter().map(|c| (1u8, c.as_str()))) {
+    let mut scopes: Vec<u32> = Vec::new();
+    for (origin, text, scope) in std::iter::once((0u8, UA, 0u32)).chain(author_css.iter().map(|c| (1u8, c.as_str(), 0))).chain(scoped.iter().map(|(c, t)| (1u8, c.as_str(), *t))) {
         for r in css::parse_stylesheet(text) {
             if r.media.iter().all(|m| css::media_applies(m, env)) {
                 rules.push(r);
                 origins.push(origin);
+                scopes.push(scope);
             }
         }
     }
@@ -3233,7 +3592,8 @@ pub fn new(author_css: &[String], env: &Env) -> Cascade {
         }
     }
     let layers = layer_ranks(&rules);
-    Cascade { rules, origins, index, needs, masks, layers, viewport: (env.width, env.height) }
+    let transitions = rules.iter().any(|r| r.decls.iter().any(|d| d.name.starts_with("transition") && d.value.bytes().any(|b| b.is_ascii_digit() && b != b'0')));
+    Cascade { rules, origins, scopes, index, needs, masks, layers, viewport: (env.width, env.height), transitions }
 }
 
 pub fn compute(&self, dom: &Dom) -> Styled {
@@ -3346,8 +3706,25 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
         let (mut found, mut before, mut after, mut first_letter): (Found, Found, Found, Found) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         // Group candidates by rule: a rule applies once, at its most specific matching selector.
         let mut per_rule: Vec<(usize, Option<PseudoElement>, (u16, u16, u16))> = Vec::new();
+        // A composed tree: a rule applies in its own tree (`:host` rules to
+        // the tree's host, `::slotted` ones to what's in its slots).
+        let shadowy = !dom.shadow.host_scope.is_empty();
         for e in &cands {
             let sel = &rules[e.2].selectors[e.3];
+            if shadowy && origins[e.2] != 0 {
+                let scope = self.scopes[e.2];
+                let subject = &sel.parts[0].0.pseudos;
+                let ok = if subject.iter().any(|x| matches!(x, Pseudo::Host(_) | Pseudo::HostContext(_))) {
+                    dom.shadow.host_scope.get(&id) == Some(&scope)
+                } else if subject.iter().any(|x| matches!(x, Pseudo::Slotted)) {
+                    dom.shadow.scope_of(dom.parent(id)) == scope
+                } else {
+                    dom.shadow.scope_of(id) == scope
+                };
+                if !ok {
+                    continue;
+                }
+            }
             if matches_from(dom, id, &sel.parts, 0, own.map(|o| (o, &*self.masks[e.4 as usize]))) {
                 match per_rule.iter_mut().find(|(r, el, _)| *r == e.2 && *el == sel.element) {
                     Some(x) => x.2 = x.2.max(sel.specificity),

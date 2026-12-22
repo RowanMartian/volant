@@ -340,7 +340,7 @@ impl Navigation {
 
 /// Where window-level listeners are kept.
 const WINDOW: NodeId = NodeId::MAX;
-use volant_core::html::FRAGMENT;
+use volant_core::html::{FRAGMENT, SHADOW_ROOT};
 /// XML's Name production, near enough: a letter, `_` or `:` (or any non-ASCII), then those, digits, `-` and `.`.
 fn is_xml_name(s: &str) -> bool {
     let mut c = s.chars();
@@ -403,6 +403,7 @@ struct Protos {
     pi: Obj,
     cdata: Obj,
     fragment: Obj,
+    shadow_root: Obj,
     class_list: Obj,
     style: Obj,
     event: Obj,
@@ -463,6 +464,11 @@ pub struct State {
     /// Bumped on every change to the document (so the app knows to lay it out again).
     pub generation: u64,
     computed: HashMap<NodeId, Computed>,
+    /// Transitions: the values each transitioning element had at the last look, the
+    /// document's generation then, and the event timers of transitions under way.
+    trans_seen: HashMap<NodeId, Vec<(&'static str, String)>>,
+    trans_gen: u64,
+    trans_running: HashMap<(NodeId, &'static str), Vec<u32>>,
     /// The page's style sheets parsed, and a hash of their text, so they're
     /// parsed again only when they change.
     /// Each document's parsed sheets (the page's, and those of documents in frames), by its root.
@@ -484,6 +490,11 @@ pub struct State {
     /// the page has live ranges: what tree changes scripts are told about.
     watched: HashMap<NodeId, u32>,
     ranges_live: bool,
+    /// The page has defined custom elements: connected tree changes (and
+    /// attribute changes on hyphenated elements) go to the registry.
+    ce_active: bool,
+    /// Each shadow root's adopted style sheets' texts.
+    adopted: HashMap<NodeId, Vec<String>>,
     /// Frames' windows: by document, the node standing for the window (as an
     /// event target) and the window's script realm; and each window node's document.
     frame_windows: HashMap<NodeId, (NodeId, u32)>,
@@ -836,7 +847,33 @@ fn is_inclusive_ancestor(dom: &Dom, anc: NodeId, mut id: NodeId) -> bool {
 }
 
 fn connected(dom: &Dom, id: NodeId) -> bool {
-    is_inclusive_ancestor(dom, ROOT, id)
+    // (Through shadow roots to their hosts.)
+    let mut r = tree_root(dom, id);
+    while let Some(&h) = dom.shadow.hosts.get(&r) {
+        r = tree_root(dom, h);
+    }
+    r == ROOT
+}
+
+/// `a` as seen from `b` (DOM's retargeting): while `a` is in a shadow tree
+/// `b` isn't inside, its host.
+fn retarget(dom: &Dom, mut a: NodeId, b: NodeId) -> NodeId {
+    loop {
+        let r = tree_root(dom, a);
+        let Some(&h) = dom.shadow.hosts.get(&r) else { return a };
+        // Is r one of b's tree roots (b's, its host's, and so on)?
+        let mut br = tree_root(dom, b);
+        loop {
+            if br == r {
+                return a;
+            }
+            match dom.shadow.hosts.get(&br) {
+                Some(&bh) => br = tree_root(dom, bh),
+                None => break,
+            }
+        }
+        a = h;
+    }
 }
 
 /// Inserts `child` into `parent` before `before` (or at the end); fragments insert their children.
@@ -972,6 +1009,16 @@ fn clone_inner(dom: &mut Dom, id: NodeId, deep: bool) -> NodeId {
     if let Some(l) = dom.live.get(&id).filter(|_| matches!(dom.tag(id), Some("input" | "textarea"))).cloned() {
         dom.live.insert(copy, html::Live { selected: None, ..l });
     }
+    // A clonable shadow root is copied with its host (deep or not).
+    if let Some(&r) = dom.shadow.roots.get(&id).filter(|&&r| dom.attr(r, "clonable").is_some()) {
+        let rc = new_node(dom, dom.nodes[r as usize].data.clone());
+        for c in dom.nodes[r as usize].children.clone() {
+            let cc = clone_inner(dom, c, true);
+            let _ = insert(dom, rc, cc, None);
+        }
+        dom.shadow.roots.insert(copy, rc);
+        dom.shadow.hosts.insert(rc, copy);
+    }
     if deep {
         for c in dom.nodes[id as usize].children.clone() {
             let cc = clone_inner(dom, c, true);
@@ -991,7 +1038,7 @@ fn clone_inner(dom: &mut Dom, id: NodeId, deep: bool) -> NodeId {
 fn parse_in(dom: &Dom, ctx: NodeId, h: &str) -> Dom {
     let ns = dom.ns.get(&ctx).and_then(|n| n.0.as_deref());
     let name = match dom.tag(ctx) {
-        Some(FRAGMENT) | None => "body",
+        Some(FRAGMENT | SHADOW_ROOT) | None => "body",
         Some(t) => t,
     };
     html::parse_fragment(h, name, ns)
@@ -1123,6 +1170,37 @@ fn ensure_structure(dom: &mut Dom) {
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 
 fn serialize(dom: &Dom, id: NodeId, out: &mut String) {
+    serialize_in(dom, id, out, None)
+}
+
+/// Which shadow roots `getHTML()` writes out as declarative templates.
+struct Shadows<'a> {
+    serializable: bool,
+    roots: &'a [NodeId],
+}
+
+/// `id`'s shadow root as a `<template shadowrootmode>`, when `sh` asks for it.
+fn shadow_template(dom: &Dom, id: NodeId, out: &mut String, sh: &Shadows) {
+    let Some(&r) = dom.shadow.roots.get(&id) else { return };
+    if !(sh.roots.contains(&r) || sh.serializable && dom.attr(r, "serializable").is_some()) {
+        return;
+    }
+    out.push_str("<template shadowrootmode=\"");
+    out.push_str(dom.attr(r, "mode").unwrap_or("open"));
+    out.push('"');
+    for (a, t) in [("delegatesfocus", " shadowrootdelegatesfocus=\"\""), ("serializable", " shadowrootserializable=\"\""), ("slotassignment", " shadowrootslotassignment=\"manual\""), ("clonable", " shadowrootclonable=\"\"")] {
+        if dom.attr(r, a).is_some() {
+            out.push_str(t);
+        }
+    }
+    out.push('>');
+    for &c in dom.children(r) {
+        serialize_in(dom, c, out, Some(sh));
+    }
+    out.push_str("</template>");
+}
+
+fn serialize_in(dom: &Dom, id: NodeId, out: &mut String, sh: Option<&Shadows>) {
     match &dom.nodes[id as usize].data {
         Data::Text(t) => {
             let raw = matches!(dom.tag(dom.parent(id)), Some("script" | "style"));
@@ -1168,8 +1246,11 @@ fn serialize(dom: &Dom, id: NodeId, out: &mut String) {
             if VOID.contains(&&**name) {
                 return;
             }
+            if let Some(sh) = sh {
+                shadow_template(dom, id, out, sh);
+            }
             for &c in dom.children(dom.contents.get(&id).copied().unwrap_or(id)) {
-                serialize(dom, c, out);
+                serialize_in(dom, c, out, sh);
             }
             out.push_str("</");
             out.push_str(name);
@@ -1177,7 +1258,7 @@ fn serialize(dom: &Dom, id: NodeId, out: &mut String) {
         }
         _ => {
             for &c in dom.children(id) {
-                serialize(dom, c, out);
+                serialize_in(dom, c, out, sh);
             }
         }
     }
@@ -1696,6 +1777,7 @@ fn proto_for(st: &S, id: NodeId) -> Obj {
         Data::Pi { .. } => p.pi.clone(),
         Data::CData(_) => p.cdata.clone(),
         Data::Element { name, .. } if &**name == FRAGMENT => p.fragment.clone(),
+        Data::Element { name, .. } if &**name == SHADOW_ROOT => p.shadow_root.clone(),
         Data::Element { name, .. } if name.starts_with('#') => p.node.clone(),
         Data::Element { name, .. } => {
             let (ns, prefix) = ns_of(&s.dom, id);
@@ -1788,7 +1870,8 @@ fn deliver_changes(i: &mut Interp, st: &S) -> Res<()> {
                 Change::Attr { node, .. } | Change::Data { node, .. } => *node,
             };
             let mut watchers = Vec::new();
-            if !s.watched.is_empty() {
+            let mut top = NodeId::MAX;
+            if !s.watched.is_empty() || s.ce_active {
                 let mut n = target;
                 loop {
                     if s.watched.contains_key(&n) {
@@ -1796,13 +1879,22 @@ fn deliver_changes(i: &mut Interp, st: &S) -> Res<()> {
                     }
                     let p = s.dom.nodes[n as usize].parent;
                     if p == n {
+                        top = n;
                         break;
                     }
                     n = p;
                 }
             }
+            // (Shadow trees of connected hosts are connected too.)
+            let ce = s.ce_active
+                && match &c {
+                    Change::Attr { node, name, .. } => s.dom.tag(*node).is_some_and(|t| t.contains('-')) || &**name == "slot" || (&**name == "name" && s.dom.tag(*node) == Some("slot")),
+                    Change::Data { .. } => false,
+                    _ => true,
+                }
+                && (top == ROOT || (top != NodeId::MAX && s.dom.shadow.hosts.get(&top).is_some_and(|&h| connected(&s.dom, h))) || (top == NodeId::MAX && connected(&s.dom, target)));
             // Ranges care about the tree and text, not attributes.
-            if watchers.is_empty() && (!s.ranges_live || matches!(c, Change::Attr { .. })) {
+            if watchers.is_empty() && !ce && (!s.ranges_live || matches!(c, Change::Attr { .. })) {
                 continue;
             }
             out.push((c, watchers));
@@ -1882,6 +1974,33 @@ fn unflushed(s: &mut State, id: NodeId, data: bool, o: &Obj) -> bool {
 }
 
 /// Whether an element's style object gives `name` (in kebab case) the important priority.
+/// Where a style object keeps a property's value: under a hidden key for the properties
+/// it has accessors for (so every write goes through them and is checked), as itself
+/// for others.
+fn style_slot(camel_name: &str) -> String {
+    thread_local! {
+        static KNOWN: std::collections::HashSet<String> = crate::style::property_names().iter().map(|n| camel(n)).collect();
+    }
+    if KNOWN.with(|k| k.contains(camel_name)) {
+        format!("\0css:{camel_name}")
+    } else {
+        camel_name.to_string()
+    }
+}
+
+/// The properties set on a style object (camel-cased), in the order they were set.
+fn style_keys(o: &Obj) -> Vec<Rc<str>> {
+    let o = o.borrow();
+    o.raw_keys()
+        .into_iter()
+        .filter_map(|k| match k.strip_prefix("\0css:") {
+            Some(name) => Some(Rc::from(name)),
+            None if !k.starts_with('\0') && o.is_enumerable(&k) => Some(k),
+            None => None,
+        })
+        .collect()
+}
+
 fn is_important(o: &Obj, name: &str) -> bool {
     matches!(hidden(o, "\0important"), Some(Value::Str(s)) if s.split(' ').any(|n| n == name))
 }
@@ -1908,7 +2027,7 @@ fn flush(i: &mut Interp, st: &S) {
     };
     for (id, obj) in styles {
         let Value::Obj(o) = &obj else { continue };
-        let keys = o.borrow().own_keys();
+        let keys = style_keys(o);
         let mut decls = Vec::new();
         for k in keys {
             let v = i.get(&obj, &k).unwrap_or(Value::Undefined);
@@ -1985,6 +2104,7 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
         "popstate" => "PopStateEvent",
         "pageshow" | "pagehide" => "PageTransitionEvent",
         "submit" => "SubmitEvent",
+        "transitionrun" | "transitionstart" | "transitionend" | "transitioncancel" => "TransitionEvent",
         _ => "",
     };
     let own = if iface.is_empty() {
@@ -2008,6 +2128,8 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
         b.set_own("cancelable", Value::Bool(cancelable));
         b.set_own("defaultPrevented", Value::Bool(false));
         b.set_own("isTrusted", Value::Bool(true));
+        // UI events cross shadow boundaries.
+        b.set_own("composed", Value::Bool(matches!(iface, "MouseEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "WheelEvent" | "PointerEvent") && !matches!(ty, "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave")));
         b.set_own("timeStamp", Value::Num(i.now));
         b.set_own("eventPhase", Value::Num(0.0));
         for k in ["target", "currentTarget", "srcElement"] {
@@ -2108,7 +2230,19 @@ fn call_listeners(i: &mut Interp, st: &S, node: NodeId, ev: &Value, phase: u8) {
             }
         }
         let _ = i.set(ev, "\0passive", Value::Bool(passive));
-        let r = if Interp::is_callable(&f) {
+        // A window's onerror gets the error's details as arguments, and `return true` cancels.
+        let window_error = inline && ty == "error" && (node == WINDOW || st.borrow().window_docs.contains_key(&node)) && is_a(i, ev, "ErrorEvent");
+        let r = if window_error {
+            let args = ["message", "filename", "lineno", "colno", "error"].iter().map(|k| i.get(ev, k).unwrap_or(Value::Undefined)).collect();
+            match i.call(&f, current.clone(), args) {
+                Ok(Value::Bool(true)) => {
+                    let _ = i.set(ev, "defaultPrevented", Value::Bool(true));
+                    Ok(Value::Undefined)
+                }
+                Ok(_) => Ok(Value::Undefined),
+                e => e,
+            }
+        } else if Interp::is_callable(&f) {
             i.call(&f, current.clone(), vec![ev.clone()])
         } else {
             match i.get(&f, "handleEvent") {
@@ -2236,15 +2370,25 @@ fn dispatch_path(i: &mut Interp, st: &S, target: NodeId, ev: &Value) -> bool {
         eprintln!("event {ty} at {tag}");
     }
     let mut path = vec![target];
+    let mut crossed = false;
     if target != WINDOW {
+        let composed = matches!(i.get(ev, "composed"), Ok(Value::Bool(true)));
         let dom_path = {
             let s = st.borrow();
             let mut p = Vec::new();
             let mut id = target;
             loop {
-                let parent = s.dom.nodes[id as usize].parent;
+                let mut parent = s.dom.nodes[id as usize].parent;
                 if parent == id {
-                    break;
+                    // From a shadow root to its host, for composed events (and
+                    // those dispatched at the host's own tree, retargeted).
+                    match s.dom.shadow.hosts.get(&id) {
+                        Some(&h) if composed || tree_root(&s.dom, target) != id => {
+                            parent = h;
+                            crossed = true;
+                        }
+                        _ => break,
+                    }
                 }
                 p.push(parent);
                 id = parent;
@@ -2261,14 +2405,30 @@ fn dispatch_path(i: &mut Interp, st: &S, target: NodeId, ev: &Value) -> bool {
     }
     let tv = if target == WINDOW { Value::Obj(i.realms[0].0.clone()) } else { wrap(i, st, target) };
     let _ = i.set(ev, "target", tv.clone());
-    let _ = i.set(ev, "srcElement", tv);
+    let _ = i.set(ev, "srcElement", tv.clone());
+    // composedPath(): the path, while the event is dispatched.
+    let list: Vec<Value> = path.iter().map(|&n| if n == WINDOW { Value::Obj(i.realms[0].0.clone()) } else { wrap(i, st, n) }).collect();
+    let list = i.array(list);
+    let _ = i.set(ev, "\0path", list);
+    // Past a shadow root, listeners see the host (or its host...) as the target.
+    let aim = |i: &mut Interp, n: NodeId| {
+        if crossed && n != WINDOW {
+            let t = retarget(&st.borrow().dom, target, n);
+            let v = wrap(i, st, t);
+            let _ = i.set(ev, "target", v.clone());
+            let _ = i.set(ev, "srcElement", v);
+        }
+    };
     let stopped = |i: &mut Interp| matches!(i.get(ev, "\0stop"), Ok(Value::Bool(true)));
     for &n in path.iter().skip(1).rev() {
+        aim(i, n);
         call_listeners(i, st, n, ev, 1);
         if stopped(i) {
+            let _ = i.set(ev, "\0path", Value::Undefined);
             return !matches!(i.get(ev, "defaultPrevented"), Ok(Value::Bool(true)));
         }
     }
+    aim(i, target);
     call_listeners(i, st, target, ev, 2);
     let bubbles = matches!(i.get(ev, "bubbles"), Ok(Value::Bool(true)));
     if bubbles {
@@ -2276,9 +2436,19 @@ fn dispatch_path(i: &mut Interp, st: &S, target: NodeId, ev: &Value) -> bool {
             if stopped(i) {
                 break;
             }
+            aim(i, n);
             call_listeners(i, st, n, ev, 3);
         }
     }
+    if crossed {
+        // (Afterwards, the target as seen from outside.)
+        let last = path.iter().rev().find(|&&n| n != WINDOW).copied().unwrap_or(target);
+        let t = retarget(&st.borrow().dom, target, last);
+        let v = wrap(i, st, t);
+        let _ = i.set(ev, "target", v.clone());
+        let _ = i.set(ev, "srcElement", v);
+    }
+    let _ = i.set(ev, "\0path", Value::Undefined);
     let _ = i.set(ev, "currentTarget", Value::Null);
     !matches!(i.get(ev, "defaultPrevented"), Ok(Value::Bool(true)))
 }
@@ -3131,6 +3301,7 @@ fn install(i: &mut Interp, st: &S) {
     let cdata = mk(i, Some(text.clone()));
     let doctype = mk(i, Some(node.clone()));
     let fragment = mk(i, Some(node.clone()));
+    let shadow_root = mk(i, Some(fragment.clone()));
     let document = mk(i, Some(node.clone()));
     let class_list = mk(i, Some(i.object_proto.clone()));
     let style_p = mk(i, Some(i.object_proto.clone()));
@@ -3189,6 +3360,7 @@ fn install(i: &mut Interp, st: &S) {
         pi: pi.clone(),
         cdata: cdata.clone(),
         fragment: fragment.clone(),
+        shadow_root: shadow_root.clone(),
         class_list: class_list.clone(),
         style: style_p.clone(),
         event: event.clone(),
@@ -3259,14 +3431,8 @@ fn install(i: &mut Interp, st: &S) {
         ctor(i, name, proto);
         proto.borrow_mut().set_own("\0@toStringTag", str_val(name));
     }
-    for name in ["ShadowRoot"] {
-        let f = i.native(|i, _t, _a| i.throw("TypeError", "Illegal constructor"));
-        if let Value::Obj(fo) = &f {
-            fo.borrow_mut().set_own("prototype", Value::Obj(node.clone()));
-            fo.borrow_mut().set_own("name", str_val(name));
-        }
-        i.realms[0].0.borrow_mut().set_own(name, f);
-    }
+    ctor(i, "ShadowRoot", &shadow_root);
+    shadow_root.borrow_mut().set_own("\0@toStringTag", str_val("ShadowRoot"));
     // Event handler properties (`el.onclick = f`), on HTMLElement's prototype as in browsers.
     for ev in EVENT_HANDLERS {
         let key = format!("\0on{ev}");
@@ -3356,8 +3522,17 @@ fn install(i: &mut Interp, st: &S) {
         Ok(Value::Undefined)
     });
     def(i, &event, "composedPath", |i, t, _a| {
-        let target = i.get(&t, "target")?;
-        Ok(i.array(vec![target]))
+        let p = i.get(&t, "\0path")?;
+        if matches!(p, Value::Obj(_)) {
+            let len = i.get(&p, "length")?;
+            let n = i.to_number(&len)? as usize;
+            let mut out = Vec::with_capacity(n);
+            for k in 0..n {
+                out.push(i.get(&p, &k.to_string())?);
+            }
+            return Ok(i.array(out));
+        }
+        Ok(i.array(Vec::new()))
     });
     let st2 = st.clone();
     let make = i.native(move |i, _t, a| {
@@ -3596,18 +3771,22 @@ fn install(i: &mut Interp, st: &S) {
         Ok(wrap(i, st, d))
     });
     getter(i, st, &node, "isConnected", |_i, st, id| Ok(Value::Bool(connected(&st.borrow().dom, id))));
-    method(i, st, &node, "getRootNode", |i, st, id, _a| {
-        let mut r = id;
-        {
+    method(i, st, &node, "getRootNode", |i, st, id, a| {
+        let composed = match arg(&a, 0) {
+            o @ Value::Obj(_) => Interp::truthy(&i.get(&o, "composed")?),
+            _ => false,
+        };
+        let r = {
             let s = st.borrow();
-            loop {
-                let p = s.dom.nodes[r as usize].parent;
-                if p == r {
-                    break;
+            let mut r = tree_root(&s.dom, id);
+            while composed {
+                match s.dom.shadow.hosts.get(&r) {
+                    Some(&h) => r = tree_root(&s.dom, h),
+                    None => break,
                 }
-                r = p;
             }
-        }
+            r
+        };
         Ok(wrap(i, st, r))
     });
     method(i, st, &node, "hasChildNodes", |_i, st, id, _a| Ok(Value::Bool(!st.borrow().dom.children(id).is_empty())));
@@ -4787,7 +4966,7 @@ fn install(i: &mut Interp, st: &S) {
                 if d.important {
                     set_important(oo, &d.name, true);
                 }
-                oo.borrow_mut().set_own(&camel(&d.name), str_val(&d.value));
+                oo.borrow_mut().set_own(&style_slot(&camel(&d.name)), str_val(&d.value));
             }
         }
         st.borrow_mut().styles.insert(id, o.clone());
@@ -4833,13 +5012,13 @@ fn install(i: &mut Interp, st: &S) {
         let old = i.get(&t, &k)?;
         if let Value::Obj(o) = &t {
             set_important(o, &kebab(&k), false);
-            o.borrow_mut().delete(&k);
+            o.borrow_mut().delete(&style_slot(&k));
         }
         Ok(old)
     });
     let css_text_get = i.native(|i, t, _a| {
         let Value::Obj(o) = &t else { return Ok(str_val("")) };
-        let keys = o.borrow().own_keys();
+        let keys = style_keys(o);
         let mut parts = Vec::new();
         for k in keys {
             let v = i.get(&t, &k)?;
@@ -4854,16 +5033,15 @@ fn install(i: &mut Interp, st: &S) {
     let css_text_set = i.native(|i, t, a| {
         let text = i.to_str(&arg(&a, 0))?;
         if let Value::Obj(o) = &t {
-            let keys = o.borrow().own_keys();
-            for k in keys {
-                o.borrow_mut().delete(&k);
+            for k in style_keys(o) {
+                o.borrow_mut().delete(&style_slot(&k));
             }
             o.borrow_mut().set_own("\0important", str_val(""));
             for d in css::parse_declarations(&text) {
                 if d.important {
                     set_important(o, &d.name, true);
                 }
-                o.borrow_mut().set_own(&camel(&d.name), str_val(&d.value));
+                o.borrow_mut().set_own(&style_slot(&camel(&d.name)), str_val(&d.value));
             }
         }
         Ok(Value::Undefined)
@@ -4873,7 +5051,8 @@ fn install(i: &mut Interp, st: &S) {
     // object's own (camel-cased) property once it is, as the inline style is read back.
     for name in crate::style::property_names() {
         let key: Rc<str> = camel(&name).into();
-        let k = key.clone();
+        let slot: Rc<str> = style_slot(&key).into();
+        let k = slot.clone();
         let get = i.native(move |_i, t, _a| {
             let Value::Obj(o) = &t else { return Ok(str_val("")) };
             Ok(match o.borrow().get_own(&k) {
@@ -4881,12 +5060,19 @@ fn install(i: &mut Interp, st: &S) {
                 _ => str_val(""),
             })
         });
-        let k = key.clone();
+        let k = slot.clone();
+        let dashed: Rc<str> = name.as_str().into();
         let set = i.native(move |i, t, a| {
             let v = match arg(&a, 0) {
                 Value::Null => Rc::from(""),
                 v => i.to_str(&v)?,
             };
+            // Math functions of the wrong type (or badly written) leave the property as it was;
+            // ones that are fine are kept simplified.
+            if !crate::cssmath::valid(&dashed, &v) {
+                return Ok(Value::Undefined);
+            }
+            let v: Rc<str> = crate::cssmath::specified(&dashed, &v).map(Rc::from).unwrap_or(v);
             if let Value::Obj(o) = &t {
                 o.borrow_mut().set_own(&k, str_val(&v));
             }
@@ -5222,9 +5408,98 @@ fn install(i: &mut Interp, st: &S) {
         }
         Ok(o)
     });
-    method(i, st, &element, "getAnimations", |i, _st, _id, _a| Ok(i.array(Vec::new())));
-    method(i, st, &element, "attachShadow", |i, st, id, _a| Ok(wrap(i, st, id)));
-    getter(i, st, &element, "shadowRoot", |_i, _st, _id| Ok(Value::Null));
+    for o in [&element, &document, &shadow_root] {
+        method(i, st, o, "getAnimations", |i, _st, _id, _a| Ok(i.array(Vec::new())));
+    }
+    // (The prelude checks attachShadow's options and hides closed roots.)
+    method(i, st, &element, "attachShadow", |i, st, id, _a| {
+        // A declarative shadow root is the script's to fill, emptied.
+        let declared = {
+            let s = st.borrow();
+            s.dom.shadow.roots.get(&id).copied().filter(|&r| s.dom.attr(r, "declarative").is_some())
+        };
+        if let Some(r) = declared {
+            let kids = st.borrow().dom.children(r).to_vec();
+            for k in kids {
+                detach(&mut st.borrow_mut().dom, k);
+            }
+            let mut s = st.borrow_mut();
+            if let Data::Element { attrs, .. } = &mut s.dom.nodes[r as usize].data {
+                attrs.retain(|(k, _)| &**k != "declarative");
+            }
+            s.generation += 1;
+            drop(s);
+            return Ok(wrap(i, st, r));
+        }
+        if st.borrow().dom.shadow.roots.contains_key(&id) {
+            return i.throw("NotSupportedError", "Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.");
+        }
+        // (mode, delegatesFocus, clonable, serializable: kept as the root's attributes.)
+        let mut attrs: Vec<(Box<str>, String)> = Vec::new();
+        if let Some(m) = _a.first().filter(|v| !matches!(v, Value::Undefined)) {
+            attrs.push(("mode".into(), i.to_str(m)?.to_string()));
+        }
+        for (k, n) in [("delegatesfocus", 1), ("clonable", 2), ("serializable", 3)] {
+            if _a.get(n).is_some_and(Interp::truthy) {
+                attrs.push((k.into(), String::new()));
+            }
+        }
+        if _a.get(4).is_some_and(Interp::truthy) {
+            attrs.push(("slotassignment".into(), "manual".into()));
+        }
+        let r = {
+            let mut s = st.borrow_mut();
+            let r = new_node(&mut s.dom, Data::Element { name: SHADOW_ROOT.into(), attrs });
+            s.dom.shadow.roots.insert(id, r);
+            s.dom.shadow.hosts.insert(r, id);
+            s.generation += 1;
+            r
+        };
+        Ok(wrap(i, st, r))
+    });
+    // setHTMLUnsafe(html): innerHTML that attaches declarative shadow roots.
+    for o in [&element, &shadow_root] {
+        method(i, st, o, "setHTMLUnsafe", |i, st, id, a| {
+            let h = match a.first() {
+                Some(v) => i.to_str(v)?.to_string(),
+                None => "undefined".into(),
+            };
+            let mut s = st.borrow_mut();
+            let parsed = parse_in(&s.dom, id, &h);
+            let target = if is_template(&s.dom, id) { contents_of(&mut s.dom, id) } else { id };
+            for c in s.dom.children(target).to_vec() {
+                detach(&mut s.dom, c);
+            }
+            let start = s.dom.nodes.len() as NodeId;
+            let frag = import(&mut s.dom, &parsed);
+            html::attach_declared_shadows_from(&mut s.dom, start);
+            mark_started(&mut s, frag);
+            let _ = insert(&mut s.dom, target, frag, None);
+            s.generation += 1;
+            Ok(Value::Undefined)
+        });
+        // (The prelude turns getHTML's options into these arguments.)
+        method(i, st, o, "__getHTML", |_i, st, id, a| {
+            let serializable = a.first().is_some_and(Interp::truthy);
+            let roots: Vec<NodeId> = a.iter().skip(1).filter_map(node_of).collect();
+            let s = st.borrow();
+            let sh = Shadows { serializable, roots: &roots };
+            let mut out = String::new();
+            shadow_template(&s.dom, id, &mut out, &sh);
+            for &c in s.dom.children(s.dom.contents.get(&id).copied().unwrap_or(id)) {
+                serialize_in(&s.dom, c, &mut out, Some(&sh));
+            }
+            Ok(str_val(&out))
+        });
+    }
+    getter(i, st, &element, "shadowRoot", |i, st, id| {
+        let r = st.borrow().dom.shadow.roots.get(&id).copied();
+        Ok(wrap_opt(i, st, r))
+    });
+    getter(i, st, &shadow_root, "host", |i, st, id| {
+        let h = st.borrow().dom.shadow.hosts.get(&id).copied();
+        Ok(wrap_opt(i, st, h))
+    });
     getter(i, st, &element, "content", |i, st, id| {
         let is_template = { let s = st.borrow(); is_template(&s.dom, id) };
         if !is_template {
@@ -5340,7 +5615,12 @@ fn install(i: &mut Interp, st: &S) {
             if let Some(u) = url {
                 s.doc_urls.insert(d, u);
             }
+            let start = s.dom.nodes.len() as NodeId;
             let frag = import(&mut s.dom, &parsed);
+            // (A frame's document and parseHTMLUnsafe's attach declarative shadow roots.)
+            if !xml && Interp::truthy(&arg(&a, 3)) {
+                html::attach_declared_shadows_from(&mut s.dom, start);
+            }
             for c in s.dom.children(frag).to_vec() {
                 let _ = insert(&mut s.dom, d, c, None);
             }
@@ -5525,11 +5805,19 @@ fn install(i: &mut Interp, st: &S) {
             Ok(())
         },
     );
-    for (name, tag) in [("forms", "form"), ("images", "img"), ("scripts", "script"), ("links", "a"), ("embeds", "embed")] {
+    for (name, tag) in [("forms", "form"), ("images", "img"), ("scripts", "script"), ("links", "a"), ("embeds", "embed"), ("anchors", "a")] {
         getter(i, st, &document, name, move |i, st, id| {
             let found: Vec<NodeId> = {
                 let s = st.borrow();
-                descendants(&s.dom, id).into_iter().filter(|&n| s.dom.tag(n) == Some(tag)).collect()
+                // (links: <a> and <area> with an href; anchors: <a> with a name.)
+                descendants(&s.dom, id)
+                    .into_iter()
+                    .filter(|&n| match name {
+                        "links" => matches!(s.dom.tag(n), Some("a" | "area")) && s.dom.attr(n, "href").is_some(),
+                        "anchors" => s.dom.tag(n) == Some("a") && s.dom.attr(n, "name").is_some(),
+                        _ => s.dom.tag(n) == Some(tag),
+                    })
+                    .collect()
             };
             Ok(wrap_list(i, st, found))
         });
@@ -5887,7 +6175,7 @@ fn install(i: &mut Interp, st: &S) {
                 }
             }
         }
-        if s.ranges_live || !s.watched.is_empty() {
+        if s.ranges_live || s.ce_active || !s.watched.is_empty() {
             if s.dom.log.is_none() {
                 s.dom.log = Some(Vec::new());
             }
@@ -5897,6 +6185,60 @@ fn install(i: &mut Interp, st: &S) {
         Ok(Value::Undefined)
     });
     hook(i, "__watchDom", f);
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, a| {
+        // __hyphened(node): node and the elements under it (and in shadow trees)
+        // whose names have a hyphen (custom element candidates), in tree order.
+        let Some(n) = node_of(&arg(&a, 0)) else { return Ok(i.array(Vec::new())) };
+        let found: Vec<NodeId> = {
+            // (In shadow-including order: an element, its shadow tree, its children.)
+            let s = st2.borrow();
+            let mut out = Vec::new();
+            let mut stack = vec![n];
+            while let Some(m) = stack.pop() {
+                if s.dom.tag(m).is_some_and(|t| t.contains('-')) {
+                    out.push(m);
+                }
+                stack.extend(s.dom.children(m).iter().rev());
+                if let Some(&r) = s.dom.shadow.roots.get(&m) {
+                    stack.extend(s.dom.children(r).iter().rev());
+                }
+            }
+            out
+        };
+        let list = found.into_iter().map(|m| wrap(i, &st2, m)).collect();
+        Ok(i.array(list))
+    });
+    hook(i, "__hyphened", f);
+    let st2 = st.clone();
+    let f = i.native(move |_i, _t, _a| {
+        // __ceWatch(): custom elements are defined; start recording tree changes.
+        let mut s = st2.borrow_mut();
+        s.ce_active = true;
+        if s.dom.log.is_none() {
+            s.dom.log = Some(Vec::new());
+        }
+        Ok(Value::Undefined)
+    });
+    hook(i, "__ceWatch", f);
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, a| {
+        // __setAdopted(shadowRoot, texts): its adopted sheets, as they stand.
+        let Some(n) = node_of(&arg(&a, 0)) else { return Ok(Value::Undefined) };
+        let list = arg(&a, 1);
+        let len = i.get(&list, "length")?;
+        let len = i.to_number(&len)? as usize;
+        let mut texts = Vec::with_capacity(len);
+        for k in 0..len {
+            let v = i.get(&list, &k.to_string())?;
+            texts.push(i.to_str(&v)?.to_string());
+        }
+        let mut s = st2.borrow_mut();
+        s.adopted.insert(n, texts);
+        s.generation += 1;
+        Ok(Value::Undefined)
+    });
+    hook(i, "__setAdopted", f);
     let st2 = st.clone();
     let f = i.native(move |i, _t, a| {
         // __prefetch(...urls): starts the page's files on their way, side by side
@@ -6186,9 +6528,9 @@ fn geometry(st: &S) -> Rc<Geometry> {
             }
         }
     }
-    let cascade = cascade_of(&mut st.borrow_mut(), ROOT);
+    let (snap, _) = snapshot_of(&st.borrow());
+    let cascade = cascade_of(&mut st.borrow_mut(), ROOT, &snap.scoped);
     let s = st.borrow();
-    let (snap, _) = snapshot_of(&s);
     let styled = cascade.compute(&snap.dom);
     let fonts = s.fonts.clone();
     let page = match &fonts {
@@ -6591,6 +6933,108 @@ fn adjacent(dom: &mut Dom, id: NodeId, pos: &str, n: NodeId) {
     }
 }
 
+/// The properties a transition watches (longhands; what `getComputedStyle` gives).
+const TRANSITIONABLE: &[&str] = &[
+    "opacity", "transform", "translate", "rotate", "scale", "width", "height", "min-width", "min-height", "max-width", "max-height", "top", "right", "bottom", "left", "margin-top",
+    "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", "color", "background-color", "border-top-color", "border-right-color",
+    "border-bottom-color", "border-left-color", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "visibility", "font-size", "line-height",
+    "letter-spacing", "z-index", "flex-basis", "flex-grow", "flex-shrink", "outline-color", "column-gap", "row-gap",
+];
+
+/// Looks for transitions to run: on elements that transition a property, a change in its
+/// computed value since the last look. Each gets `transitionrun` now, `transitionstart`
+/// after its delay and `transitionend` once it's over (values change at once; a change
+/// while one is under way cancels it, with `transitioncancel`).
+fn scan_transitions(i: &mut Interp, st: &S) {
+    {
+        let s = st.borrow();
+        if s.trans_gen == s.generation {
+            return;
+        }
+    }
+    let gen = st.borrow().generation;
+    st.borrow_mut().trans_gen = gen;
+    let any = {
+        let mut s = st.borrow_mut();
+        let inline = s.dom.nodes.iter().any(|n| matches!(&n.data, Data::Element { attrs, .. } if attrs.iter().any(|(k, v)| &**k == "style" && v.contains("transition"))));
+        inline || cascade_of(&mut s, ROOT, &[]).transitions
+    };
+    if !any {
+        st.borrow_mut().trans_seen.clear();
+        return;
+    }
+    type Seen = Vec<(NodeId, Vec<(&'static str, String)>, Rc<style::Transitions>)>;
+    let now: Seen = with_styles(st, ROOT, |dom, style| {
+        let mut out = Vec::new();
+        let mut stack = vec![ROOT];
+        while let Some(n) = stack.pop() {
+            if n != ROOT {
+                let s = style(n);
+                if s.display == style::Display::None {
+                    continue;
+                }
+                if let Some(t) = s.transitions.clone().filter(|t| t.durations.iter().chain(&t.delays).any(|d| *d > 0.0)) {
+                    let vals = TRANSITIONABLE.iter().filter(|p| t.of(p).is_some()).filter_map(|p| computed_value(&s, p).map(|v| (*p, v))).collect();
+                    out.push((n, vals, t));
+                }
+            }
+            for &c in dom.children(n).iter().rev() {
+                if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
+                    stack.push(c);
+                }
+            }
+        }
+        out
+    })
+    .unwrap_or_default();
+    let prev = std::mem::take(&mut st.borrow_mut().trans_seen);
+    let mut changes = Vec::new();
+    for (n, vals, t) in &now {
+        let Some(old) = prev.get(n) else { continue };
+        for (p, v) in vals {
+            if old.iter().any(|(q, ov)| q == p && ov != v) {
+                if let Some((d, w)) = t.of(p) {
+                    changes.push((*n, *p, d, w));
+                }
+            }
+        }
+    }
+    st.borrow_mut().trans_seen = now.into_iter().map(|(n, v, _)| (n, v)).collect();
+    for (n, p, d, w) in changes {
+        // One under way for the property: cancelled.
+        let running = st.borrow_mut().trans_running.remove(&(n, p));
+        if let Some(ids) = running {
+            let before = i.timers.len();
+            i.timers.retain(|t| !ids.contains(&t.id));
+            if i.timers.len() < before {
+                transition_event(i, st, n, "transitioncancel", p, 0.0);
+            }
+        }
+        let mut ids = Vec::new();
+        for (ty, at, elapsed) in [("transitionrun", 0.0, (-w).max(0.0)), ("transitionstart", w.max(0.0), (-w).max(0.0)), ("transitionend", (w.max(0.0) + d.max(0.0)).max(0.0), d.max(0.0))] {
+            let st2 = st.clone();
+            let f = i.native(move |i, _t, _a| {
+                transition_event(i, &st2, n, ty, p, elapsed);
+                Ok(Value::Undefined)
+            });
+            ids.push(i.add_timer(f, at as f64 * 1000.0, Vec::new(), false));
+        }
+        st.borrow_mut().trans_running.insert((n, p), ids);
+    }
+}
+
+/// Dispatches a transition event on an element (if it's still in the document).
+fn transition_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, prop: &str, elapsed: f32) {
+    if !connected(&st.borrow().dom, n) {
+        return;
+    }
+    let ev = make_event(i, st, ty, true, ty == "transitionrun" || ty == "transitionstart");
+    let _ = i.set(&ev, "propertyName", str_val(prop));
+    let _ = i.set(&ev, "elapsedTime", Value::Num((elapsed as f64 * 1e6).round() / 1e6));
+    let _ = i.set(&ev, "pseudoElement", str_val(""));
+    dispatch(i, st, n, &ev);
+}
+
 fn computed(st: &S, id: NodeId, prop: &str) -> String {
     with_styles(st, id, |dom, style| if (id as usize) < dom.nodes.len() { computed_value(&style(id), prop).unwrap_or_default() } else { String::new() }).unwrap_or_default()
 }
@@ -6598,7 +7042,7 @@ fn computed(st: &S, id: NodeId, prop: &str) -> String {
 /// Runs `f` with the document and a function from element to computed style
 /// (cached until the document or its style sheets change).
 /// The page's style sheets, parsed (kept until their text changes).
-fn cascade_of(s: &mut State, root: NodeId) -> Rc<style::Cascade> {
+fn cascade_of(s: &mut State, root: NodeId, scoped: &[(String, u32)]) -> Rc<style::Cascade> {
     use std::hash::{Hash, Hasher};
     // A cheap fingerprint of the sheets' text, rather than all of it: which
     // nodes hold it, and each piece's length, buffer and ends.
@@ -6643,6 +7087,10 @@ fn cascade_of(s: &mut State, root: NodeId) -> Rc<style::Cascade> {
     for x in linked {
         piece(&mut h, x);
     }
+    for (t, k) in scoped {
+        t.hash(&mut h);
+        k.hash(&mut h);
+    }
     s.env.width.to_bits().hash(&mut h);
     s.env.height.to_bits().hash(&mut h);
     s.env.dark.hash(&mut h);
@@ -6651,7 +7099,7 @@ fn cascade_of(s: &mut State, root: NodeId) -> Rc<style::Cascade> {
         Some((k, c)) if *k == key => c.clone(),
         _ => {
             let all = crate::ordered_sheets_in(&s.dom, root, linked);
-            let c = Rc::new(style::Cascade::new(&all, &s.env));
+            let c = Rc::new(style::Cascade::with_scoped(&all, scoped, &s.env));
             if s.cascade.len() >= 16 {
                 s.cascade.clear(); // (documents of frames long gone)
             }
@@ -6668,7 +7116,7 @@ fn with_styles<R>(st: &S, of: NodeId, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId
     let root = tree_root(&s.dom, of);
     if s.computed.get(&root).map(|c| c.generation) != Some(generation) {
         s.computed.retain(|_, c| c.generation == generation);
-        let cascade = cascade_of(&mut s, root);
+        let cascade = cascade_of(&mut s, root, &[]);
         s.computed.insert(root, Computed { generation, cascade, memo: HashMap::new() });
     }
     let state = &mut *s;
@@ -6762,8 +7210,13 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
         style::Family::Sans => "sans-serif".into(),
     };
     let overflow = || (if st.overflow_clip { "hidden" } else { "visible" }).to_string();
-    let transform = || match st.translate.or(st.translate_own) {
-        Some((Len::Px(x), Len::Px(y))) if x != 0.0 || y != 0.0 => format!("matrix(1, 0, 0, 1, {}, {})", num(x), num(y)),
+    let transform = || match (&st.xform, st.translate) {
+        (Some(ops), _) => {
+            let m = crate::layout::ops_matrix(ops, 0.0, 0.0);
+            let clean = |v: f32| if v.abs() < 1e-6 { 0.0 } else { (v * 1e6).round() / 1e6 };
+            format!("matrix({})", m.iter().map(|v| num(clean(*v))).collect::<Vec<_>>().join(", "))
+        }
+        (None, Some((Len::Px(x), Len::Px(y)))) if x != 0.0 || y != 0.0 => format!("matrix(1, 0, 0, 1, {}, {})", num(x), num(y)),
         _ => "none".to_string(),
     };
     Some(match prop {
@@ -6869,9 +7322,36 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
         "content" => st.content.clone().unwrap_or_else(|| "normal".into()),
         "object-fit" => format!("{:?}", st.object_fit).to_ascii_lowercase().replace("scaledown", "scale-down"),
         "cursor" | "pointer-events" | "user-select" | "touch-action" | "will-change" | "appearance" => "auto".into(),
-        "transition-duration" | "animation-duration" | "transition-delay" | "animation-delay" => "0s".into(),
-        "transition-property" => "all".into(),
-        "transition" => "all 0s ease 0s".into(),
+        "transition-duration" | "transition-delay" | "transition-property" | "transition-timing-function" | "transition" => {
+            let t = st.transitions.as_deref().cloned().unwrap_or_default();
+            let secs = |v: &[f32]| v.iter().map(|x| format!("{}s", num(*x))).collect::<Vec<_>>().join(", ");
+            match prop {
+                "transition-duration" => secs(&t.durations),
+                "transition-delay" => secs(&t.delays),
+                "transition-property" => t.props.join(", "),
+                "transition-timing-function" => t.timing.join(", "),
+                _ => (0..t.props.len())
+                    .map(|k| {
+                        let at = |v: &[f32]| v.get(k % v.len().max(1)).copied().unwrap_or(0.0);
+                        format!("{} {}s {} {}s", t.props[k], num(at(&t.durations)), t.timing.get(k % t.timing.len().max(1)).map(String::as_str).unwrap_or("ease"), num(at(&t.delays)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        }
+        "animation-duration" | "animation-delay" => "0s".into(),
+        "rotate" => match st.rotate {
+            None => "none".into(),
+            Some(style::TOp::Rotate(r)) => format!("{}deg", num(r.to_degrees())),
+            Some(style::TOp::Scale(1.0, k)) => format!("x {}deg", num(k.clamp(-1.0, 1.0).acos().to_degrees())),
+            Some(style::TOp::Scale(k, _)) => format!("y {}deg", num(k.clamp(-1.0, 1.0).acos().to_degrees())),
+            Some(_) => "none".into(),
+        },
+        "scale" => match st.scale {
+            None => "none".into(),
+            Some((x, y)) if x == y => num(x),
+            Some((x, y)) => format!("{} {}", num(x), num(y)),
+        },
         "animation-name" | "filter" | "backdrop-filter" | "box-shadow" | "text-shadow" | "clip-path" | "mask-image" | "outline-style" | "perspective" => "none".into(),
         "outline-width" => "0px".into(),
         "outline-color" => color(st.color),
@@ -6915,6 +7395,8 @@ const COMPUTED_PROPS: &[&str] = &[
 /// What the app lays out: the document as it is now, in document order.
 pub struct Snapshot {
     pub dom: Dom,
+    /// The style sheets of the shadow trees composed into `dom`, by scope.
+    pub scoped: Vec<(String, u32)>,
     /// What's drawn on each `<canvas>`, by the `src` layout gives its box.
     pub canvases: HashMap<String, std::sync::Arc<crate::canvas::Canvas>>,
     /// For each node of `dom`, the runtime's node (to send clicks back).
@@ -6978,7 +7460,7 @@ const PRELUDE: &str = include_str!("prelude.js");
 impl Runtime {
     /// Parses `html` (keeping scripts) and sets up the page's JavaScript world; runs nothing yet.
     pub fn new(html: &str, url: &str, env: Env, host: Rc<dyn Host>) -> Runtime {
-        Runtime::from_dom(html::parse_with_scripts(html), url, env, host)
+        Runtime::from_dom(html::parse_page(html), url, env, host)
     }
 
     /// Like [`Runtime::new`], parsing as the Content-Type says: XHTML and XML
@@ -7036,6 +7518,9 @@ impl Runtime {
             protos: None,
             generation: 1,
             computed: HashMap::new(),
+            trans_seen: HashMap::new(),
+            trans_gen: u64::MAX,
+            trans_running: HashMap::new(),
             cascade: HashMap::new(),
             selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
@@ -7045,6 +7530,8 @@ impl Runtime {
             documents: HashMap::new(),
             watched: HashMap::new(),
             ranges_live: false,
+            ce_active: false,
+            adopted: HashMap::new(),
             frame_windows: HashMap::new(),
             window_docs: HashMap::new(),
             realm_frames: HashMap::new(),
@@ -7135,9 +7622,22 @@ impl Runtime {
     fn settle(&mut self, ms: f64) {
         self.interp.reset_steps(self.budget);
         let until = self.interp.now + ms;
-        self.interp.run_jobs(until, 20_000);
+        // Frame by frame (skipping time with nothing due), looking for transitions after each,
+        // as styles are updated between frames.
+        scan_transitions(&mut self.interp, &self.state);
+        let mut jobs = 20_000;
+        loop {
+            let due = self.interp.timers.iter().map(|t| t.due).fold(f64::INFINITY, f64::min);
+            let next = (self.interp.now + 16.0).max(due).min(until);
+            jobs -= self.interp.run_jobs(next, jobs).min(jobs);
+            self.interp.now = self.interp.now.max(next);
+            flush(&mut self.interp, &self.state);
+            scan_transitions(&mut self.interp, &self.state);
+            if self.interp.now >= until || jobs == 0 {
+                break;
+            }
+        }
         self.interp.now = self.interp.now.max(until);
-        flush(&mut self.interp, &self.state);
     }
 
     /// Lets the page's clock catch up with real time (timers, animations).
@@ -7532,7 +8032,7 @@ impl Runtime {
 /// and the (copy, original) pairs of its canvases.
 fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
     {
-        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default() };
+        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default(), shadow: Default::default() };
         let mut map = vec![ROOT];
         // Interaction states, marked on the copy for `:hover`, `:focus`, `:focus-within` and `:target`.
         let mut marks: HashMap<NodeId, Vec<&'static str>> = HashMap::new();
@@ -7559,6 +8059,53 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             focus_copy: Option<NodeId>,
             /// (copy, original) for each canvas.
             canvases: Vec<(NodeId, NodeId)>,
+            adopted: &'a HashMap<NodeId, Vec<String>>,
+            /// The hosts whose shadow trees are being copied, innermost last.
+            hosts: Vec<HostCtx>,
+            /// The tree scope being copied (0: the document), and each set of
+            /// shadow tree sheets' scope (trees with the same sheets share one).
+            scope: u32,
+            groups: HashMap<String, u32>,
+            scoped: Vec<(String, u32)>,
+        }
+        struct HostCtx {
+            src: NodeId,
+            copy: NodeId,
+            outer: u32,
+            /// Slot names already given their nodes (the first slot of a name gets them).
+            used: Vec<String>,
+        }
+        /// A shadow tree's sheets: its `<style>`s in order, then its adopted sheets.
+        fn sheet_text(dom: &Dom, root: NodeId, adopted: &HashMap<NodeId, Vec<String>>) -> String {
+            let mut out = String::new();
+            let mut stack: Vec<NodeId> = dom.children(root).iter().rev().copied().collect();
+            while let Some(n) = stack.pop() {
+                match dom.tag(n) {
+                    Some("style") => {
+                        if dom.attr(n, "disabled").is_none() {
+                            out.push_str(&dom.text(n));
+                            out.push('\n');
+                        }
+                        continue;
+                    }
+                    Some("template") => continue,
+                    _ => {}
+                }
+                stack.extend(dom.children(n).iter().rev());
+            }
+            for t in adopted.get(&root).into_iter().flatten() {
+                out.push_str(t);
+                out.push('\n');
+            }
+            out
+        }
+        /// The slot a host's child goes in (None: none, as a comment).
+        fn slot_name(dom: &Dom, n: NodeId) -> Option<&str> {
+            match &dom.nodes[n as usize].data {
+                Data::Element { .. } => Some(dom.attr(n, "slot").unwrap_or("")),
+                Data::Text(_) | Data::CData(_) => Some(""),
+                _ => None,
+            }
         }
         fn copy(c: &mut Copy, sid: NodeId, dst: &mut Dom, parent: NodeId, map: &mut Vec<NodeId>) {
             let data = match &c.src.nodes[sid as usize].data {
@@ -7578,6 +8125,9 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             dst.nodes.push(Node { parent, children: Vec::new(), data });
             dst.nodes[parent as usize].children.push(id);
             map.push(sid);
+            if c.scope != 0 {
+                dst.shadow.scope.insert(id, c.scope);
+            }
             if c.focus == Some(sid) {
                 c.focus_copy = Some(id);
             }
@@ -7590,11 +8140,60 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             if c.src.tag(sid) == Some("canvas") {
                 c.canvases.push((id, sid));
             }
+            // A shadow host shows its shadow tree, its children going in the tree's slots.
+            if let Some(&root) = c.src.shadow.roots.get(&sid) {
+                let text = sheet_text(c.src, root, c.adopted);
+                let k = match c.groups.get(&text) {
+                    Some(&k) => k,
+                    None => {
+                        let k = c.groups.len() as u32 + 1;
+                        if !text.trim().is_empty() {
+                            c.scoped.push((text.clone(), k));
+                        }
+                        c.groups.insert(text, k);
+                        k
+                    }
+                };
+                dst.shadow.host_scope.insert(id, k);
+                c.hosts.push(HostCtx { src: sid, copy: id, outer: c.scope, used: Vec::new() });
+                let outer = std::mem::replace(&mut c.scope, k);
+                for &ch in c.src.children(root) {
+                    copy(c, ch, dst, id, map);
+                }
+                c.scope = outer;
+                c.hosts.pop();
+                return;
+            }
+            if c.scope != 0 && c.src.tag(sid) == Some("slot") && !c.hosts.is_empty() {
+                let name = c.src.attr(sid, "name").unwrap_or("").to_string();
+                let top = c.hosts.last_mut().expect("a host");
+                let assigned: Vec<NodeId> = if top.used.contains(&name) {
+                    Vec::new()
+                } else {
+                    top.used.push(name.clone());
+                    c.src.children(top.src).iter().copied().filter(|&n| slot_name(c.src, n) == Some(name.as_str())).collect()
+                };
+                if !assigned.is_empty() {
+                    // (Slotted nodes are the outer tree's, and its slots theirs.)
+                    let ctx = c.hosts.pop().expect("a host");
+                    let inner = std::mem::replace(&mut c.scope, ctx.outer);
+                    for a in assigned {
+                        let at = dst.nodes.len() as NodeId;
+                        copy(c, a, dst, id, map);
+                        if (at as usize) < dst.nodes.len() {
+                            dst.shadow.sel_parent.insert(at, ctx.copy);
+                        }
+                    }
+                    c.scope = inner;
+                    c.hosts.push(ctx);
+                    return;
+                }
+            }
             for &k in c.src.children(sid) {
                 copy(c, k, dst, id, map);
             }
         }
-        let mut cp = Copy { src: &s.dom, marks: &marks, focus: s.focus, focus_copy: None, canvases: Vec::new() };
+        let mut cp = Copy { src: &s.dom, marks: &marks, focus: s.focus, focus_copy: None, canvases: Vec::new(), adopted: &s.adopted, hosts: Vec::new(), scope: 0, groups: HashMap::new(), scoped: Vec::new() };
         for &c in s.dom.children(ROOT) {
             copy(&mut cp, c, &mut dom, ROOT, &mut map);
         }
@@ -7613,15 +8212,15 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             map.push(map[p]);
         }
         let title = dom.find("title").map(|t| dom.text(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        let (url, generation, canvas_nodes) = (s.url.clone(), s.generation, cp.canvases);
-        (Snapshot { dom, canvases: HashMap::new(), map, title, url, generation }, canvas_nodes)
+        let (url, generation, canvas_nodes) = (s.url.clone(), s.generation, std::mem::take(&mut cp.canvases));
+        (Snapshot { dom, scoped: cp.scoped, canvases: HashMap::new(), map, title, url, generation }, canvas_nodes)
     }
 }
 
 /// Renders a snapshot: the document's own `<style>`s plus `sheets`.
 pub fn render_snapshot(snap: &Snapshot, sheets: &[String], env: Env, fonts: &dyn crate::Fonts, images: &dyn crate::Images) -> crate::Page {
     let all = crate::ordered_sheets(&snap.dom, sheets);
-    let styled = style::compute(&snap.dom, &all, &env);
+    let styled = style::compute_scoped(&snap.dom, &all, &snap.scoped, &env);
     crate::layout::layout(&snap.dom, &styled, env.width, env.height, fonts, images)
 }
 

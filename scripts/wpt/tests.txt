@@ -30,3 +30,9 @@ css/css-nesting
 css/css-cascade
 css/css-conditional
 css/css-values
+# Web components: custom elements, shadow trees (declarative ones too) and slots.
+# (Focus navigation needs a test driver that presses Tab.)
+custom-elements
+shadow-dom
+!shadow-dom/focus-navigation
+!shadow-dom/focus
