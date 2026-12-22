@@ -32,6 +32,81 @@ pub struct Token {
     pub end: u32,
 }
 
+/// The longest punctuator starting at `i` (the same answer as the first of
+/// [`PUNCTS`] that matches there, found without searching the list).
+fn punct_at(s: &[char], i: usize) -> Option<&'static str> {
+    let at = |k: usize| s.get(i + k).copied().unwrap_or('\0');
+    let (b, c, d) = (at(1), at(2), at(3));
+    Some(match at(0) {
+        '{' => "{",
+        '}' => "}",
+        '(' => "(",
+        ')' => ")",
+        '[' => "[",
+        ']' => "]",
+        ';' => ";",
+        ',' => ",",
+        '~' => "~",
+        ':' => ":",
+        '.' => if b == '.' && c == '.' { "..." } else { "." },
+        '<' => match (b, c) {
+            ('<', '=') => "<<=",
+            ('<', _) => "<<",
+            ('=', _) => "<=",
+            _ => "<",
+        },
+        '>' => match (b, c, d) {
+            ('>', '>', '=') => ">>>=",
+            ('>', '>', _) => ">>>",
+            ('>', '=', _) => ">>=",
+            ('>', _, _) => ">>",
+            ('=', _, _) => ">=",
+            _ => ">",
+        },
+        '=' => match (b, c) {
+            ('=', '=') => "===",
+            ('=', _) => "==",
+            ('>', _) => "=>",
+            _ => "=",
+        },
+        '!' => match (b, c) {
+            ('=', '=') => "!==",
+            ('=', _) => "!=",
+            _ => "!",
+        },
+        '+' => match b { '+' => "++", '=' => "+=", _ => "+" },
+        '-' => match b { '-' => "--", '=' => "-=", _ => "-" },
+        '*' => match (b, c) {
+            ('*', '=') => "**=",
+            ('*', _) => "**",
+            ('=', _) => "*=",
+            _ => "*",
+        },
+        '/' => if b == '=' { "/=" } else { "/" },
+        '%' => if b == '=' { "%=" } else { "%" },
+        '^' => if b == '=' { "^=" } else { "^" },
+        '&' => match (b, c) {
+            ('&', '=') => "&&=",
+            ('&', _) => "&&",
+            ('=', _) => "&=",
+            _ => "&",
+        },
+        '|' => match (b, c) {
+            ('|', '=') => "||=",
+            ('|', _) => "||",
+            ('=', _) => "|=",
+            _ => "|",
+        },
+        '?' => match (b, c) {
+            ('?', '=') => "??=",
+            ('?', _) => "??",
+            ('.', _) => "?.",
+            _ => "?",
+        },
+        _ => return None,
+    })
+}
+
 const PUNCTS: &[&str] = &[
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=",
     "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "<<", ">>", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^",
@@ -143,7 +218,13 @@ impl Lexer<'_> {
         }
         if c == '"' || c == '\'' {
             self.i += 1;
-            let mut v = String::new();
+            // Up to the first quote, backslash or line end in one go.
+            let from = self.i;
+            while self.i < s.len() && !matches!(s[self.i], '"' | '\'' | '\\' | '\n') {
+                self.i += 1;
+            }
+            let mut v = String::with_capacity(self.i - from);
+            v.extend(&s[from..self.i]);
             while self.i < s.len() && s[self.i] != c {
                 if s[self.i] == '\n' {
                     return self.err("unterminated string");
@@ -202,6 +283,13 @@ impl Lexer<'_> {
                 name.push_str("\0#");
                 self.i += 1;
             }
+            // The plain run of name characters in one go (most names are just that).
+            let from = self.i;
+            while self.i < s.len() && s[self.i] != '\\' && id_part(s[self.i]) {
+                self.i += 1;
+            }
+            name.reserve(self.i - from);
+            name.extend(&s[from..self.i]);
             while self.i < s.len() && (id_part(s[self.i]) || s[self.i] == '\\') {
                 if s[self.i] == '\\' {
                     // A \u escape in a name.
@@ -248,12 +336,10 @@ impl Lexer<'_> {
             }
             return Ok(Tok::Punct(";"));
         }
-        let rest = &s[self.i..(self.i + 4).min(s.len())];
-        let starts = |p: &str| p.chars().count() <= rest.len() && p.chars().zip(rest.iter()).all(|(a, b)| a == *b);
-        match PUNCTS.iter().find(|p| starts(p)) {
+        match punct_at(s, self.i) {
             Some(p) => {
                 // `?.5` is a ternary and a number, not optional chaining.
-                if *p == "?." && s.get(self.i + 2).map(|d| d.is_ascii_digit()).unwrap_or(false) {
+                if p == "?." && s.get(self.i + 2).map(|d| d.is_ascii_digit()).unwrap_or(false) {
                     self.i += 1;
                     Ok(Tok::Punct("?"))
                 } else {
@@ -725,7 +811,15 @@ impl Parser {
         Where(t.line, t.at)
     }
     fn next(&mut self) -> Tok {
-        let t = self.toks[self.i].tok.clone();
+        // Literals are taken rather than copied: the parser looks back only at
+        // names and punctuators, so an emptied literal is never read again.
+        let slot = &mut self.toks[self.i].tok;
+        let t = match slot {
+            Tok::Str(_) => std::mem::replace(slot, Tok::Str(String::new())),
+            Tok::Template(..) => std::mem::replace(slot, Tok::Template(Vec::new(), Vec::new(), Vec::new())),
+            Tok::Regex(..) => std::mem::replace(slot, Tok::Regex(String::new(), String::new())),
+            _ => slot.clone(),
+        };
         if self.i < self.toks.len() - 1 {
             self.i += 1;
         }
@@ -1638,9 +1732,9 @@ impl Parser {
                 e = Expr::Member(Box::new(e), Box::new(k), false);
             } else if self.eat("(") {
                 e = Expr::Call(Box::new(e), self.args()?, false);
-            } else if let Tok::Template(strs, exprs, raws) = self.peek().clone() {
+            } else if matches!(self.peek(), Tok::Template(..)) {
                 // A tagged template: called with the pieces and the values.
-                self.next();
+                let Tok::Template(strs, exprs, raws) = self.next() else { unreachable!() };
                 // The strings array carries `.raw`, the source text of each piece.
                 let pieces = Expr::Array(strs.iter().map(|s| Expr::Str(s.as_str().into())).collect());
                 let raw_pieces = Expr::Array(raws.iter().map(|s| Expr::Str(s.as_str().into())).collect());
@@ -1936,5 +2030,23 @@ pub fn pattern_names(p: &Expr, out: &mut Vec<Rc<str>>) {
         Expr::ArrayPat(items) => items.iter().flatten().for_each(|i| pattern_names(i, out)),
         Expr::ObjectPat(props) => props.iter().for_each(|(_, v)| pattern_names(v, out)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punctuators_match_the_list() {
+        // Every run of punctuator characters finds what the first match in PUNCTS would.
+        let chars: Vec<char> = "{}()[];,~:.<>=!+-*/%^&|?ab".chars().collect();
+        let n = chars.len();
+        for k in 0..n * n * n * n {
+            let s = [chars[k % n], chars[k / n % n], chars[k / n / n % n], chars[k / n / n / n % n]];
+            let slow = PUNCTS.iter().find(|p| p.chars().count() <= s.len() && p.chars().zip(s.iter()).all(|(a, b)| a == *b)).copied();
+            assert_eq!(punct_at(&s, 0), slow, "{s:?}");
+            assert_eq!(punct_at(&s[..2], 0), PUNCTS.iter().find(|p| p.chars().count() <= 2 && p.chars().zip(s[..2].iter()).all(|(a, b)| a == *b)).copied(), "{s:?}");
+        }
     }
 }
