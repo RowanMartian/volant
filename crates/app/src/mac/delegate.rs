@@ -541,7 +541,10 @@ pub fn smoke_test(b: &mut Browser) {
     }));
     // A live page (scripts/smoke/live.py is its server): timers, scrolling, sockets, streams, storage.
     const LIVE: &str = "http://127.0.0.1:8765/live.html";
-    let title = |b: &Browser| b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default();
+    let title = |b: &Browser| {
+        let by = if b.tabs.active.is_some_and(|id| super::engine_view::handles(b, id)) { "Canard" } else { "WebKit, not Canard" };
+        format!("(drawn by {by}) {}", b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default())
+    };
     step(91.0, Box::new(|b| actions::navigate(b, LIVE)));
     step(94.0, Box::new(|b| super::engine_view::scroll_to(b, 1800.0)));
     let rep10 = report.clone();
