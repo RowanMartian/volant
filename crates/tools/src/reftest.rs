@@ -225,6 +225,14 @@ fn shot_name(path: &str) -> String {
     path.replace('/', "__")
 }
 
+/// Draws the page at `path` under `root` (as a reftest would see it) into a PNG at `out`.
+pub fn shot(root: &str, path: &str, out: &str) -> Result<(), String> {
+    let host = WptHost { root: PathBuf::from(root) };
+    let url = format!("{ORIGIN}/{}", path.trim_start_matches('/'));
+    let (canvas, _) = render(&host, &url)?;
+    std::fs::write(out, volant_core::png::encode(W, H, &canvas.rgba)).map_err(|e| e.to_string())
+}
+
 /// One reftest, in this process: prints `R\tstatus\tmessage`.
 pub fn one(root: &str, path: &str, shots: Option<&str>) {
     let host = WptHost { root: PathBuf::from(root) };

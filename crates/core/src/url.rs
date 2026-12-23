@@ -1159,6 +1159,13 @@ mod tests {
     }
 
     #[test]
+    fn browser_pages() {
+        assert_eq!(resolve("volant://newtab", "volant://app/style.css").as_deref(), Some("volant://app/style.css"));
+        assert_eq!(resolve("volant://newtab", "/site-icon/example.com").as_deref(), Some("volant://newtab/site-icon/example.com"));
+        assert_eq!(resolve("volant://settings", "https://example.com/").as_deref(), Some("https://example.com/"));
+    }
+
+    #[test]
     fn parses_like_the_standard() {
         assert_eq!(href("  HTTP://EXAMPLE.com:80/a/./b/../c?x y#z ", "about:blank").as_deref(), Some("http://example.com/a/c?x%20y#z"));
         assert_eq!(href("../d", "http://h/a/b/c").as_deref(), Some("http://h/a/d"));

@@ -62,6 +62,10 @@ fn is_app(site: &str) -> bool {
 impl Sites {
     /// Which engine should draw `url`, if Canard is on by default (`default_simple`).
     pub fn choose(&self, url: &str, default_simple: bool, now: u64) -> Engine {
+        // Volant's own pages: drawn by Canard along with the web.
+        if url.starts_with("volant://") {
+            return if default_simple { Engine::Simple } else { Engine::WebKit };
+        }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Engine::WebKit;
         }
@@ -166,7 +170,9 @@ mod tests {
         assert_eq!(s.choose("https://www.youtube.com/watch?v=1", true, 0), Engine::WebKit);
         assert_eq!(s.choose("https://m.youtube.com/", true, 0), Engine::WebKit);
         assert_eq!(s.choose("https://notyoutube.com/", true, 0), Engine::Simple);
-        assert_eq!(s.choose("volant://home", true, 0), Engine::WebKit);
+        assert_eq!(s.choose("volant://newtab", true, 0), Engine::Simple);
+        assert_eq!(s.choose("volant://newtab", false, 0), Engine::WebKit);
+        assert_eq!(s.choose("file:///tmp/a.html", true, 0), Engine::WebKit);
         // A failure sends the site to WebKit, until it's worth trying again.
         s.failed("https://app.example.com/x", 100);
         assert_eq!(s.choose("https://app.example.com/y", true, 200), Engine::WebKit);

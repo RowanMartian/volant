@@ -24,6 +24,7 @@
 //!                                              web-platform-tests' testharness.js tests (see wpt.rs)
 //! volant-tools reftest WPT_DIR LIST OUT_DIR [--jobs N] [--shots] [--baseline FILE [--write-baseline]]
 //!                                              web-platform-tests' reftests, compared in pixels (see reftest.rs)
+//! volant-tools shot DIR PATH OUT.png             draw DIR/PATH as reftests do (800×600), into a PNG
 //! ```
 
 mod site;
@@ -304,6 +305,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "html5lib" => html5lib::run(&args[1..])?,
         "reftest" => reftest::run(&args[1..])?,
         "reftest-one" => reftest::one(arg(1)?, arg(2)?, args.get(3).map(String::as_str)),
+        "shot" => reftest::shot(arg(1)?, arg(2)?, arg(3)?)?,
         other => return Err(format!("unknown command {other:?}; see the top of crates/tools/src/main.rs")),
     }
     Ok(())

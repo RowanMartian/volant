@@ -608,7 +608,7 @@ dom/ranges/Range-extractContents-dynamic-end.html	1
 dom/ranges/Range-extractContents-in-ShadowRoot.html	4
 dom/ranges/Range-extractContents.html	187
 dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0
-dom/ranges/Range-insertNode.html	1360
+dom/ranges/Range-insertNode.html	1236
 dom/ranges/Range-intersectsNode-2.html	1
 dom/ranges/Range-intersectsNode-binding.html	1
 dom/ranges/Range-intersectsNode-shadow.html	1
@@ -616,7 +616,7 @@ dom/ranges/Range-intersectsNode.html	2356
 dom/ranges/Range-isPointInRange.html	5733
 dom/ranges/Range-mutations-appendChild.html	70
 dom/ranges/Range-mutations-appendData.html	384
-dom/ranges/Range-mutations-dataChange.html	1521
+dom/ranges/Range-mutations-dataChange.html	1312
 dom/ranges/Range-mutations-deleteData.html	564
 dom/ranges/Range-mutations-insertBefore.html	76
 dom/ranges/Range-mutations-insertData.html	382
@@ -628,7 +628,7 @@ dom/ranges/Range-mutations-splitText.html	116
 dom/ranges/Range-selectNode.html	296
 dom/ranges/Range-set.html	10920
 dom/ranges/Range-stringifier.html	5
-dom/ranges/Range-surroundContents.html	1316
+dom/ranges/Range-surroundContents.html	1238
 dom/ranges/StaticRange-constructor.html	16
 dom/ranges/tentative/OpaqueRange-auto-disconnect.html	0
 dom/ranges/tentative/OpaqueRange-basic.html	0
@@ -2292,7 +2292,7 @@ navigation-timing/test-performance-attributes.sub.html	0
 navigation-timing/test-readwrite.html	3
 navigation-timing/test-timing-attributes-dependent-on-document-load.html	0
 navigation-timing/test-timing-attributes-exist.html	22
-navigation-timing/test-timing-attributes-order.html	54
+navigation-timing/test-timing-attributes-order.html	50
 navigation-timing/test-timing-client-redirect.html	7
 navigation-timing/test-timing-reload.html	2
 navigation-timing/test-timing-server-redirect.html	12
@@ -3584,14 +3584,14 @@ web-animations/timing-model/animation-effects/active-time.html	11
 web-animations/timing-model/animation-effects/current-iteration.html	45
 web-animations/timing-model/animation-effects/local-time.html	1
 web-animations/timing-model/animation-effects/phases-and-states.html	2
-web-animations/timing-model/animation-effects/simple-iteration-progress.html	43
+web-animations/timing-model/animation-effects/simple-iteration-progress.html	42
 web-animations/timing-model/animations/canceling-an-animation.html	5
 web-animations/timing-model/animations/finish-promise-after-reverse-delay.html	1
 web-animations/timing-model/animations/finishing-an-animation.html	15
 web-animations/timing-model/animations/invalidating-animation-before-start-time-synced.html	1
 web-animations/timing-model/animations/pausing-an-animation.html	3
 web-animations/timing-model/animations/play-states.html	9
-web-animations/timing-model/animations/playing-an-animation.html	7
+web-animations/timing-model/animations/playing-an-animation.html	6
 web-animations/timing-model/animations/reversing-an-animation.html	11
 web-animations/timing-model/animations/seamlessly-updating-the-playback-rate-of-an-animation.html	6
 web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html	3

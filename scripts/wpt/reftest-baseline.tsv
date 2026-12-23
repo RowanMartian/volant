@@ -7782,7 +7782,7 @@ css/css-flexbox/flex-grow-009.html	0
 css/css-flexbox/flex-height-min-content.html	1
 css/css-flexbox/flex-inline.html	1
 css/css-flexbox/flex-item-and-percentage-abspos.html	1
-css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-001.html	0
+css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-001.html	1
 css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-002.html	0
 css/css-flexbox/flex-item-contains-size-layout-001.html	1
 css/css-flexbox/flex-item-content-is-min-width-max-content.html	1
@@ -8415,7 +8415,7 @@ css/css-flexbox/overflow-auto-005.html	1
 css/css-flexbox/overflow-auto-007.html	1
 css/css-flexbox/overflow-top-left.html	0
 css/css-flexbox/padding-overflow.html	1
-css/css-flexbox/percentage-descendant-of-anonymous-flex-item.html	0
+css/css-flexbox/percentage-descendant-of-anonymous-flex-item.html	1
 css/css-flexbox/percentage-heights-002.html	1
 css/css-flexbox/percentage-heights-004.html	1
 css/css-flexbox/percentage-heights-005.html	1
@@ -9215,7 +9215,7 @@ css/css-sizing/intrinsic-percent-replaced-016.html	0
 css/css-sizing/intrinsic-percent-replaced-017.html	0
 css/css-sizing/intrinsic-percent-replaced-018.html	0
 css/css-sizing/intrinsic-percent-replaced-019.html	0
-css/css-sizing/intrinsic-percent-replaced-020.html	0
+css/css-sizing/intrinsic-percent-replaced-020.html	1
 css/css-sizing/intrinsic-percent-replaced-021.html	0
 css/css-sizing/intrinsic-percent-replaced-022.html	0
 css/css-sizing/intrinsic-percent-replaced-023.html	0

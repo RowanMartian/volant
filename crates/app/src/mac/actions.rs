@@ -187,6 +187,9 @@ pub fn new_tab(b: &mut Browser) {
     let current = b.tabs.active_tab().filter(|t| t.url == NEWTAB).map(|t| t.id);
     match current.and_then(|id| b.webs.get(&id)) {
         // Already on a new tab: just put the cursor in its search field.
+        Some(_) if super::engine_view::handles(b, current.unwrap_or_default()) => {
+            super::engine_view::eval(b, "window.volantFocus && volantFocus()");
+        }
         Some(w) => {
             b.window.makeFirstResponder(Some(&w.web));
             unsafe { w.web.evaluateJavaScript_completionHandler(&ns("window.volantFocus && volantFocus()"), None) };
@@ -302,7 +305,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
         return;
     };
     // Canard runs this tab, or should draw this site: the engine loads it (WebKit stays empty).
-    if url.starts_with("http") && (super::engine_view::handles(b, id) || super::engine_view::wants(b, url)) {
+    if (url.starts_with("http") && super::engine_view::handles(b, id)) || super::engine_view::wants(b, url) {
         if !b.webs.contains_key(&id) {
             // Asleep: waking it takes it to the new address.
             let was = super::engine_view::handles(b, id);

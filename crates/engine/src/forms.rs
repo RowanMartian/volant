@@ -108,7 +108,9 @@ pub fn prepare_with(dom: &mut Dom, caret_at: Option<(NodeId, usize)>) {
             }
             "select" => {
                 let shown = selected_option(dom, id).map(|o| dom.text(o).trim().to_string()).unwrap_or_default();
-                add(dom, id, Data::Text(format!("{shown}  ▾")));
+                add(dom, id, Data::Text(shown));
+                let arrow = add(dom, id, Data::Element { name: "span".into(), attrs: vec![("class".into(), "-volant-arrow".into())] });
+                add(dom, arrow, Data::Text("  ▾".into()));
             }
             _ => {}
         }

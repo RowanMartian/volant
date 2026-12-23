@@ -99,6 +99,13 @@ pub trait Host {
     fn decode_image(&self, _bytes: &[u8], _mime: &str) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
+    /// The message handlers the document at `url` may post to
+    /// (`window.webkit.messageHandlers.<name>.postMessage`): none, but for the browser's own pages.
+    fn message_handlers(&self, _url: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// A message the page posted to one of its handlers.
+    fn post_message(&self, _handler: &str, _message: &str) {}
 }
 
 /// GETs `url` for `page` from any thread (see [`Host::background`]).
@@ -216,6 +223,12 @@ impl Host for Preloading {
     }
     fn decode_image(&self, bytes: &[u8], mime: &str) -> Option<(u32, u32, Vec<u8>)> {
         self.inner.decode_image(bytes, mime)
+    }
+    fn message_handlers(&self, url: &str) -> Vec<String> {
+        self.inner.message_handlers(url)
+    }
+    fn post_message(&self, handler: &str, message: &str) {
+        self.inner.post_message(handler, message)
     }
 }
 
@@ -3284,6 +3297,32 @@ fn focus(i: &mut Interp, st: &S, n: Option<NodeId>) {
 
 // ------------------------------------------------------------------ the API
 
+/// `window.webkit.messageHandlers`, for a document its host lets talk to it (the browser's own pages).
+fn install_message_handlers(i: &Interp, host: &Rc<dyn Host>, url: &str) {
+    let names = host.message_handlers(url);
+    if names.is_empty() {
+        return;
+    }
+    let plain = |i: &Interp| match i.obj(Kind::Plain) {
+        Value::Obj(o) => o,
+        _ => unreachable!("a new object"),
+    };
+    let handlers = plain(i);
+    for name in names {
+        let h = plain(i);
+        let (host, handler) = (host.clone(), name.clone());
+        def(i, &h, "postMessage", move |i, _t, a| {
+            let text = i.to_str(a.first().unwrap_or(&Value::Undefined))?;
+            host.post_message(&handler, &text);
+            Ok(Value::Undefined)
+        });
+        handlers.borrow_mut().set_own(&name, Value::Obj(h));
+    }
+    let webkit = plain(i);
+    webkit.borrow_mut().set_own("messageHandlers", Value::Obj(handlers));
+    i.global_obj.borrow_mut().set_own("webkit", Value::Obj(webkit));
+}
+
 fn install(i: &mut Interp, st: &S) {
     // Named access: an element's id works as a global name (when nothing else has it).
     {
@@ -5397,6 +5436,35 @@ fn install(i: &mut Interp, st: &S) {
         Ok(o)
     });
     method(i, st, &svg_graphics, "getTotalLength", move |_i, st, id, _a| Ok(Value::Num(crate::vector::total_length(&st.borrow().dom, id) as f64)));
+    // A point argument: anything with x and y (an SVGPoint or DOMPoint, or a dictionary).
+    fn point_arg(i: &mut Interp, a: &[Value]) -> Res<(f32, f32)> {
+        let Some(p) = a.first() else { return Ok((0.0, 0.0)) };
+        let x = i.get(p, "x")?;
+        let y = i.get(p, "y")?;
+        Ok((i.to_number(&x)? as f32, i.to_number(&y)? as f32))
+    }
+    method(i, st, &svg_graphics, "isPointInFill", move |i, st, id, a| {
+        let (x, y) = point_arg(i, &a)?;
+        Ok(Value::Bool(crate::vector::point_in_fill(&st.borrow().dom, id, x, y)))
+    });
+    method(i, st, &svg_graphics, "getPointAtLength", move |i, st, id, a| {
+        let len = match a.first() {
+            Some(v) => i.to_number(v)? as f32,
+            None => 0.0,
+        };
+        let (x, y) = crate::vector::point_at_length(&st.borrow().dom, id, len);
+        let make = i.get(&Value::Obj(i.global_obj.clone()), "DOMPoint")?;
+        i.construct(&make, vec![Value::Num(x as f64), Value::Num(y as f64)])
+    });
+    // An <svg>'s factories for its geometry types (DOMPoint and DOMMatrix stand in for them).
+    method(i, st, &svg_graphics, "createSVGPoint", move |i, _st, _id, _a| {
+        let make = i.get(&Value::Obj(i.global_obj.clone()), "DOMPoint")?;
+        i.construct(&make, vec![])
+    });
+    method(i, st, &svg_graphics, "createSVGMatrix", move |i, _st, _id, _a| {
+        let make = i.get(&Value::Obj(i.global_obj.clone()), "DOMMatrix")?;
+        i.construct(&make, vec![])
+    });
     for (prop, which) in [("offsetWidth", 0), ("clientWidth", 2), ("scrollWidth", 4), ("offsetHeight", 1), ("clientHeight", 3), ("scrollHeight", 5)] {
         getter(i, st, &element, prop, move |i, st, id| Ok(Value::Num(box_sizes(i, st, id)[which].round() as f64)));
     }
@@ -7866,7 +7934,7 @@ impl Runtime {
             ready: 3,
             ran: std::collections::HashSet::new(),
             loader: Rc::new(PageLoader { host: host.clone(), imports: RefCell::new(Vec::new()) }),
-            host,
+            host: host.clone(),
             protos: None,
             generation: 1,
             computed: HashMap::new(),
@@ -7900,6 +7968,7 @@ impl Runtime {
         interp.base_url = url.into();
         interp.loader = Some(state.borrow().loader.clone());
         install(&mut interp, &state);
+        install_message_handlers(&interp, &host, url);
         // (VOLANT_NO_TIME_LIMIT=1 lifts it, for profiling under a slow tool.)
         interp.time_limit = if std::env::var_os("VOLANT_NO_TIME_LIMIT").is_some() { None } else { Some(TIME_LIMIT) };
         interp.reset_steps(BUDGET);

@@ -142,7 +142,30 @@ struct Session {
 }
 
 /// Page requests (scripts, style sheets, fetch) over Volant's own HTTP.
-struct NetHost;
+///
+/// `own` is the tab when the session shows one of Volant's own pages (it was opened
+/// at a volant:// address): only those load volant:// files and talk to the browser.
+/// A web page's session never can, so no site frames, fetches or messages them.
+#[derive(Clone, Copy)]
+struct NetHost {
+    own: Option<TabId>,
+}
+
+/// A volant:// file, from the main thread (where the browser's state lives).
+fn serve_own(url: &str) -> Option<script::Reply> {
+    let (mime, body) = if MainThreadMarker::new().is_some() {
+        super::try_with(|b| super::pages::serve(b, url))?
+    } else {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let u = url.to_string();
+        super::on_main(move || {
+            let _ = tx.send(super::try_with(|b| super::pages::serve(b, &u)));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10)).ok()??
+    };
+    let status = if body.is_empty() { 404 } else { 200 };
+    Some(script::Reply { status, content_type: mime.to_string(), body, url: url.to_string(), headers: Vec::new() })
+}
 
 /// What Volant's engine says it is to web servers (so they send their ordinary pages).
 const PAGE_UA: &str = script::USER_AGENT;
@@ -152,6 +175,11 @@ impl script::Host for NetHost {
         decode_picture(bytes)
     }
     fn request(&self, req: &script::Request) -> Option<script::Reply> {
+        if req.url.starts_with("volant://") {
+            // (Asked for by the page itself or another of its volant:// files: never by a web page inside it.)
+            let by_own = req.navigation || req.initiator.is_some_and(|p| p.starts_with("volant://"));
+            return self.own.filter(|_| by_own).and_then(|_| serve_own(req.url));
+        }
         if !(req.url.starts_with("https://") || req.url.starts_with("http://")) {
             return None;
         }
@@ -180,7 +208,27 @@ impl script::Host for NetHost {
         Some(jar.lock().map(|mut j| j.header(&u, volant_core::cookies::now(), true)).unwrap_or_default())
     }
     fn background(&self) -> Option<script::Fetch> {
-        Some(std::sync::Arc::new(|url: &str, page: &str| script::Host::get_for(&NetHost, url, page)))
+        let host = *self;
+        Some(std::sync::Arc::new(move |url: &str, page: &str| script::Host::get_for(&host, url, page)))
+    }
+    fn message_handlers(&self, url: &str) -> Vec<String> {
+        if self.own.is_some() && url.starts_with("volant://") {
+            vec!["volant".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn post_message(&self, handler: &str, message: &str) {
+        let Some(tab) = self.own.filter(|_| handler == "volant") else { return };
+        let (cmd, value) = message.split_once('\n').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((message.to_string(), String::new()));
+        super::on_main(move || {
+            with(move |b| {
+                // (Only while the tab still shows a Volant page: not from a session it has left.)
+                if b.tabs.get(tab).is_some_and(|t| t.url.starts_with("volant://")) {
+                    super::pages::handle(b, Some(tab), &cmd, &value);
+                }
+            })
+        });
     }
     fn set_cookie(&self, url: &str, cookie: &str) -> bool {
         let (Some(u), Some(jar)) = (volant_core::http::Url::parse(url), super::net::cookie_jar()) else { return false };
@@ -1112,6 +1160,16 @@ pub fn sync(b: &Browser) {
             } else if let Some(url) = resolve(&base, &src).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
                 e.images.insert(src.clone(), ImageState::Loading);
                 load_image(src, url);
+            } else if let Some(url) = resolve(&base, &src).filter(|u| u.starts_with("volant://") && base.starts_with("volant://")) {
+                // Volant's own pages' pictures (only theirs: a web page never sees volant:// files).
+                e.images.insert(src.clone(), ImageState::Loading);
+                let key = src.clone();
+                super::later(move || {
+                    with(move |b| {
+                        let (_, body) = super::pages::serve(b, &url);
+                        image_arrived(b, &key, (!body.is_empty()).then_some(body));
+                    })
+                });
             }
         }
         // Backgrounds the engine drew (SVG tiles) go with the other pictures, by their key.
@@ -1298,7 +1356,8 @@ pub fn open(b: &mut Browser, nav: Navigation) {
         super::ui::update_chrome(b);
         return;
     }
-    let judge = b.sites.chosen(&nav.url) != Some(volant_core::sites::Engine::Simple);
+    // (Volant's own pages aren't judged: they're made for Canard.)
+    let judge = b.sites.chosen(&nav.url) != Some(volant_core::sites::Engine::Simple) && !nav.url.starts_with("volant://");
     {
         let Ok(mut e) = b.engine.0.try_borrow_mut() else { return };
         if !adopt(&mut e, tab) {
@@ -1371,6 +1430,15 @@ fn send(b: &Browser, cmd: Cmd) {
     }
 }
 
+/// Runs a script in Canard's page when it's one of Volant's own (Settings hearing about changes).
+pub fn notify_own(b: &Browser, js: &str) {
+    if let Ok(e) = b.engine.0.try_borrow() {
+        if let Some(s) = e.session.as_ref().filter(|s| s.url.starts_with("volant://")) {
+            let _ = s.tx.send(Cmd::Eval(js.to_string()));
+        }
+    }
+}
+
 /// Runs JavaScript in the live Canard (for the smoke test).
 pub fn eval(b: &Browser, code: &str) {
     send(b, Cmd::Eval(code.to_string()));
@@ -1421,7 +1489,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
     use std::sync::mpsc::RecvTimeoutError;
     let started = std::time::Instant::now();
     volant_engine::canvas::set_text_host(Box::new(MacText));
-    let host = NetHost;
+    let net = NetHost { own: nav.url.starts_with("volant://").then_some(tab) };
     // The page itself is always checked with the server (a 304 is cheap); its files may come from the cache.
     let mut headers = vec![("Accept".to_string(), "text/html,application/xhtml+xml,*/*;q=0.8".to_string()), ("Cache-Control".to_string(), "max-age=0".to_string())];
     if let Some(t) = &nav.content_type {
@@ -1431,7 +1499,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
         script::request_context(&mut headers, r, &nav.method);
     }
     let req = script::Request { method: &nav.method, url: &nav.url, headers: &headers, body: nav.body.as_deref(), credentials: true, initiator: nav.referrer.as_deref(), navigation: true };
-    let Some(reply) = script::Host::request(&host, &req) else {
+    let Some(reply) = script::Host::request(&net, &req) else {
         eprintln!("engine: couldn't load {}", nav.url);
         if nav.method == "GET" {
             // WebKit tries it (it may know a way Volant's HTTP doesn't).
@@ -1454,7 +1522,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
         return;
     }
     let (html, charset) = volant_core::encoding::decode_html(&body, &reply.content_type);
-    let host: Rc<dyn script::Host> = Rc::new(NetHost);
+    let host: Rc<dyn script::Host> = Rc::new(net);
     let env = volant_engine::Env { width, height: 768.0, dark };
     let mut rt = script::Runtime::new_typed(&html, &url, &reply.content_type, env, host.clone());
     rt.state.borrow_mut().charset = charset;
@@ -1518,7 +1586,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
             for (f, base) in batch {
                 for src in &f.sources {
                     let abs = script::resolve_url(&base, src);
-                    let Some(r) = script::Host::get_for(&NetHost, &abs, &page).filter(|r| r.success() && r.body.len() <= 4 << 20) else { continue };
+                    let Some(r) = script::Host::get_for(&net, &abs, &page).filter(|r| r.success() && r.body.len() <= 4 << 20) else { continue };
                     let bytes = if volant_core::woff::is_woff(&r.body) { volant_core::woff::to_sfnt(&r.body, 8 << 20) } else { Some(r.body) };
                     if let Some(bytes) = bytes {
                         out.push(FaceData { family: f.family.clone(), weight: f.weight, italic: f.italic, bytes });
@@ -1811,7 +1879,7 @@ pub fn claim(b: &mut Browser, tab: TabId, url: &str) {
         open(b, Navigation::get(url.to_string()));
         return;
     }
-    let judge = b.sites.chosen(url) != Some(volant_core::sites::Engine::Simple);
+    let judge = b.sites.chosen(url) != Some(volant_core::sites::Engine::Simple) && !url.starts_with("volant://");
     let (width, dark) = (b.ui.content.bounds().size.width as f32, theme::is_dark(b.mtm));
     {
         let Ok(mut e) = b.engine.0.try_borrow_mut() else { return };

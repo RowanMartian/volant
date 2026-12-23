@@ -417,7 +417,9 @@ pub fn smoke_test(b: &mut Browser) {
     }));
     step(35.0, Box::new(move |_b| s7("7-home")));
     step(35.5, Box::new(|b| {
-        if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
+        if b.tabs.active.is_some_and(|id| super::engine_view::handles(b, id)) {
+            super::engine_view::eval(b, "document.getElementById('edit').click()");
+        } else if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
             unsafe { w.web.evaluateJavaScript_completionHandler(&super::ns("document.getElementById('edit').click()"), None) };
         }
     }));

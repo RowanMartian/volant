@@ -1127,3 +1127,47 @@ setTimeout(() => console.log(log.join(', ')), 10)
     rt.tick();
     assert_eq!(console(&mut rt), "350, 470, 120, 300, 30, into 160, 0, 0, sticky 50 10, scroll false 160");
 }
+
+/// A browser that lets its own pages (volant://) post to it, and keeps what they sent.
+struct OwnPages(RefCell<Vec<String>>);
+
+impl Host for OwnPages {
+    fn request(&self, req: &Request) -> Option<Reply> {
+        // Its files, only for its pages.
+        (req.url == "volant://app/volant.js" && req.initiator.is_some_and(|p| p.starts_with("volant://")))
+            .then(|| Reply::ok(200, "text/javascript", b"window.shared = 'loaded'".to_vec()))
+    }
+    fn message_handlers(&self, url: &str) -> Vec<String> {
+        if url.starts_with("volant://") {
+            vec!["volant".into()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn post_message(&self, handler: &str, message: &str) {
+        self.0.borrow_mut().push(format!("{handler}:{message}"));
+    }
+}
+
+#[test]
+fn own_pages_post_to_the_browser() {
+    let script = "<p id=o></p><p id=s></p><script src='volant://app/volant.js'></script><script>
+        document.getElementById('s').textContent = String(window.shared);
+        const live = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.volant);
+        document.getElementById('o').textContent = String(live);
+        if (live) window.webkit.messageHandlers.volant.postMessage('set\\nappearance=dark');
+    </script>";
+    let host = Rc::new(OwnPages(RefCell::new(Vec::new())));
+    let mut rt = Runtime::new(script, "volant://settings", Env { width: 800.0, height: 600.0, dark: false }, host.clone());
+    rt.run_scripts();
+    assert_eq!(text_of(&rt, "o"), "true");
+    assert_eq!(text_of(&rt, "s"), "loaded");
+    assert_eq!(host.0.borrow().as_slice(), ["volant:set\nappearance=dark"]);
+    // A web page has no way to the browser.
+    let host = Rc::new(OwnPages(RefCell::new(Vec::new())));
+    let mut rt = Runtime::new(script, "https://example.com/", Env { width: 800.0, height: 600.0, dark: false }, host.clone());
+    rt.run_scripts();
+    assert_eq!(text_of(&rt, "o"), "false");
+    assert_eq!(text_of(&rt, "s"), "undefined");
+    assert!(host.0.borrow().is_empty());
+}

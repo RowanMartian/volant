@@ -154,6 +154,7 @@ pub fn notify(b: &Browser, js: &str) {
             unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), None) };
         }
     }
+    super::engine_view::notify_own(b, js);
 }
 
 /// A message from one of Volant's pages.

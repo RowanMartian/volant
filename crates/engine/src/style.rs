@@ -1001,6 +1001,10 @@ pub struct Style {
     pub opacity: f32,
     /// Painted through a CSS mask (icons): the background alone would be a solid square.
     pub masked: bool,
+    /// The mask's images and how they're placed, as background layers are.
+    pub mask: Option<Box<Bg>>,
+    /// `appearance: none`: a control drawn by the page alone (a select without its arrow).
+    pub plain: bool,
     /// Background images and how they're placed (none for most boxes).
     pub bg: Option<Box<Bg>>,
     /// A table's `cellpadding`, passed down to its cells.
@@ -1156,6 +1160,8 @@ impl Default for Style {
             object_pos: (Len::Pct(50.0), Len::Pct(50.0)),
             opacity: 1.0,
             masked: false,
+            mask: None,
+            plain: false,
             bg: None,
             cell_padding: None,
             table_border: false,
@@ -1232,7 +1238,7 @@ thead { display: table-header-group }
 tfoot { display: table-footer-group }
 head, script, style, title, meta, link, base, template, noscript, area, datalist, param, source, track, [hidden],
 iframe, object, embed, audio, map, dialog:not([open]), input[type=hidden], datalist, option, optgroup { display: none }
-button { padding: 1px 6px; background: #e9e9ed; border-radius: 4px }
+button { display: inline-block; text-align: center; padding: 1px 6px; background: #e9e9ed; border-radius: 4px }
 input, select, textarea { display: inline-block; border: 1px solid #8f8f9d; border-radius: 4px; padding: 2px 4px; background: #fff; color: #000; font-size: 13.3333px; white-space: pre; vertical-align: middle }
 input, select { min-width: 150px }
 select { white-space: nowrap }
@@ -2956,7 +2962,24 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 _ => {}
             }
         }
-        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => s.masked = lower.contains("url(") || lower.contains("gradient("),
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => s.plain = lower.trim() == "none",
+        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" | "mask-size" | "-webkit-mask-size" | "mask-position" | "-webkit-mask-position" | "mask-repeat" | "-webkit-mask-repeat" => {
+            // Parsed as background layers are, without disturbing the background.
+            let (bg, color) = (s.bg.take(), s.background);
+            s.bg = s.mask.take();
+            match d.name.trim_start_matches("-webkit-") {
+                "mask" => {
+                    s.bg = None;
+                    apply_bg_shorthand(s, v, em, rem);
+                }
+                name => apply_bg_list(s, &name.replace("mask", "background"), v, &lower, em, rem),
+            }
+            s.mask = s.bg.take();
+            (s.bg, s.background) = (bg, color);
+            if matches!(d.name.trim_start_matches("-webkit-"), "mask" | "mask-image") {
+                s.masked = lower.contains("url(") || lower.contains("gradient(");
+            }
+        }
         "opacity" => {
             let t = lower.trim();
             let v = match t.strip_suffix('%') {
@@ -4439,6 +4462,10 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
         // elements with a dir of their own).
         if attr(attrs, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")) {
             s.rtl = first_strong_rtl(dom, id).unwrap_or(false);
+        }
+        // A select's arrow goes with its appearance.
+        if parent.plain && attr(attrs, "class") == Some("-volant-arrow") {
+            s.display = Display::None;
         }
         if tag == "html" {
             rem = s.font_size;

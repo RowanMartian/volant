@@ -343,6 +343,54 @@ pub fn total_length(dom: &Dom, id: NodeId) -> f32 {
     path.polys().iter().map(|s| s.pts.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum::<f32>() + if s.closed && s.pts.len() > 1 { let (a, b) = (s.pts[0], s.pts[s.pts.len() - 1]); ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() } else { 0.0 }).sum()
 }
 
+/// `isPointInFill()`: whether a point (in the shape's user space) is inside its fill, by its
+/// fill-rule.
+pub fn point_in_fill(dom: &Dom, id: NodeId, x: f32, y: f32) -> bool {
+    let p = measurer(dom, id);
+    let Some(path) = dom.tag(id).and_then(|t| p.geometry(id, t, &IDENTITY)) else { return false };
+    let mut at = id;
+    let evenodd = loop {
+        if let Some(r) = prop(dom, at, "fill-rule") {
+            break r.trim() == "evenodd";
+        }
+        let up = dom.parent(at);
+        if up == at || dom.tag(at) == Some("svg") {
+            break false;
+        }
+        at = up;
+    };
+    crate::canvas::path::contains(&path.polys(), (x, y), evenodd)
+}
+
+/// `getPointAtLength()`: the point `len` along a shape's outline.
+pub fn point_at_length(dom: &Dom, id: NodeId, len: f32) -> (f32, f32) {
+    let p = measurer(dom, id);
+    let Some(path) = dom.tag(id).and_then(|t| p.geometry(id, t, &IDENTITY)) else { return (0.0, 0.0) };
+    let mut left = len.max(0.0);
+    let mut last = (0.0, 0.0);
+    for s in path.polys() {
+        let mut pts = s.pts.clone();
+        if s.closed && pts.len() > 1 {
+            pts.push(pts[0]);
+        }
+        for w in pts.windows(2) {
+            let d = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            if d > 0.0 && left <= d {
+                let t = left / d;
+                return (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+            }
+            left -= d;
+            last = w[1];
+        }
+        if let Some(&first) = pts.first() {
+            if pts.len() == 1 {
+                last = first;
+            }
+        }
+    }
+    last
+}
+
 fn union(out: &mut Option<[f32; 4]>, b: [f32; 4]) {
     *out = Some(match *out {
         None => b,
@@ -824,7 +872,12 @@ impl Painter<'_> {
         if let Some((v, true)) = css {
             return Some(v.to_string());
         }
-        prop(self.dom, id, name).or_else(|| css.filter(|_| inherited).map(|(v, _)| v.to_string()))
+        // (A presentation attribute is a CSS value: var() takes the element's custom properties.)
+        let own = prop(self.dom, id, name).map(|v| match self.styles.get(id as usize) {
+            Some(st) if v.contains("var(") => crate::style::substitute(&v, &st.vars, 0).unwrap_or_default(),
+            _ => v,
+        });
+        own.or_else(|| css.filter(|_| inherited).map(|(v, _)| v.to_string()))
     }
 
     fn pen_with(&self, id: NodeId, parent: &Pen, inherited: bool) -> Pen {

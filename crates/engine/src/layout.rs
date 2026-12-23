@@ -1866,6 +1866,9 @@ impl<'r> Ctx<'_> {
             }
             v
         };
+        // A replaced box sized by a percentage (or held to one) can shrink to nothing.
+        let compressible = matches!(b.kind, BoxKind::Image(_)) && (matches!(s.width, Len::Pct(_) | Len::Mix(..)) || matches!(s.max_width, Len::Pct(_) | Len::Mix(..)));
+        let min = if compressible { lo.unwrap_or(0.0) } else { min };
         (clamp(min), clamp(max))
     }
 
@@ -2675,6 +2678,7 @@ impl<'r> Ctx<'_> {
             }
         }
         self.avail_h = parent_h;
+        let content_end = cursor;
         // Size containment: the box is as tall as contain-intrinsic-size says, whatever is in it.
         if s.contain_size && replaced.is_none() {
             cursor = content_y + s.intrinsic_size.1.unwrap_or(0.0);
@@ -2704,6 +2708,14 @@ impl<'r> Ctx<'_> {
             self.floats = saved;
         }
         let height = (cursor - y + pad[2] + bw[2]).max(opts.min_h);
+        // A button's or a one-line field's content is in the middle of it, however tall it is.
+        if !opts.content && centred_control(self.dom, b.node) {
+            let spare = cursor - content_end;
+            if spare.abs() > 0.01 {
+                let (i, l, h) = (self.items.len(), self.links.len(), self.hits.len());
+                self.shift_range((paint_at, i), (links_at, l), (hits_at, h), spare / 2.0);
+            }
+        }
         let border_w = content_w + frame;
         // Background and borders go under the content: insert them before it.
         let mut under = Vec::new();
@@ -2718,6 +2730,8 @@ impl<'r> Ctx<'_> {
                 under.push(Item::Rect { x: cx, y: cy, w: cw, h: ch, color: s.background, radius: inner });
             }
             under.extend(self.bg_items(&s, border, bw, pad, None, r));
+        } else if s.masked && b.node != self.canvas_node {
+            under.extend(self.mask_items(&s, (box_x, y, border_w, height), bw, pad, radius(&s, border_w, height)));
         }
         if own_borders {
             border_items((box_x, y, border_w, height), bw, &s, [true; 4], &mut under);
@@ -2975,13 +2989,41 @@ impl<'r> Ctx<'_> {
     /// A box's background image layers, bottom first. `canvas` paints them over the whole canvas instead.
     fn bg_items(&self, s: &Style, border: Rect4, bw: [f32; 4], pad: [f32; 4], canvas: Option<Rect4>, r: f32) -> Vec<Item> {
         let Some(bg) = &s.bg else { return Vec::new() };
+        self.layer_items(bg, None, border, bw, pad, canvas, r)
+    }
+
+    /// A masked box: its background colour, shown where its mask's (vector) pictures are.
+    fn mask_items(&self, s: &Style, border: Rect4, bw: [f32; 4], pad: [f32; 4], r: f32) -> Vec<Item> {
+        match &s.mask {
+            Some(m) if s.background.a > 0 => self.layer_items(m, Some(s.background), border, bw, pad, None, r),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A vector picture by URL: one loaded for the page, or one written into a `data:` URL.
+    fn vector_at(&self, src: &str) -> Option<std::rc::Rc<crate::vector::VectorImage>> {
+        self.images.vector(src).or_else(|| {
+            let (mime, bytes) = volant_core::base64::data_url(src)?;
+            if !mime.contains("svg") {
+                return None;
+            }
+            crate::vector::VectorImage::load(&bytes).map(std::rc::Rc::new)
+        })
+    }
+
+    /// Picture layers (backgrounds, or a mask's when `tint` gives its colour).
+    #[allow(clippy::too_many_arguments)]
+    fn layer_items(&self, bg: &crate::style::Bg, tint: Option<Color>, border: Rect4, bw: [f32; 4], pad: [f32; 4], canvas: Option<Rect4>, r: f32) -> Vec<Item> {
         let mut out = Vec::new();
         for layer in bg.layers() {
             if layer.image.is_empty() {
                 continue;
             }
             let origin = if layer.fixed { (0.0, 0.0, self.cbs[0].2, self.view_h) } else { area_rect(layer.origin, border, bw, pad) };
-            let vector = self.images.vector(layer.image);
+            let vector = if tint.is_some() { self.vector_at(layer.image) } else { self.images.vector(layer.image) };
+            if tint.is_some() && vector.is_none() {
+                continue;
+            }
             let (natural, layer) = match &vector {
                 // A vector picture: its tile size from its partial natural size, then sized as given.
                 Some(v) => {
@@ -3005,9 +3047,22 @@ impl<'r> Ctx<'_> {
                 let k = crate::vector::scale();
                 // (At least a pixel: tiny tiles still paint, averaged.)
                 let (pw, ph) = ((*tw * k).round().max(1.0) as u32, (*th * k).round().max(1.0) as u32);
-                let key = format!("{src}#{pw}x{ph}");
+                let key = match tint {
+                    Some(c) => format!("{src}#{pw}x{ph}#mask{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a),
+                    None => format!("{src}#{pw}x{ph}"),
+                };
                 if !self.pictures.borrow().contains_key(&key) {
-                    if let Some(c) = v.draw(pw, ph) {
+                    if let Some(mut c) = v.draw(pw, ph) {
+                        if let Some(t) = tint {
+                            // (Premultiplied: the colour scaled by the mask's alpha.)
+                            for px in std::sync::Arc::make_mut(&mut c.pixels).chunks_exact_mut(4) {
+                                let a = px[3] as u32 * t.a as u32 / 255;
+                                px[0] = (t.r as u32 * a / 255) as u8;
+                                px[1] = (t.g as u32 * a / 255) as u8;
+                                px[2] = (t.b as u32 * a / 255) as u8;
+                                px[3] = a as u8;
+                            }
+                        }
                         self.pictures.borrow_mut().insert(key.clone(), std::sync::Arc::new(c));
                     }
                 }
@@ -4134,7 +4189,19 @@ impl<'r> Ctx<'_> {
         let row_items: Vec<(usize, usize, f32, f32)> = pos.iter().zip(&boxes).map(|(p, bx)| (p.0, p.1, bx.4 + bx.2 + bx.3, bx.4 + bx.2 + bx.3)).collect();
         let avail_h = definite_h.map(|h| (h - rgap * nrows.saturating_sub(1) as f32).max(0.0));
         let no_collapse = vec![false; nrows];
-        let rows = size_tracks(&row_t, &row_items, avail_h.unwrap_or(0.0), rgap, avail_h, &no_collapse, definite_h.is_some() && s.align_content == AlignContent::Stretch);
+        let mut rows = size_tracks(&row_t, &row_items, avail_h.unwrap_or(0.0), rgap, avail_h, &no_collapse, definite_h.is_some() && s.align_content == AlignContent::Stretch);
+        // With no fixed height, a definite min-height is what auto rows stretch to fill.
+        if let (None, AlignContent::Stretch, Len::Px(min)) = (definite_h, s.align_content, s.min_height) {
+            let min = if s.border_box { min - s.padding[0].resolve(width) - s.padding[2].resolve(width) - s.border_width[0] - s.border_width[2] } else { min };
+            let used = rows.iter().sum::<f32>() + rgap * nrows.saturating_sub(1) as f32;
+            let autos: Vec<usize> = (0..nrows).filter(|&i| matches!(row_t[i], Track::Auto)).collect();
+            if min > used && !autos.is_empty() {
+                let each = (min - used) / autos.len() as f32;
+                for i in autos {
+                    rows[i] += each;
+                }
+            }
+        }
         let mut row_y = Vec::with_capacity(nrows);
         let mut ry = 0.0;
         for h in &rows {
@@ -5217,6 +5284,19 @@ fn spacing(s: &Style) -> (f32, f32) {
         (0.0, 0.0)
     } else {
         s.border_spacing
+    }
+}
+
+/// A control whose content sits in the middle of it, however tall it is: a button, or a one-line input
+/// (not a checkbox and the like).
+fn centred_control(dom: &Dom, id: NodeId) -> bool {
+    if (id as usize) >= dom.nodes.len() {
+        return false;
+    }
+    match dom.tag(id) {
+        Some("button" | "select") => true,
+        Some("input") => !dom.attr(id, "type").is_some_and(|t| matches!(t.trim().to_ascii_lowercase().as_str(), "checkbox" | "radio" | "range" | "color" | "file" | "image" | "hidden")),
+        _ => false,
     }
 }
 
