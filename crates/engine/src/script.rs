@@ -38,12 +38,30 @@ pub struct Request<'a> {
     pub initiator: Option<&'a str>,
     /// A top-level navigation (a link, a form), not a page's own request.
     pub navigation: bool,
+    /// What the page will do with it.
+    pub dest: Dest,
+}
+
+/// What a request is for (a script, a picture, …), as content blockers and servers want to know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Dest {
+    #[default]
+    Other,
+    Document,
+    Script,
+    Style,
+    Image,
+    Font,
+    /// `fetch()` and XMLHttpRequest.
+    Fetch,
+    Frame,
+    Media,
 }
 
 impl<'a> Request<'a> {
     /// A GET the person or the browser makes, with all its cookies.
     pub fn get(url: &'a str) -> Request<'a> {
-        Request { method: "GET", url, headers: &[], body: None, credentials: true, initiator: None, navigation: false }
+        Request { method: "GET", url, headers: &[], body: None, credentials: true, initiator: None, navigation: false, dest: Dest::Other }
     }
 }
 
@@ -78,7 +96,11 @@ pub trait Host {
     }
     /// A GET for `page` (its scripts, style sheets, pictures).
     fn get_for(&self, url: &str, page: &str) -> Option<Reply> {
-        self.request(&Request { initiator: Some(page), ..Request::get(url) })
+        self.get_as(url, page, Dest::Other)
+    }
+    /// A GET for `page`, saying what it's for.
+    fn get_as(&self, url: &str, page: &str, dest: Dest) -> Option<Reply> {
+        self.request(&Request { initiator: Some(page), dest, ..Request::get(url) })
     }
     /// `document.cookie` for a page (None: the host keeps no cookies, so the page keeps its own).
     fn cookie(&self, _url: &str) -> Option<String> {
@@ -94,7 +116,7 @@ pub trait Host {
         None
     }
     /// Starts `urls` (for `page`) on their way, to be asked for soon; does nothing if the host can't.
-    fn prefetch(&self, _urls: Vec<String>, _page: &str) {}
+    fn prefetch(&self, _urls: Vec<String>, _page: &str, _dest: Dest) {}
     /// Decodes a picture the engine can't (anything but PNG) into straight RGBA: (width, height, pixels).
     fn decode_image(&self, _bytes: &[u8], _mime: &str) -> Option<(u32, u32, Vec<u8>)> {
         None
@@ -109,7 +131,7 @@ pub trait Host {
 }
 
 /// GETs `url` for `page` from any thread (see [`Host::background`]).
-pub type Fetch = std::sync::Arc<dyn Fn(&str, &str) -> Option<Reply> + Send + Sync>;
+pub type Fetch = std::sync::Arc<dyn Fn(&str, &str, Dest) -> Option<Reply> + Send + Sync>;
 
 /// How many of a page's files are fetched at once.
 const PRELOAD_THREADS: usize = 6;
@@ -126,15 +148,15 @@ pub struct Preload {
 }
 
 impl Preload {
-    fn start(self: &std::sync::Arc<Self>, urls: Vec<String>, page: &str, fetch: Fetch) {
+    fn start(self: &std::sync::Arc<Self>, urls: Vec<(String, Dest)>, page: &str, fetch: Fetch) {
         let mut queue = std::collections::VecDeque::new();
         {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             // Not data: or blob: URLs: those are read where they're used.
-            for u in urls.into_iter().filter(|u| !u.starts_with("data:") && !u.starts_with("blob:")) {
+            for (u, dest) in urls.into_iter().filter(|(u, _)| !u.starts_with("data:") && !u.starts_with("blob:")) {
                 if !slots.contains_key(&u) {
                     slots.insert(u.clone(), None);
-                    queue.push_back(u);
+                    queue.push_back((u, dest));
                 }
             }
         }
@@ -145,8 +167,8 @@ impl Preload {
             let (me, queue, fetch, page) = (self.clone(), queue.clone(), fetch.clone(), page.to_string());
             let spawned = std::thread::Builder::new().name("volant-preload".into()).spawn(move || loop {
                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                let Some(url) = next else { break };
-                let reply = fetch(&url, &page);
+                let Some((url, dest)) = next else { break };
+                let reply = fetch(&url, &page, dest);
                 if let Some(slot) = me.slots.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&url) {
                     *slot = Some(reply);
                 }
@@ -159,7 +181,7 @@ impl Preload {
         if started == 0 {
             // No thread to fetch them: the page asks for each itself.
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            for u in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            for (u, _) in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
                 slots.remove(&u);
             }
         }
@@ -216,9 +238,9 @@ impl Host for Preloading {
     fn background(&self) -> Option<Fetch> {
         self.inner.background()
     }
-    fn prefetch(&self, urls: Vec<String>, page: &str) {
+    fn prefetch(&self, urls: Vec<String>, page: &str, dest: Dest) {
         if let Some(fetch) = self.inner.background() {
-            self.preload.start(urls, page, fetch);
+            self.preload.start(urls.into_iter().map(|u| (u, dest)).collect(), page, fetch);
         }
     }
     fn decode_image(&self, bytes: &[u8], mime: &str) -> Option<(u32, u32, Vec<u8>)> {
@@ -233,13 +255,13 @@ impl Host for Preloading {
 }
 
 /// The files a document will ask for first: its scripts, style sheets and preloads, in order.
-fn subresources(dom: &Dom, base: &str) -> Vec<String> {
+fn subresources(dom: &Dom, base: &str) -> Vec<(String, Dest)> {
     let mut out = Vec::new();
     for id in descendants(dom, ROOT) {
         match dom.tag(id) {
             Some("script") if is_js(dom, id) => {
                 if let Some(src) = dom.attr(id, "src").filter(|s| !s.trim().is_empty()) {
-                    out.push(resolve_url(base, src));
+                    out.push((resolve_url(base, src), Dest::Script));
                 }
             }
             Some("link") => {
@@ -248,16 +270,17 @@ fn subresources(dom: &Dom, base: &str) -> Vec<String> {
                 let wanted = rel.split_whitespace().any(|r| r == "stylesheet" || r == "modulepreload") || (rel.split_whitespace().any(|r| r == "preload") && (kind == "script" || kind == "style"));
                 if let Some(href) = dom.attr(id, "href").filter(|h| wanted && !h.trim().is_empty()) {
                     if !rel.contains("alternate") {
-                        out.push(resolve_url(base, href));
+                        let dest = if rel.contains("modulepreload") || kind == "script" { Dest::Script } else { Dest::Style };
+                        out.push((resolve_url(base, href), dest));
                     }
                 }
             }
             _ => {}
         }
     }
-    out.retain(|u| u.starts_with("http://") || u.starts_with("https://"));
+    out.retain(|(u, _)| u.starts_with("http://") || u.starts_with("https://"));
     let mut seen = std::collections::HashSet::new();
-    out.retain(|u| seen.insert(u.clone()));
+    out.retain(|(u, _)| seen.insert(u.clone()));
     out
 }
 
@@ -469,6 +492,8 @@ pub struct State {
     /// document.readyState while the page loads: 0 loading, 1 interactive,
     /// 2 complete; 3 for a document not loaded through [`Runtime::run_scripts`].
     ready: u8,
+    /// False for a page shown with scripting off: none of its scripts, handlers or `javascript:` links run.
+    scripting: bool,
     /// Scripts already run (or scheduled), so moving one doesn't run it again.
     ran: std::collections::HashSet<NodeId>,
     host: Rc<dyn Host>,
@@ -2164,6 +2189,9 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
 
 /// The handler from an `on<type>` property or attribute.
 fn inline_handler(i: &mut Interp, st: &S, node: NodeId, ty: &str) -> Option<Value> {
+    if !st.borrow().scripting {
+        return None;
+    }
     let key = format!("on{ty}");
     let target = if node == WINDOW { Some(Value::Obj(i.realms[0].0.clone())) } else { st.borrow().wrappers.get(&node).cloned() };
     if let Some(Value::Obj(o)) = &target {
@@ -2524,7 +2552,7 @@ fn script_source(st: &S, id: NodeId) -> Result<(String, String), String> {
         (s.dom.attr(id, "src").map(|x| resolve_url(&base, x)), s.dom.text(id), url, s.host.clone())
     };
     match src {
-        Some(abs) => match host.get_for(&abs, &url) {
+        Some(abs) => match host.get_as(&abs, &url, Dest::Script) {
             Some(r) if r.success() => Ok((decode_text(&r.body, &r.content_type), abs)),
             _ => Err(format!("couldn't load {abs}")),
         },
@@ -2534,7 +2562,9 @@ fn script_source(st: &S, id: NodeId) -> Result<(String, String), String> {
 
 /// Runs one script element now (fetching it if needed), then fires load or error at it.
 fn execute(i: &mut Interp, st: &S, id: NodeId) {
-    execute_in(i, st, id, 0)
+    if st.borrow().scripting {
+        execute_in(i, st, id, 0)
+    }
 }
 
 /// [`execute`] in a realm: a frame's scripts run with its window as their global.
@@ -2585,6 +2615,8 @@ fn execute_in(i: &mut Interp, st: &S, id: NodeId, realm: u32) {
 /// Loads a page's modules over its network, after its import maps.
 pub struct PageLoader {
     host: Rc<dyn Host>,
+    /// The page whose modules these are.
+    page: String,
     /// (specifier or prefix ending in '/', absolute URL), from `<script type="importmap">`.
     imports: RefCell<Vec<(String, String)>>,
 }
@@ -2625,7 +2657,7 @@ impl volant_js::module::Loader for PageLoader {
         if url.starts_with("bare:") {
             return Err("bare module names need an import map".into());
         }
-        match self.host.get(url) {
+        match self.host.get_as(url, &self.page, Dest::Script) {
             Some(r) if r.success() => Ok(String::from_utf8_lossy(&r.body).into_owned()),
             Some(r) => Err(format!("HTTP {}", r.status)),
             None => Err("network error".into()),
@@ -2664,7 +2696,7 @@ fn inserted(i: &mut Interp, st: &S, node: NodeId) {
         (urls, s.url.clone(), s.host.clone())
     };
     if !urls.is_empty() {
-        host.prefetch(urls, &page);
+        host.prefetch(urls, &page, Dest::Script);
     }
     for n in new {
         let empty = {
@@ -2998,7 +3030,7 @@ pub fn cors_fetch(
                 }
                 headers.retain(|(k, v)| safelisted(k, v));
                 request_context(&mut headers, page, method);
-                let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false };
+                let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false, dest: Dest::Fetch };
                 host.request(&req).ok_or_else(fail)?;
                 return Ok(Reply::ok(0, "", Vec::new()));
             }
@@ -3014,7 +3046,7 @@ pub fn cors_fetch(
                 pre.push(("Access-Control-Request-Headers".into(), extra.join(",")));
             }
             request_context(&mut pre, page, "OPTIONS");
-            let req = Request { method: "OPTIONS", url, headers: &pre, body: None, credentials: false, initiator: Some(page), navigation: false };
+            let req = Request { method: "OPTIONS", url, headers: &pre, body: None, credentials: false, initiator: Some(page), navigation: false, dest: Dest::Fetch };
             let r = host.request(&req).ok_or_else(fail)?;
             let list = |n: &str| -> Vec<String> {
                 r.headers.iter().filter(|(k, _)| k == n).flat_map(|(_, v)| v.split(',').map(|x| x.trim().to_ascii_lowercase()).collect::<Vec<_>>()).collect()
@@ -3032,7 +3064,7 @@ pub fn cors_fetch(
         headers.push(("Origin".into(), origin.clone()));
     }
     request_context(&mut headers, page, method);
-    let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false };
+    let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false, dest: Dest::Fetch };
     let mut r = host.request(&req).ok_or_else(fail)?;
     // Where it ended up (a same-origin request may have been redirected away).
     let landed = if r.url.is_empty() { url.to_string() } else { r.url.clone() };
@@ -3213,6 +3245,7 @@ fn activate(i: &mut Interp, st: &S, target: NodeId, bubbles: bool, pre: Option<&
                 fire(i, st, WINDOW, "hashchange", false);
             }
         }
+        Act::Script(_) if !st.borrow().scripting => {}
         Act::Script(code) => {
             let code = code.replace("%20", " ");
             if let Err(e) = i.run(&code) {
@@ -6419,7 +6452,7 @@ fn install(i: &mut Interp, st: &S) {
             }
         }
         if !urls.is_empty() {
-            host.prefetch(urls, &page);
+            host.prefetch(urls, &page, Dest::Image);
         }
         Ok(Value::Undefined)
     });
@@ -7886,23 +7919,36 @@ impl Runtime {
     /// Like [`Runtime::new`], parsing as the Content-Type says: XHTML and XML
     /// with the XML parser (falling back to HTML's if it isn't well-formed).
     pub fn new_typed(text: &str, url: &str, content_type: &str, env: Env, host: Rc<dyn Host>) -> Runtime {
+        Runtime::new_typed_with(text, url, content_type, env, host, true)
+    }
+
+    /// [`Runtime::new_typed`], with scripting on or off (the page's scripts never
+    /// run, and `<noscript>` holds markup).
+    pub fn new_typed_with(text: &str, url: &str, content_type: &str, env: Env, host: Rc<dyn Host>, scripting: bool) -> Runtime {
         let ty = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         if matches!(ty.as_str(), "application/xhtml+xml" | "application/xml" | "text/xml") {
             if let Ok(dom) = volant_core::xml::parse(text) {
-                let rt = Runtime::from_dom(dom, url, env, host);
+                let rt = Runtime::from_dom_with(dom, url, env, host, scripting);
                 rt.state.borrow_mut().documents.insert(ROOT, ty);
                 return rt;
             }
         }
-        Runtime::new(text, url, env, host)
+        let dom = if scripting { html::parse_page(text) } else { html::parse_page_without_scripts(text) };
+        Runtime::from_dom_with(dom, url, env, host, scripting)
     }
 
-    fn from_dom(mut dom: Dom, url: &str, env: Env, host: Rc<dyn Host>) -> Runtime {
+    fn from_dom(dom: Dom, url: &str, env: Env, host: Rc<dyn Host>) -> Runtime {
+        Runtime::from_dom_with(dom, url, env, host, true)
+    }
+
+    fn from_dom_with(mut dom: Dom, url: &str, env: Env, host: Rc<dyn Host>, scripting: bool) -> Runtime {
         ensure_structure(&mut dom);
-        // Everything the page will need first starts on its way now, all at once.
+        // Everything the page will need first starts on its way now, all at once (no scripts with scripting off).
         let preload = std::sync::Arc::new(Preload::default());
         if let Some(fetch) = host.background() {
-            preload.start(subresources(&dom, &base_url(&dom, url)), url, fetch);
+            let mut files = subresources(&dom, &base_url(&dom, url));
+            files.retain(|(_, d)| scripting || *d != Dest::Script);
+            preload.start(files, url, fetch);
         }
         let host: Rc<dyn Host> = Rc::new(Preloading { inner: host, preload: preload.clone() });
         let state = Rc::new(RefCell::new(State {
@@ -7932,8 +7978,9 @@ impl Runtime {
             scroll_to_anchor: false,
             current_script: None,
             ready: 3,
+            scripting: true,
             ran: std::collections::HashSet::new(),
-            loader: Rc::new(PageLoader { host: host.clone(), imports: RefCell::new(Vec::new()) }),
+            loader: Rc::new(PageLoader { host: host.clone(), page: url.to_string(), imports: RefCell::new(Vec::new()) }),
             host: host.clone(),
             protos: None,
             generation: 1,
@@ -7979,6 +8026,7 @@ impl Runtime {
             interp.errors.push(format!("prelude: {e}"));
         }
         volant_js::builtins::native_lengths(&mut interp);
+        state.borrow_mut().scripting = scripting;
         Runtime { interp, state, started: std::time::Instant::now(), preload, budget: BUDGET }
     }
 
@@ -8013,6 +8061,16 @@ impl Runtime {
     }
 
     /// Runs the page's scripts, then DOMContentLoaded and load, then what they scheduled (about a second's worth).
+    /// Runs the browser's own script in the page before any of the page's
+    /// (a content blocker's scriptlets, at "document start").
+    pub fn run_early(&mut self, code: &str) {
+        self.interp.reset_steps(self.budget);
+        if let Err(e) = self.interp.run(code) {
+            self.interp.output.push(format!("Uncaught (browser script) {e}"));
+        }
+        self.interp.run_microtasks();
+    }
+
     pub fn run_scripts(&mut self) {
         self.state.borrow_mut().ready = 0;
         for id in self.scripts() {
@@ -8674,7 +8732,7 @@ fn load_font(st: &S, family: &str, weight: (u16, u16), italic: bool, sources: &[
                     let s = st.borrow();
                     (s.host.clone(), s.url.clone())
                 };
-                host.get_for(&url, &page).filter(|r| r.success()).map(|r| r.body)
+                host.get_as(&url, &page, Dest::Font).filter(|r| r.success()).map(|r| r.body)
             }
         };
         let ok = bytes.is_some_and(|b| crate::fonts::add_file(family, weight, italic, &b));

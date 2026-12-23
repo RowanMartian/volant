@@ -109,7 +109,7 @@ pub fn one(root: &str, path: &str) {
     let host = std::rc::Rc::new(WptHost { root: PathBuf::from(root) });
     let url = format!("{ORIGIN}/{}", path.trim_start_matches('/'));
     let headers = Vec::new();
-    let req = script::Request { method: "GET", url: &url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true };
+    let req = script::Request { method: "GET", url: &url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true, dest: script::Dest::Document };
     let reply = script::Host::request(&*host, &req).filter(|r| r.status == 200);
     let Some(reply) = reply else {
         println!("H\tMISSING\t{path} not found");

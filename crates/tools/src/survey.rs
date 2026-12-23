@@ -106,7 +106,7 @@ pub fn one(url: &str) {
     let host: std::rc::Rc<dyn script::Host> = timed.clone();
     let t = Instant::now();
     let headers = vec![("Accept".to_string(), "text/html,application/xhtml+xml,*/*;q=0.8".to_string())];
-    let req = script::Request { method: "GET", url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true };
+    let req = script::Request { method: "GET", url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true, dest: script::Dest::Document };
     let reply = host.request(&req);
     row.ms[0] = t.elapsed().as_secs_f64() * 1000.0;
     let Some(reply) = reply else {

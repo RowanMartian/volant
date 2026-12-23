@@ -46,7 +46,7 @@ pub(crate) fn user_agent() -> String {
 
 impl volant_engine::script::Host for CurlHost {
     fn background(&self) -> Option<volant_engine::script::Fetch> {
-        Some(std::sync::Arc::new(|url: &str, page: &str| volant_engine::script::Host::get_for(&CurlHost, url, page)))
+        Some(std::sync::Arc::new(|url: &str, page: &str, dest| volant_engine::script::Host::get_as(&CurlHost, url, page, dest)))
     }
     fn request(&self, req: &volant_engine::script::Request) -> Option<volant_engine::script::Reply> {
         use volant_engine::script::Reply;

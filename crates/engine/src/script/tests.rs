@@ -1171,3 +1171,56 @@ fn own_pages_post_to_the_browser() {
     assert_eq!(text_of(&rt, "s"), "undefined");
     assert!(host.0.borrow().is_empty());
 }
+
+/// Records what each request was for.
+struct Dests(RefCell<Vec<(String, Dest)>>);
+
+impl Host for Dests {
+    fn request(&self, req: &Request) -> Option<Reply> {
+        self.0.borrow_mut().push((req.url.rsplit('/').next().unwrap_or("").to_string(), req.dest));
+        let body = if req.url.ends_with(".mjs") { "export const x = 1" } else { "" };
+        Some(Reply::ok(200, "text/javascript", body.as_bytes().to_vec()))
+    }
+}
+
+#[test]
+fn requests_say_what_they_are_for() {
+    let page = "<script src='a.js'></script><script type=module>import {x} from './m.mjs'</script><script>
+        fetch('f.json');
+        const x = new XMLHttpRequest(); x.open('GET', 'x.json', false); x.send();
+        new FontFace('F', 'url(w.woff2)').load();
+    </script>";
+    let host = Rc::new(Dests(RefCell::new(Vec::new())));
+    let mut rt = Runtime::new(page, "https://example.com/", Env { width: 800.0, height: 600.0, dark: false }, host.clone());
+    rt.run_scripts();
+    for _ in 0..5 {
+        rt.tick();
+    }
+    let seen = host.0.borrow();
+    let dest = |name: &str| seen.iter().find(|(u, _)| u == name).map(|(_, d)| *d);
+    assert_eq!(dest("a.js"), Some(Dest::Script));
+    assert_eq!(dest("m.mjs"), Some(Dest::Script));
+    assert_eq!(dest("f.json"), Some(Dest::Fetch));
+    assert_eq!(dest("x.json"), Some(Dest::Fetch));
+    assert_eq!(dest("w.woff2"), Some(Dest::Font));
+}
+
+#[test]
+fn scripting_off() {
+    let page = "<p id=a>static</p><noscript><p id=n>no scripts</p></noscript><script>document.getElementById('a').textContent = 'ran'</script>
+        <a id=j href='javascript:document.title=\"js\"'>j</a><button id=b onclick='document.title=\"clicked\"'>b</button>";
+    let env = Env { width: 800.0, height: 600.0, dark: false };
+    let mut rt = Runtime::new_typed_with(page, "https://example.com/", "text/html", env, Rc::new(FakeHost), false);
+    rt.run_scripts();
+    assert_eq!(text_of(&rt, "a"), "static");
+    assert_eq!(text_of(&rt, "n"), "no scripts", "<noscript> holds markup");
+    for id in ["j", "b"] {
+        let n = {
+            let s = rt.state.borrow();
+            (0..s.dom.nodes.len() as NodeId).find(|&n| s.dom.attr(n, "id") == Some(id)).unwrap()
+        };
+        rt.click(n);
+    }
+    rt.tick();
+    assert!(rt.snapshot().title.is_empty());
+}

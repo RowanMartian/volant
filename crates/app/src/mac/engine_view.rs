@@ -151,6 +151,27 @@ struct NetHost {
     own: Option<TabId>,
 }
 
+/// What the content blocker does on a page before it runs: its scripts
+/// (scriptlets, procedural filters) and whether the page's own scripts run
+/// at all. Asked of the main thread, where the blocker's state lives.
+fn blocker_for(url: &str) -> (Vec<String>, bool) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return (Vec::new(), true);
+    }
+    let Some(host) = volant_core::http::Url::parse(url).map(|u| u.host) else { return (Vec::new(), true) };
+    let (tx, rx) = std::sync::mpsc::channel();
+    super::on_main(move || {
+        let _ = tx.send(super::try_with(|b| {
+            let scripting = !(b.settings.ublock_noscript && super::blocking::site_on(b, &host));
+            (super::blocking::page_script(b, &host), scripting)
+        }));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Some((p, scripting))) => (p.map(|p| [p.main, p.isolated].into_iter().filter(|s| !s.is_empty()).collect()).unwrap_or_default(), scripting),
+        _ => (Vec::new(), true),
+    }
+}
+
 /// A volant:// file, from the main thread (where the browser's state lives).
 fn serve_own(url: &str) -> Option<script::Reply> {
     let (mime, body) = if MainThreadMarker::new().is_some() {
@@ -183,6 +204,12 @@ impl script::Host for NetHost {
         if !(req.url.starts_with("https://") || req.url.starts_with("http://")) {
             return None;
         }
+        // Ads and trackers never leave the browser (as with uBlock Origin, the page sees a failed request).
+        if let Some(page) = req.initiator.filter(|_| !req.navigation) {
+            if super::blocking::blocks(req.url, page, req.dest) {
+                return None;
+            }
+        }
         let mut opts = super::net::options();
         opts.user_agent = PAGE_UA.into();
         opts.limit = 16 << 20;
@@ -209,7 +236,7 @@ impl script::Host for NetHost {
     }
     fn background(&self) -> Option<script::Fetch> {
         let host = *self;
-        Some(std::sync::Arc::new(move |url: &str, page: &str| script::Host::get_for(&host, url, page)))
+        Some(std::sync::Arc::new(move |url: &str, page: &str, dest| script::Host::get_as(&host, url, page, dest)))
     }
     fn message_handlers(&self, url: &str) -> Vec<String> {
         if self.own.is_some() && url.starts_with("volant://") {
@@ -1158,6 +1185,10 @@ pub fn sync(b: &Browser) {
                 let key = src.clone();
                 super::later(move || with(move |b| image_arrived(b, &key, bytes)));
             } else if let Some(url) = resolve(&base, &src).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+                if super::blocking::blocks(&url, &base, script::Dest::Image) {
+                    e.images.insert(src.clone(), ImageState::Failed);
+                    continue;
+                }
                 e.images.insert(src.clone(), ImageState::Loading);
                 load_image(src, url);
             } else if let Some(url) = resolve(&base, &src).filter(|u| u.starts_with("volant://") && base.starts_with("volant://")) {
@@ -1498,7 +1529,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
     if let Some(r) = &nav.referrer {
         script::request_context(&mut headers, r, &nav.method);
     }
-    let req = script::Request { method: &nav.method, url: &nav.url, headers: &headers, body: nav.body.as_deref(), credentials: true, initiator: nav.referrer.as_deref(), navigation: true };
+    let req = script::Request { method: &nav.method, url: &nav.url, headers: &headers, body: nav.body.as_deref(), credentials: true, initiator: nav.referrer.as_deref(), navigation: true, dest: script::Dest::Document };
     let Some(reply) = script::Host::request(&net, &req) else {
         eprintln!("engine: couldn't load {}", nav.url);
         if nav.method == "GET" {
@@ -1524,10 +1555,14 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
     let (html, charset) = volant_core::encoding::decode_html(&body, &reply.content_type);
     let host: Rc<dyn script::Host> = Rc::new(net);
     let env = volant_engine::Env { width, height: 768.0, dark };
-    let mut rt = script::Runtime::new_typed(&html, &url, &reply.content_type, env, host.clone());
+    let (early, scripting) = blocker_for(&url);
+    let mut rt = script::Runtime::new_typed_with(&html, &url, &reply.content_type, env, host.clone(), scripting);
     rt.state.borrow_mut().charset = charset;
     // Scripts that measure the page (getBoundingClientRect) see it set in the fonts it's drawn with.
     rt.state.borrow_mut().fonts = Some(Rc::new(MacFonts));
+    for code in &early {
+        rt.run_early(code);
+    }
     eprintln!("engine: loaded {url} ({status}, {} KB) in {:.0} ms", body.len() / 1024, started.elapsed().as_secs_f64() * 1000.0);
     let mut sheets: Vec<(String, String)> = Vec::new();
     let mut shown = 0u64;
@@ -1551,7 +1586,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
             let text = match sheets.iter().find(|(h, _)| *h == href) {
                 Some((_, t)) => t.clone(),
                 None => {
-                    let t = match rt.host().get_for(&href, &snap.url) {
+                    let t = match rt.host().get_as(&href, &snap.url, script::Dest::Style) {
                         Some(r) if r.success() => volant_engine::css::absolute_urls(&String::from_utf8_lossy(&r.body), &href),
                         _ => String::new(),
                     };
@@ -1561,6 +1596,15 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
                 }
             };
             texts.push(if media.is_empty() || media == "all" { text } else { format!("@media {media} {{\n{text}\n}}") });
+        }
+        // The content blocker's element hiding, last so it wins.
+        let hide = super::blocking::hiding_sheet(&snap.url, volant_core::blocker::page_keys(&snap.dom).iter().map(String::as_str));
+        if !hide.is_empty() {
+            texts.push(hide);
+        }
+        if !scripting {
+            // With scripting off, <noscript> is an ordinary element.
+            texts.push("noscript { display: inline !important }".into());
         }
         let focused = rt.focused().is_some();
         let anchor = rt.take_anchor_scroll();
@@ -1586,7 +1630,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
             for (f, base) in batch {
                 for src in &f.sources {
                     let abs = script::resolve_url(&base, src);
-                    let Some(r) = script::Host::get_for(&net, &abs, &page).filter(|r| r.success() && r.body.len() <= 4 << 20) else { continue };
+                    let Some(r) = script::Host::get_as(&net, &abs, &page, script::Dest::Font).filter(|r| r.success() && r.body.len() <= 4 << 20) else { continue };
                     let bytes = if volant_core::woff::is_woff(&r.body) { volant_core::woff::to_sfnt(&r.body, 8 << 20) } else { Some(r.body) };
                     if let Some(bytes) = bytes {
                         out.push(FaceData { family: f.family.clone(), weight: f.weight, italic: f.italic, bytes });

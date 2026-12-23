@@ -154,7 +154,7 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
         return Ok((Canvas::new(W, H, volant_engine::Color { r: 255, g: 255, b: 255, a: 255 }), String::new()));
     }
     let headers = Vec::new();
-    let req = script::Request { method: "GET", url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true };
+    let req = script::Request { method: "GET", url, headers: &headers, body: None, credentials: true, initiator: None, navigation: true, dest: script::Dest::Document };
     let reply = host.request(&req).filter(|r| r.status == 200).ok_or_else(|| format!("{url} not found"))?;
     let (html, charset) = volant_core::encoding::decode_html(&reply.body, &reply.content_type);
     let host: std::rc::Rc<dyn script::Host> = std::rc::Rc::new(WptHost { root: host.root.clone() });
@@ -179,7 +179,7 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
     let mut sheets = Vec::new();
     for (href, _media) in script::stylesheet_links(&snap.dom, &snap.url) {
         // (One text per link, empty for one that failed, so each goes in its place.)
-        sheets.push(host.get_for(&href, &snap.url).filter(|r| r.success()).map(|r| volant_engine::css::absolute_urls(&volant_core::encoding::decode_html(&r.body, &r.content_type).0, &href)).unwrap_or_default());
+        sheets.push(host.get_as(&href, &snap.url, script::Dest::Style).filter(|r| r.success()).map(|r| volant_engine::css::absolute_urls(&volant_core::encoding::decode_html(&r.body, &r.content_type).0, &href)).unwrap_or_default());
     }
     // The page's pictures, by the src they're asked for with.
     let mut images = Pictures::default();

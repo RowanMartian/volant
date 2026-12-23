@@ -219,7 +219,7 @@ pub(super) fn picture(st: &S, src: &str) -> Option<Arc<Image>> {
                 let s = st.borrow();
                 (s.host.clone(), s.url.clone())
             };
-            match host.get_for(&url, &page) {
+            match host.get_as(&url, &page, super::Dest::Image) {
                 Some(r) if r.success() => (r.content_type.clone(), r.body),
                 _ => {
                     st.borrow_mut().pictures.insert(url, None);

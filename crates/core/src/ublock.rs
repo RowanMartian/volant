@@ -724,6 +724,27 @@ impl SiteIndex {
         keys
     }
 
+    /// The host and its parent domains, then entity forms (`google.*`).
+    pub fn host_keys(host: &str) -> Vec<String> {
+        Self::keys(host)
+    }
+
+    /// Whether `@@||site^$document` turns filtering off on `host` altogether.
+    pub fn page_allowed(&self, host: &str) -> bool {
+        Self::any_key_in(&self.page_allow, &Self::keys(host))
+    }
+
+    /// Which element hiding applies on `host`: (generic, site-specific); None
+    /// when its filtering is off altogether (`@@||site^$document`).
+    pub fn hiding_on(&self, host: &str) -> Option<(bool, bool)> {
+        let keys = Self::keys(host);
+        if keys.is_empty() || Self::any_key_in(&self.page_allow, &keys) {
+            return None;
+        }
+        let none = Self::any_key_in(&self.ehide, &keys);
+        Some((!none && !Self::any_key_in(&self.ghide, &keys), !none && !Self::any_key_in(&self.shide, &keys)))
+    }
+
     fn any_key_in(set: &HashSet<String>, keys: &[String]) -> bool {
         keys.iter().any(|k| set.contains(k))
     }
@@ -851,6 +872,15 @@ pub struct Compiled {
     pub extras: String,
     pub sites: SiteIndex,
     pub stats: Stats,
+    /// The same filters for Volant's own engine.
+    pub native: Native,
+}
+
+/// Network filters and element hiding, matched by Volant itself (see [`crate::blocker`]).
+#[derive(Default)]
+pub struct Native {
+    pub network: crate::blocker::Network,
+    pub hiding: crate::blocker::Hiding,
 }
 
 #[derive(Default, Debug)]
@@ -893,6 +923,10 @@ struct Builder {
     /// Whether the list being read is one of uBlock Origin's own, which alone
     /// may use the `trusted-*` scriptlets (as in uBO).
     trusted_source: bool,
+    /// Network filters for Volant's engine: (canonical form, filter, exception, important).
+    native_net: Vec<(String, crate::blocker::NetFilter, bool, bool)>,
+    native_seen: HashSet<String>,
+    hiding: crate::blocker::Hiding,
 }
 
 /// `||example.com^$script,third-party` → `||example.com^$script,third-party`
@@ -982,6 +1016,7 @@ impl Builder {
                 return false;
             }
             for d in &include {
+                self.hiding.add_off(d, body);
                 self.sites.add(d, Kind::HideException, body);
                 self.specific_exceptions.insert((d.clone(), body.to_string()));
                 if let Some(w) = webkit_domain(d) {
@@ -1006,6 +1041,7 @@ impl Builder {
             if safe {
                 if self.seen_generic.insert(body.to_string()) {
                     self.generic_hide.push(body.to_string());
+                    self.hiding.add_generic(body);
                 }
             } else {
                 self.sites.add("*", Kind::Hide, body);
@@ -1018,6 +1054,10 @@ impl Builder {
             if safe {
                 let ex: Vec<String> = exclude.iter().filter_map(|d| webkit_domain(d)).collect();
                 self.specific.entry((Vec::new(), ex)).or_default().push(body.to_string());
+                self.hiding.add_generic(body);
+                for d in &exclude {
+                    self.hiding.add_off(d, body);
+                }
             } else {
                 self.sites.add("*", Kind::Hide, body);
                 for d in &exclude {
@@ -1033,6 +1073,9 @@ impl Builder {
                 let mut inc = inc;
                 inc.sort();
                 self.specific.entry((inc, Vec::new())).or_default().push(body.to_string());
+                for d in &include {
+                    self.hiding.add_site(d, body);
+                }
                 self.stats.cosmetic_rules += 1;
                 return true;
             }
@@ -1068,6 +1111,8 @@ impl Builder {
         let mut cosmetic_off: Option<&str> = None;
         let mut to_domains: Vec<String> = Vec::new();
         let mut entity_domain = false;
+        let mut native = crate::blocker::NetFilter::with_pattern(pattern);
+        let (mut ntypes, mut not_ntypes) = (0u16, 0u16);
         for o in &opts {
             let (neg, name) = match o.strip_prefix('~') {
                 Some(n) => (true, n),
@@ -1075,13 +1120,28 @@ impl Builder {
             };
             let (key, value) = name.split_once('=').unwrap_or((name, ""));
             match key {
-                "third-party" | "3p" | "strict3p" => t.load_type = Some(if neg { "first-party" } else { "third-party" }),
-                "first-party" | "1p" | "strict1p" => t.load_type = Some(if neg { "third-party" } else { "first-party" }),
-                "match-case" => t.case_sensitive = !neg,
+                "third-party" | "3p" | "strict3p" => {
+                    t.load_type = Some(if neg { "first-party" } else { "third-party" });
+                    native.third_party = Some(!neg);
+                }
+                "first-party" | "1p" | "strict1p" => {
+                    t.load_type = Some(if neg { "third-party" } else { "first-party" });
+                    native.third_party = Some(neg);
+                }
+                "match-case" => {
+                    t.case_sensitive = !neg;
+                    native.match_case = !neg;
+                }
                 "important" => important = true,
                 "all" | "" | "reason" => {}
                 "redirect" | "rewrite" | "empty" | "mp4" => {} // block; WebKit can't serve a stand-in resource
                 "domain" | "from" => {
+                    for d in value.split('|').filter(|d| !d.is_empty()) {
+                        match d.strip_prefix('~') {
+                            Some(x) => native.not_page.push(x.to_ascii_lowercase()),
+                            None => native.page.push(d.to_ascii_lowercase()),
+                        }
+                    }
                     for d in value.split('|') {
                         if d.ends_with(".*") {
                             entity_domain = true;
@@ -1100,6 +1160,12 @@ impl Builder {
                     }
                 }
                 "to" => {
+                    for d in value.split('|').filter(|d| !d.is_empty()) {
+                        match d.strip_prefix('~') {
+                            Some(x) => native.not_to.push(x.to_ascii_lowercase()),
+                            None => native.to.push(d.to_ascii_lowercase()),
+                        }
+                    }
                     for d in value.split('|').filter(|d| !d.starts_with('~') && !d.ends_with(".*")) {
                         to_domains.push(d.to_ascii_lowercase());
                     }
@@ -1107,8 +1173,14 @@ impl Builder {
                 "document" | "doc" if exception => page_allow = true,
                 "generichide" | "ghide" | "elemhide" | "ehide" | "specifichide" | "shide" if exception => cosmetic_off = Some(key),
                 k => match resource_type(k) {
-                    Some(rt) if neg => not_types.extend_from_slice(rt),
-                    Some(rt) => types.extend_from_slice(rt),
+                    Some(rt) if neg => {
+                        not_types.extend_from_slice(rt);
+                        not_ntypes |= crate::blocker::type_bits(k).unwrap_or(0);
+                    }
+                    Some(rt) => {
+                        types.extend_from_slice(rt);
+                        ntypes |= crate::blocker::type_bits(k).unwrap_or(0);
+                    }
                     None => {
                         // removeparam, csp, redirect-rule, denyallow, header, replace, urlskip, method, ...
                         self.stats.skipped += 1;
@@ -1182,6 +1254,16 @@ impl Builder {
             t.url_filter = f;
             triggers.push(t);
         }
+        // The same filter for Volant's engine (not regular expressions, which it doesn't match yet).
+        let regex = pattern.len() > 2 && pattern.starts_with('/') && pattern.ends_with('/');
+        let key = format!("{}{canon}", if exception { "@@" } else { "" });
+        if !regex && self.native_seen.insert(key.clone()) {
+            let base = if ntypes == 0 { crate::blocker::ty::ANY } else { ntypes };
+            native.types = if not_ntypes != 0 { base & !not_ntypes } else { ntypes };
+            if native.types != 0 || (ntypes == 0 && not_ntypes == 0) {
+                self.native_net.push((key, native, exception, important));
+            }
+        }
         for tt in triggers {
             if !self.seen.insert(format!("{}{}", if exception { "a" } else { "b" }, tt.key())) {
                 continue;
@@ -1197,7 +1279,25 @@ impl Builder {
         true
     }
 
-    fn finish(mut self, opts: Options) -> Compiled {
+    fn finish(mut self, opts: Options, webkit: bool) -> Compiled {
+        // Volant's own engine: the filters $badfilter doesn't cancel.
+        let mut native = Native::default();
+        for (key, f, exception, important) in std::mem::take(&mut self.native_net) {
+            if !self.badfilters.contains(&key) {
+                native.network.add(&f, exception, important);
+            }
+        }
+        native.network.seal();
+        native.network.block_fonts = opts.block_fonts;
+        native.network.block_pings = opts.block_pings;
+        native.hiding = std::mem::take(&mut self.hiding);
+        if !webkit {
+            if !opts.cosmetic {
+                native.hiding = Default::default();
+            }
+            self.stats.network_rules = native.network.len();
+            return Compiled { sites: self.sites, stats: self.stats, native, ..Default::default() };
+        }
         // $badfilter: drop the filters it names.
         if !self.badfilters.is_empty() {
             let mut kill_block = HashSet::new();
@@ -1309,7 +1409,10 @@ impl Builder {
             }
         }
         self.stats.network_rules = net_rules;
-        Compiled { network, cosmetic: if cosmetic_rules > 0 { cos.finish() } else { String::new() }, extras: extras.finish(), sites: self.sites, stats: self.stats }
+        if !opts.cosmetic {
+            native.hiding = Default::default();
+        }
+        Compiled { network, cosmetic: if cosmetic_rules > 0 { cos.finish() } else { String::new() }, extras: extras.finish(), sites: self.sites, stats: self.stats, native }
     }
 }
 
@@ -1373,7 +1476,19 @@ pub fn compile(lists: &[(&str, &str)], opts: Options) -> Compiled {
         let after = b.stats.total() + b.blocks.len() + b.allows.len();
         b.stats.per_list.push((id.to_string(), after.saturating_sub(before)));
     }
-    b.finish(opts)
+    b.finish(opts, true)
+}
+
+/// Like [`compile`], for Volant's own engine alone (no WebKit rule lists): what it needs at launch.
+pub fn compile_native(lists: &[(&str, &str)], opts: Options) -> Compiled {
+    let mut b = Builder::default();
+    for (id, text) in lists {
+        b.trusted_source = is_trusted_list(id);
+        for line in preprocess(text) {
+            b.line(line);
+        }
+    }
+    b.finish(opts, false)
 }
 
 /// Splits a scriptlet call (`name, arg one, 'arg, two'`) into its parts the

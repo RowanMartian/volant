@@ -54,6 +54,7 @@ pub mod store;
 pub mod tabs;
 pub mod woff;
 pub mod zip;
+pub mod blocker;
 pub mod ublock;
 
 /// Seconds since the Unix epoch.

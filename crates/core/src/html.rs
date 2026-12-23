@@ -177,6 +177,14 @@ pub fn parse_with_scripts(html: &str) -> Dom {
     crate::html5::parse(html, crate::html5::Options { scripting: true, keep_all: true })
 }
 
+/// A page's document for a browser with scripting off: `<noscript>` content
+/// is markup, and its declarative shadow roots are attached.
+pub fn parse_page_without_scripts(html: &str) -> Dom {
+    let mut dom = crate::html5::parse(html, crate::html5::Options { scripting: false, keep_all: true });
+    attach_declared_shadows(&mut dom);
+    dom
+}
+
 /// A page's (or a frame's) document: as `parse_with_scripts`, with its
 /// declarative shadow roots attached (DOMParser and XHR leave them templates).
 pub fn parse_page(html: &str) -> Dom {

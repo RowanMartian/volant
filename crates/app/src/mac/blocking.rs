@@ -8,6 +8,12 @@
 //! Every tab has its own content controller. Just before a page loads,
 //! [`prepare_navigation`] gives that tab the rule lists (or none, on a trusted
 //! site) and the scriptlets and cosmetic filters for that one site.
+//!
+//! Pages in Volant's own engine are filtered by Volant itself, with the same
+//! lists compiled for it (`volant_core::blocker`): [`blocks`] turns away
+//! their ads' and trackers' requests on the network threads, [`hiding_sheet`]
+//! hides the elements filters name, and the site's scriptlets run before the
+//! page's own scripts.
 
 use super::{ns, on_main, pages, with, Browser};
 use block2::RcBlock;
@@ -16,6 +22,8 @@ use objc2::MainThreadOnly;
 use objc2_foundation::{NSArray, NSError, NSString};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKUserContentController, WKUserScript, WKUserScriptInjectionTime};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use volant_core::blocker::{self, ty};
 use volant_core::json::{self, Obj};
 use volant_core::scriptlets::Resources;
 use volant_core::ublock::{self, Options, SiteIndex};
@@ -35,7 +43,9 @@ const UPDATE_MAX: u64 = 4 * 86_400;
 pub struct State {
     /// The compiled lists every (untrusted) tab gets.
     pub lists: Vec<Retained<WKContentRuleList>>,
-    pub sites: SiteIndex,
+    pub sites: Arc<SiteIndex>,
+    /// The same filters for Volant's own engine (which blocks requests itself).
+    pub native: Arc<ublock::Native>,
     pub trusted: Vec<String>,
     pub my_filters: String,
     pub counts: Counts,
@@ -123,6 +133,7 @@ pub fn init(b: &mut Browser) {
     b.blocking.my_filters = std::fs::read_to_string(d.join("my-filters.txt")).unwrap_or_default();
     b.blocking.picker_nonce = format!("{:016x}", fnv(&format!("{:?}{}", std::time::SystemTime::now(), std::process::id())));
     if !b.settings.ublock {
+        share(b);
         return;
     }
     // Compiled already? Look the lists up by name: no parsing, no compiling.
@@ -135,8 +146,10 @@ pub fn init(b: &mut Browser) {
         if let [n, c, s, p] = counts[..] {
             b.blocking.counts = Counts { network: n, cosmetic: c, scriptlets: s, procedural: p };
         }
-        b.blocking.sites = SiteIndex::parse(&std::fs::read_to_string(d.join("sites.txt")).unwrap_or_default());
+        b.blocking.sites = Arc::new(SiteIndex::parse(&std::fs::read_to_string(d.join("sites.txt")).unwrap_or_default()));
         if !ids.is_empty() {
+            share(b);
+            compile_native(b);
             look_up(b, ids);
             maybe_update(b);
             return;
@@ -364,14 +377,10 @@ fn compile(b: &mut Browser) {
     let d = dir(b);
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let mut texts: Vec<(String, String)> = sources.iter().filter_map(|(id, p)| std::fs::read_to_string(p).ok().map(|t| (id.clone(), t))).collect();
+        // (Nothing downloaded yet, as on an offline first launch: Volant's small built-in list.)
+        let texts = list_texts(&sources, my);
         let refresh = texts.iter().filter_map(|(_, t)| ublock::expires(t)).min().unwrap_or(UPDATE_MAX);
         let _ = std::fs::write(d.join("refresh.txt"), refresh.to_string());
-        if texts.is_empty() {
-            // Nothing downloaded yet (offline first launch): Volant's small built-in list.
-            texts.push(("fallback".into(), ublock::FALLBACK.to_string()));
-        }
-        texts.push(("my-filters".into(), my));
         let refs: Vec<(&str, &str)> = texts.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let c = ublock::compile(&refs, opts);
         let _ = std::fs::write(d.join("sites.txt"), c.sites.serialize());
@@ -382,6 +391,7 @@ fn compile(b: &mut Browser) {
         lists.push(c.extras);
         let counts = Counts { network: c.stats.network_rules, cosmetic: c.stats.cosmetic_rules, scriptlets: c.stats.scriptlets, procedural: c.stats.procedural };
         let sites_text = c.sites.serialize();
+        let native = Arc::new(c.native);
         let took = started.elapsed();
         eprintln!("ublock: compiled {:?} in {took:?}", c.stats);
         let rust_ms = took.as_millis();
@@ -395,12 +405,108 @@ fn compile(b: &mut Browser) {
                 }
                 b.blocking.counts = counts;
                 b.blocking.refresh_every = refresh;
-                b.blocking.sites = SiteIndex::parse(&sites_text);
+                b.blocking.sites = Arc::new(SiteIndex::parse(&sites_text));
+                b.blocking.native = native;
+                share(b);
                 b.blocking.timings.push_str(&format!("compile (Rust): {rust_ms} ms; "));
                 webkit_compile(b, generation, key, lists, counts);
             })
         });
     });
+}
+
+/// The lists' texts to compile: the selected lists (or the built-in one), then My filters.
+fn list_texts(sources: &[(String, PathBuf)], my: String) -> Vec<(String, String)> {
+    let mut texts: Vec<(String, String)> = sources.iter().filter_map(|(id, p)| std::fs::read_to_string(p).ok().map(|t| (id.clone(), t))).collect();
+    if texts.is_empty() {
+        texts.push(("fallback".into(), ublock::FALLBACK.to_string()));
+    }
+    texts.push(("my-filters".into(), my));
+    texts
+}
+
+/// At launch, when WebKit has its rule lists already: Volant's own engine's
+/// filters are built from the lists on a thread of their own (about a second).
+fn compile_native(b: &mut Browser) {
+    let sources: Vec<(String, PathBuf)> = b.settings.ublock_lists.iter().map(|id| (id.clone(), list_path(b, id))).collect();
+    let my = b.blocking.my_filters.clone();
+    let opts = options(b);
+    let generation = b.blocking.generation;
+    let _ = std::thread::Builder::new().name("volant-blocker".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        let texts = list_texts(&sources, my);
+        let refs: Vec<(&str, &str)> = texts.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let native = Arc::new(ublock::compile_native(&refs, opts).native);
+        eprintln!("ublock: {} filters for Volant's engine in {:?}", native.network.len(), started.elapsed());
+        on_main(move || {
+            with(move |b| {
+                if b.blocking.generation == generation {
+                    b.blocking.native = native;
+                    share(b);
+                }
+            })
+        });
+    });
+}
+
+/// What Volant's engine blocks with, shared with its network threads.
+struct Shared {
+    rules: Arc<ublock::Native>,
+    sites: Arc<SiteIndex>,
+    trusted: Vec<String>,
+}
+
+static SHARED: RwLock<Option<Arc<Shared>>> = RwLock::new(None);
+
+/// Hands the blocker as it is now to Volant's engine (after anything about it changes).
+fn share(b: &Browser) {
+    let now = b.settings.ublock.then(|| Arc::new(Shared { rules: b.blocking.native.clone(), sites: b.blocking.sites.clone(), trusted: b.blocking.trusted.clone() }));
+    if let Ok(mut s) = SHARED.write() {
+        *s = now;
+    }
+}
+
+/// The blocker, if it's on for the page at `page` (a URL): with the page's host.
+fn shared_for(page: &str) -> Option<(Arc<Shared>, String)> {
+    let s = SHARED.read().ok()?.clone()?;
+    let host = volant_core::http::Url::parse(page)?.host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if host.is_empty() || ublock::is_trusted(&host, &s.trusted) || s.sites.page_allowed(&host) {
+        return None;
+    }
+    Some((s, host))
+}
+
+/// Whether a request a page in Volant's engine makes should be blocked (any thread).
+/// (WebKit's pages are filtered by WebKit, with the rule lists.)
+pub fn blocks(url: &str, page: &str, dest: volant_engine::script::Dest) -> bool {
+    use volant_engine::script::Dest;
+    let Some((s, host)) = shared_for(page) else { return false };
+    let t = match dest {
+        Dest::Script => ty::SCRIPT,
+        Dest::Style => ty::STYLESHEET,
+        Dest::Image => ty::IMAGE,
+        Dest::Font => ty::FONT,
+        Dest::Fetch => ty::XHR,
+        Dest::Frame => ty::FRAME,
+        Dest::Media => ty::MEDIA,
+        Dest::Document => ty::DOCUMENT,
+        Dest::Other => blocker::guess_type(url),
+    };
+    s.rules.network.blocks(&blocker::Req::new(url, &host, t))
+}
+
+/// A style sheet hiding the ads on a page in Volant's engine: a rule for each
+/// filter whose class or id is on the page (`keys`: ".class" and "#id"), and the
+/// few with neither. Empty when there's nothing to hide.
+pub fn hiding_sheet<'k>(page: &str, keys: impl IntoIterator<Item = &'k str>) -> String {
+    let Some((s, host)) = shared_for(page) else { return String::new() };
+    let Some((generic, specific)) = s.sites.hiding_on(&host) else { return String::new() };
+    let mut out = String::new();
+    for sel in s.rules.hiding.selectors(&host, keys, generic, specific) {
+        out.push_str(sel);
+        out.push_str(" { display: none !important }\n");
+    }
+    out
 }
 
 fn webkit_compile(b: &mut Browser, generation: u64, key: String, lists: Vec<String>, counts: Counts) {
@@ -478,6 +584,7 @@ fn install(b: &mut Browser, lists: Vec<Retained<WKContentRuleList>>) {
 
 /// Gives every open tab the current lists (or none, if its site is trusted).
 fn apply_to_all_tabs(b: &Browser) {
+    share(b);
     for w in b.webs.values() {
         let host = unsafe { w.web.URL() }.and_then(|u| u.host()).map(|h| h.to_string()).unwrap_or_default();
         set_lists(b, &w.ucc, &host);
@@ -581,8 +688,9 @@ fn save_trusted(b: &Browser) {
 
 /// The shield button: turn blocking off (or back on) for the site in front, and reload it.
 pub fn toggle_site(b: &mut Browser) {
-    let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) else { return };
-    let Some(host) = unsafe { w.web.URL() }.and_then(|u| u.host()).map(|h| h.to_string()) else { return };
+    let Some(tab) = b.tabs.active else { return };
+    let Some(url) = b.tabs.get(tab).map(|t| t.url.clone()) else { return };
+    let Some(host) = volant_core::http::Url::parse(&url).map(|u| u.host).filter(|h| !h.is_empty()) else { return };
     let bare = host.strip_prefix("www.").unwrap_or(&host).to_ascii_lowercase();
     if ublock::is_trusted(&host, &b.blocking.trusted) {
         b.blocking.trusted.retain(|t| !ublock::is_trusted(&host, std::slice::from_ref(t)));
@@ -590,10 +698,12 @@ pub fn toggle_site(b: &mut Browser) {
         b.blocking.trusted.push(bare);
     }
     save_trusted(b);
-    let web = w.web.clone();
-    let ucc = w.ucc.clone();
-    prepare_navigation(b, &ucc, &host);
-    unsafe { web.reload() };
+    share(b);
+    if let Some(w) = b.webs.get(&tab) {
+        let ucc = w.ucc.clone();
+        prepare_navigation(b, &ucc, &host);
+    }
+    super::actions::reload(b, false);
     super::ui::update_chrome(b);
     push_status(b);
 }
