@@ -9,7 +9,8 @@
 //! modules importing them. Each URL is loaded and run once.
 
 use crate::interp::{Interp, Kind, Obj, Object, Res, Slot, Value};
-use crate::vm::{Env, Suspended};
+use crate::env::Env;
+use crate::vm::Suspended;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -112,7 +113,7 @@ impl Interp {
         for (spec, slot) in &info.imports {
             let dep = self.dependency(spec, url)?;
             let dep_ns = dep.borrow().ns.clone();
-            env.vars.borrow_mut()[*slot as usize] = Value::Obj(dep_ns);
+            env.set(*slot, Value::Obj(dep_ns));
             deps.push(dep);
         }
         for (spec, names) in &info.reexports {
@@ -148,9 +149,9 @@ impl Interp {
     }
 
     /// `ns[exported]` reads a slot of the module's environment, live.
-    fn export_binding(&mut self, ns: &Obj, exported: &str, env: &Rc<Env>, slot: u32) {
+    fn export_binding(&mut self, ns: &Obj, exported: &str, env: &Env, slot: u32) {
         let env = env.clone();
-        let getter = self.native(move |_i, _this, _args| Ok(env.vars.borrow().get(slot as usize).cloned().unwrap_or(Value::Undefined)));
+        let getter = self.native(move |_i, _this, _args| Ok(env.get(slot)));
         ns.borrow_mut().set_slot(exported, Slot::accessor(Some(getter), None));
     }
 

@@ -1064,7 +1064,7 @@ impl Parser {
 
     fn stmt(&mut self) -> R<Stmt> {
         self.depth += 1;
-        if self.depth > 400 {
+        if self.depth > MAX_DEPTH {
             return Err("the script nests too deeply".into());
         }
         let r = self.stmt_inner();
@@ -1663,7 +1663,7 @@ impl Parser {
 
     fn assign(&mut self) -> R<Expr> {
         self.depth += 1;
-        if self.depth > 400 {
+        if self.depth > MAX_DEPTH {
             return Err("the script nests too deeply".into());
         }
         let r = self.assign_inner();
@@ -2177,6 +2177,10 @@ fn describe(t: &Tok) -> String {
         Tok::Eof => "the end of the script".into(),
     }
 }
+
+/// How deep statements and expressions may nest (a thread that runs scripts has the stack
+/// for it; bundlers write long chains of `a ? b : c ? …`, each inside the last).
+const MAX_DEPTH: u32 = 3000;
 
 pub fn parse(src: &str) -> R<Vec<Stmt>> {
     Parser::new(src)?.program()

@@ -878,3 +878,83 @@ fn function_prototype_is_a_function() {
         "function undefined undefined true 0 false true true true [object Function] true true true"
     );
 }
+
+#[test]
+fn async_generators_take_turns() {
+    // Requests are answered one at a time, the body stopping at every await.
+    let src = "
+        const o = []
+        async function* g() { o.push('a'); await 0; o.push('b'); try { yield 1; yield Promise.resolve(2) } finally { o.push('f') } }
+        const it = g()
+        const all = [it.next(), it.next(), it.return(9), it.next()]
+        o.push('sync')
+        Promise.all(all).then(r => console.log(o.join(), JSON.stringify(r)))
+        async function* inner() { const x = yield 1; yield 'x' + x; return 'r' }
+        async function* outer() { const r = yield* inner(); yield r; yield* [7, Promise.resolve(8)] }
+        ;(async () => {
+            const i = outer(), l = [(await i.next()).value, (await i.next('S')).value]
+            for await (const v of i) l.push(v)
+            async function* bad() { yield Promise.reject(new Error('no')) }
+            try { for await (const x of bad()); } catch (e) { l.push(e.message) }
+            console.log(l.join())
+        })()";
+    assert_eq!(out(src), "a,sync,b,f [{\"value\":1,\"done\":false},{\"value\":2,\"done\":false},{\"value\":9,\"done\":true},{\"done\":true}]\n1,xS,r,7,8,no");
+}
+
+#[test]
+fn iterators_close_and_pass_on() {
+    let src = "
+        const o = []
+        function* g(n) { try { yield 1; yield 2 } finally { o.push(n) } }
+        ;(() => { for (const x of g('return')) return x })()
+        try { for (const x of g('throw')) throw 1 } catch (e) {}
+        out: for (const a of g('outer')) for (const b of g('inner')) break out
+        for (const x of g('full'));
+        const [q] = g('one'), [q1, q2, q3] = g('three')
+        try { const [z = {}.a.b] = (function* () { try { yield } finally { o.push('default') } })() } catch (e) { o.push(e.name) }
+        const failing = { [Symbol.iterator]() { return this }, next() { throw 'n' }, return() { o.push('never') } }
+        try { for (const x of failing); } catch (e) { o.push(e) }
+        console.log(o.join())
+        function* a() { const got = []; try { got.push(yield 1); got.push(yield 2) } catch (e) { yield got + e } return 'R' }
+        function* b() { return [yield* a(), yield* 'hi'] }
+        const i = b()
+        console.log(JSON.stringify([i.next(), i.next('A'), i.throw('T'), i.next(), i.next(), i.next(), i.next()]))";
+    assert_eq!(
+        out(src),
+        "return,throw,inner,outer,full,one,three,default,TypeError,n\n[{\"value\":1,\"done\":false},{\"value\":2,\"done\":false},{\"value\":\"AT\",\"done\":false},{\"value\":\"h\",\"done\":false},{\"value\":\"i\",\"done\":false},{\"value\":[\"R\",null],\"done\":true},{\"done\":true}]"
+    );
+}
+
+#[test]
+fn collections_iterate_live() {
+    let src = "
+        const s = new Set(); for (let i = 0; i < 100; i++) s.add(i)
+        let n = 0; for (const v of s) { n++; if (v < 90) s.delete(v); if (v === 99) s.add('more') }
+        const m = new Map([[1, 1], [2, 2]]), seen = []
+        m.forEach(function (v, k) { seen.push(k + this.x); if (k === 1) { m.delete(2); m.set(3, 3) } }, { x: '!' })
+        const a = [1], it = a[Symbol.iterator](); it.next(); a.push(2)
+        class T extends Set { *[Symbol.iterator]() { yield 'own' } }
+        console.log(n, seen.join(), it.next().value, it.next().done, [...new T([1, 2])].join(), [...new Map([[1, 2]]).entries()].join('|'))
+        console.log((() => 1).constructor === Function, (async () => 1).constructor.name, Object.prototype.toString.call(function* () {}), Object.keys(Function.prototype).length)";
+    assert_eq!(out(src), "101 1!,3! 2 true own 1,2\ntrue AsyncFunction [object GeneratorFunction] 0");
+}
+
+#[test]
+fn huge_requests_dont_end_the_program() {
+    // Each of these once asked for tens of gigabytes, or looped in a built-in for ever.
+    for src in [
+        "const a = []; a.length = 4294967295",
+        "const a = [1, 2]; a.length = 2 ** 31; a.length = 1",
+        "new Array(4294967295)",
+        "Array.from({ length: 2 ** 53 })",
+        "Array.prototype.reverse.call({ length: 2 ** 53 - 1 })",
+        "'a'.padEnd(2 ** 31)",
+        "'a'.repeat(2 ** 30)",
+        "new Uint8Array(2 ** 40)",
+    ] {
+        let s = std::time::Instant::now();
+        out(src);
+        assert!(s.elapsed().as_secs() < 60, "{src}");
+    }
+    assert_eq!(out("const a = []; a.length = 5; a.length = 3; a[9999] = 1; console.log(a.length)"), "10000");
+}

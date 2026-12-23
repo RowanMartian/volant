@@ -45,6 +45,9 @@ fn push_char(out: &mut Vec<u16>, c: char) {
 }
 
 fn units_of(s: &str) -> Vec<u16> {
+    if s.is_ascii() {
+        return s.bytes().map(u16::from).collect();
+    }
     s.encode_utf16().collect()
 }
 
@@ -58,6 +61,9 @@ thread_local! {
 /// `units_of`, shared with the next call on the same string.
 fn units_cached(s: &Rc<str>) -> Rc<[u16]> {
     if s.len() < 256 {
+        if s.is_ascii() {
+            return s.bytes().map(u16::from).collect();
+        }
         return units_of(s).into();
     }
     LAST_UNITS.with(|c| {
@@ -475,7 +481,7 @@ pub fn install(i: &mut Interp) {
         for caps in all_matches(&re, &chars) {
             out.push(match_array(i, &re, &caps, &chars, &s)?);
         }
-        Ok(crate::promise::make_iter(i, out))
+        Ok(crate::promise::make_iter_of(i, crate::vm::IterState::List(out, 0), Some("RegExp String Iterator")))
     });
     def(i, &sp, "search", move |i, t, a| {
         let s = this_str(i, &t)?;
@@ -484,7 +490,7 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Num(re.exec_at(&chars, 0).and_then(|c| c[0]).map(|c| c.0 as f64).unwrap_or(-1.0)))
     });
     for name in ["replace", "replaceAll"] {
-        let prev = old(name);
+        let prev = native_of(i, &old(name));
         def(i, &sp, name, move |i, t, a| {
             let pat = arg(&a, 0);
             if let Some((re, o)) = regex_of(&pat) {
@@ -508,10 +514,10 @@ pub fn install(i: &mut Interp) {
                     return replace_regex(i, &s, &re, &o, &with);
                 }
             }
-            i.call(&prev, t, a)
+            prev(i, t, a)
         });
     }
-    let prev_split = old("split");
+    let prev_split = native_of(i, &old("split"));
     def(i, &sp, "split", move |i, t, a| {
         if let Some((re, _)) = regex_of(&arg(&a, 0)) {
             let s = this_str(i, &t)?;
@@ -521,7 +527,7 @@ pub fn install(i: &mut Interp) {
             };
             return Ok(split_regex(i, &s, &re, limit));
         }
-        i.call(&prev_split, t, a)
+        prev_split(i, t, a)
     });
 
     // The RegExp protocol: String methods hand a pattern object to its
@@ -545,8 +551,14 @@ pub fn install(i: &mut Interp) {
     let plain = {
         let (exec0, regexp_ctor) = (exec0.clone(), regexp_ctor.clone());
         Rc::new(move |i: &mut Interp, t: &Value, species: bool| -> Res<bool> {
-            if regex_of(t).is_none() {
+            let Value::Obj(o) = t else { return Ok(false) };
+            if !matches!(o.borrow().kind, Kind::RegExp(..)) {
                 return Ok(false);
+            }
+            // (Most are, and it's a look at two objects.)
+            let theirs = |k: &str, v: &Value| o.borrow().get_own(k).is_none() && matches!(i.regexp_proto.borrow().get_own(k), Some(Slot::Data(x)) if Interp::strict_eq(x, v));
+            if matches!(o.borrow().proto(), Some(p) if Rc::ptr_eq(p, &i.regexp_proto)) && theirs("exec", &exec0) && (!species || theirs("constructor", &regexp_ctor)) {
+                return Ok(true);
             }
             let e = i.get(t, "exec")?;
             if !Interp::strict_eq(&e, &exec0) {
@@ -556,7 +568,7 @@ pub fn install(i: &mut Interp) {
         })
     };
     for (sym, fast_name, species) in [("match", "match", false), ("matchAll", "matchAll", true), ("search", "search", false), ("replace", "replace", false), ("split", "split", true)] {
-        let fast = old(fast_name);
+        let fast = native_of(i, &old(fast_name));
         let slow = part(i, sym);
         let plain = plain.clone();
         def(i, &rp, &format!("\0@{sym}"), move |i, t, a| {
@@ -575,7 +587,7 @@ pub fn install(i: &mut Interp) {
                 let s = i.to_str(&arg(&a, 0))?;
                 let mut args = vec![t];
                 args.extend(a.into_iter().skip(1));
-                return i.call(&fast, Value::Str(s.into()), args);
+                return fast(i, Value::Str(s.into()), args);
             }
             i.call(&slow, t, a)
         });
@@ -587,13 +599,14 @@ pub fn install(i: &mut Interp) {
         rp.borrow_mut().set_enumerable(&format!("\0@{sym}"), false);
     }
     {
-        let fast = old_of(&rp, "test");
+        let fast = native_of(i, &old_of(&rp, "test"));
         let slow = part(i, "test");
         let plain = plain.clone();
-        def(i, &rp, "test", move |i, t, a| if plain(i, &t, false)? { i.call(&fast, t, a) } else { i.call(&slow, t, a) });
+        def(i, &rp, "test", move |i, t, a| if plain(i, &t, false)? { fast(i, t, a) } else { i.call(&slow, t, a) });
     }
     for (name, sym) in [("match", "match"), ("matchAll", "matchAll"), ("search", "search"), ("replace", "replace"), ("replaceAll", "replace"), ("split", "split")] {
-        let fast = old(name);
+        let fast = native_of(i, &old(name));
+        let key = format!("\0@{sym}");
         def(i, &sp, name, move |i, t, a| {
             if matches!(t, Value::Undefined | Value::Null) {
                 return i.throw("TypeError", &format!("String.prototype.{name} called on null or undefined"));
@@ -609,7 +622,7 @@ pub fn install(i: &mut Interp) {
                         return i.throw("TypeError", &format!("{name} needs a global (g) regular expression"));
                     }
                 }
-                let m = i.get(&pat, &format!("\0@{sym}"))?;
+                let m = i.get(&pat, &key)?;
                 if !matches!(m, Value::Undefined | Value::Null) {
                     if !Interp::is_callable(&m) {
                         return i.throw("TypeError", &format!("the pattern's [Symbol.{sym}] is not a function"));
@@ -623,10 +636,21 @@ pub fn install(i: &mut Interp) {
                 let s = i.to_str(&pat)?;
                 let mut a = a;
                 a[0] = Value::Str(s.into());
-                return i.call(&fast, t, a);
+                return fast(i, t, a);
             }
-            i.call(&fast, t, a)
+            fast(i, t, a)
         });
+    }
+}
+
+/// The function behind a built-in, to call without ceremony.
+fn native_of(i: &Interp, f: &Value) -> crate::interp::Native {
+    match f {
+        Value::Obj(o) => match &o.borrow().kind {
+            Kind::Function(crate::interp::Callable::Native(n, _)) => n.clone(),
+            _ => unreachable!("a built-in"),
+        },
+        _ => native_of(i, &i.native(|_, _, _| Ok(Value::Undefined))),
     }
 }
 

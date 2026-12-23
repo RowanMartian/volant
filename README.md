@@ -143,17 +143,25 @@ focused field, and links and forms navigate the tab, so history works and the ne
 
 `crates/js` (volant-js) is Volant's own JavaScript engine, from scratch with no dependencies beyond volant-core. A
 lexer with automatic semicolon insertion, template and regex literals feeds a recursive-descent parser, and a
-compiler to bytecode (variables resolved to slots ahead of time, property lookups cached) feeds a stack VM: closures and hoisting, prototypes, `this`, `new`, classes (`extends`,
-`super`, getters and setters, instance and static fields), destructuring, spread and rest, optional chaining,
-labelled loops, `switch`, exceptions, generators, `async`/`await` and `new Function`/`eval`. Its own **regular
-expression engine** (`regex.rs`: a backtracking matcher with groups, named groups, lookaround, back-references,
-classes, `\p{…}` and the `gimsuy` flags) backs `RegExp` and the string methods. **Promises** run on a microtask
-queue, and timers on a virtual clock; `await` runs the event loop in place until its promise settles. The standard
-library covers Object, Function, Array, String, Number, Boolean, Math, JSON, the Error types, Map, Set, Date,
-Symbol and iterators. Scripts run under a step budget and a recursion limit, so a page can't hang the browser.
-ES modules (static `import`/`export` and dynamic `import()`) load through the page's host. `volant-tools js
-file.js` runs a script. Proxy and Reflect, typed arrays and `ArrayBuffer`, and `new.target` are there too; own keys
-come in the standard's order (integer keys first) and strings compare by UTF-16 code units, as in browsers.
+compiler to bytecode with variables resolved to slots ahead of time. It's an interpreter: there's no JIT.
+
+What makes it quick:
+
+- **Values** are 16 bytes, and objects with the same properties share a **shape** (`object.rs`), so an object holds
+  only its values, and code that has read a property once finds it again by comparing one number.
+- **Fused instructions** (`fuse.rs`): after a function is compiled, common runs of instructions become one, conditions
+  jump straight to where they lead, and parameters stay where the call left them.
+- **Calls** run in one loop on one operand stack (`vm.rs`, `env.rs`), and only variables a closure keeps go to the heap.
+- **Built-ins** called most have shortcuts that answer straight from the stack (`quick.rs`), and JSON goes between text
+  and values without steps between (`json.rs`).
+- **Memory** comes from `volant_core::heap`: blocks up to 1 KB from lists each thread keeps, with no lock and no search.
+
+It covers the language pages use (test262's score, below, says how much of the standard that is): classes, destructuring, modules (static and dynamic `import`), generators,
+`async`/`await` and async generators (each really suspends), Proxy and Reflect, typed arrays, BigInt, Intl's common
+parts. Its own **regular expression engine** (`regex.rs`) does lookaround, named groups and `\p{…}`; Unicode's
+properties, normal forms and collation are in small tables made by `scripts/unicode`. **Promises** run on a microtask
+queue, and timers on a virtual clock. Scripts run under a step budget and a recursion limit, so a page can't hang the
+browser. `volant-tools js file.js` runs a script.
 
 ## Blocking engine
 
@@ -220,8 +228,8 @@ cargo run --release -p volant-core --example compile_lists -- easylist.txt easyp
 HTML's DOM interfaces, canvas 2D and geometry, at the commit in `scripts/wpt/WPT_COMMIT`) through the engine with no browser: each file
 in its own process, the tests served from the checkout, and testharness.js reporting back. It writes a table by
 folder and the most common failures; `--baseline scripts/wpt/baseline.tsv` fails when a file passes fewer subtests
-than before. In the latest run 87,384 of 98,433 subtests pass (88.8%), and 1,141 of
-the 2,106 files pass completely (the first run passed 53.2%).
+than before. In the latest run 160,866 of 175,916 subtests pass (91.4%), and 1,703 of
+the 3,610 files pass completely (the first run passed 53.2%).
 
 `volant-tools reftest WPT_DIR scripts/wpt/reftests.txt OUT` runs the CSS reftests (CSS 2, backgrounds, box,
 colour, display, flexbox, position, sizing, text): each test page and its reference go through the whole engine,
@@ -230,14 +238,18 @@ allowing what the test's `<meta name=fuzzy>` allows. Text is drawn as a mark per
 box font, exactly), so what's compared is layout. In the latest run 7,020 of the 10,894 reftests pass (64.4%; the first run passed 26.7%);
 `scripts/wpt/reftest-baseline.tsv` holds which, and CI fails when one of them stops passing.
 
+`volant-tools test262 TEST262_DIR OUT.tsv --jobs 4` runs [test262](https://github.com/tc39/test262), the JavaScript
+language's own suite (`intl402` and `staging` apart, at the commit in `scripts/test262/COMMIT`). In the latest run
+30,702 of 49,069 tests pass (62.6%); `scripts/test262/failing.txt` lists the rest, and CI fails when others join them.
+
 `volant-tools survey scripts/compat/sites.txt OUT` loads a list of popular sites through Canard and reports what
 it showed, how long each phase took and the most common script errors. Sites that turn automated clients away are
 counted apart, not worked around. In the latest survey Canard showed 108 of the 129 sites that answered (84%).
 
 ## CI
 
-`.github/workflows/conformance.yml` runs the web-platform-tests slice on every change to the engines and checks it
-against the baseline; the site survey runs weekly or by hand.
+`.github/workflows/conformance.yml` runs the web-platform-tests slice, the CSS reftests and test262 on every change to the engines and checks
+them against their baselines; the site survey runs weekly or by hand.
 
 `.github/workflows/build-macos.yml`, on every push to `main`:
 

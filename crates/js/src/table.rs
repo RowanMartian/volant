@@ -3,6 +3,7 @@
 //! there are enough gaps to be worth closing up).
 
 use crate::interp::Value;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -33,13 +34,41 @@ fn key(v: &Value) -> Key {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Table {
     slots: Vec<Option<(Value, Value)>>,
-    index: HashMap<Key, usize>,
+    index: HashMap<Key, usize, crate::interp::FxBuild>,
+    /// Where the iterators under way have got to (they see what's added and
+    /// deleted while they run, so they move when gaps are closed up).
+    cursors: Vec<Rc<Cell<usize>>>,
 }
 
+/// A cursor that has reached the end, and stays there.
+const DONE: usize = usize::MAX;
+
 impl Table {
+    /// Starts going through the entries, in order.
+    pub fn cursor(&mut self) -> Rc<Cell<usize>> {
+        if self.cursors.len() == self.cursors.capacity() {
+            self.cursors.retain(|c| Rc::strong_count(c) > 1 && c.get() != DONE);
+        }
+        let c = Rc::new(Cell::new(0));
+        self.cursors.push(c.clone());
+        c
+    }
+
+    /// The entry a cursor is at (it moves past it).
+    pub fn next(&self, c: &Cell<usize>) -> Option<&(Value, Value)> {
+        while let Some(e) = self.slots.get(c.get()) {
+            c.set(c.get() + 1);
+            if e.is_some() {
+                return e.as_ref();
+            }
+        }
+        c.set(DONE);
+        None
+    }
+
     pub fn len(&self) -> usize {
         self.index.len()
     }
@@ -80,6 +109,10 @@ impl Table {
         self.slots[i] = None;
         // Close up the gaps once they're most of the table.
         if self.slots.len() > 32 && self.index.len() * 2 < self.slots.len() {
+            self.cursors.retain(|c| Rc::strong_count(c) > 1 && c.get() != DONE);
+            for c in &self.cursors {
+                c.set(self.slots[..c.get().min(self.slots.len())].iter().flatten().count());
+            }
             self.slots.retain(Option::is_some);
             for (n, e) in self.slots.iter().enumerate() {
                 if let Some((k, _)) = e {
@@ -93,6 +126,11 @@ impl Table {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.index.clear();
+        for c in self.cursors.drain(..) {
+            if c.get() != DONE {
+                c.set(0);
+            }
+        }
     }
 
     /// The entries in insertion order.

@@ -72,7 +72,8 @@ pub enum Op {
     PopEnv,
     /// A fresh copy of the current environment (each loop iteration's own `let`s).
     CloneEnv,
-    /// `with`: [w → v] if w has the name, jumping over the fallback (skip ops); else [w →].
+    /// `with`: [w → v] if w has the name, jumping over the fallback (skip ops; once fused, to
+    /// a place); else [w →].
     WithGet(u32, u32),
     /// [v w → v] likewise, for assignment.
     WithSet(u32, u32),
@@ -82,8 +83,46 @@ pub enum Op {
     SetProp(u32, u32),
     /// [o v →] (a SetProp whose value isn't used)
     PutProp(u32, u32),
+    // The instructions from here to GetElem are made by `crate::fuse` from runs of others.
     /// (local, name, inline cache): [→ v] a local's property
     GetLocalProp(u16, u32, u32),
+    /// (hops, slot, name, inline cache): [→ v] a captured variable's property
+    GetEnvProp(u8, u16, u32, u32),
+    /// (name, inline cache): [→ v] `this`'s property
+    ThisProp(u32, u32),
+    /// (inline cache): [o → o.length]
+    Length(u32),
+    /// (local, inline cache): [→ v]
+    LocalLength(u16, u32),
+    /// Two locals.
+    GetLocal2(u16, u16),
+    /// [→ undefined v]: a function to call without `this`
+    UndefLocal(u32),
+    UndefEnv(u32, u32),
+    /// (object, key), both locals: [→ v]
+    LocalElem(u16, u16),
+    /// [o → o[a local]]
+    ElemLocal(u32),
+    /// [o → o[n]]
+    ElemInt(u32),
+    /// (local, by, to): a loop's `i++` and its way back
+    IncLocalJump(u16, i8, u32),
+    /// (constant, negated?): [v → bool] v === consts[i]
+    EqK(u32, bool),
+    /// [v → v bool]
+    TopEqK(u32, bool),
+    /// (n, negated?)
+    EqInt(i32, bool),
+    TopEqInt(i32, bool),
+    /// (what, negated?): [v → bool] null, undefined or either
+    IsNull(u8, bool),
+    /// (type, negated?): [v → bool]
+    TypeofIs(u8, bool),
+    /// [→ bool]: one local less than (greater than) another
+    LocalsLt(u16, u16),
+    LocalsGt(u16, u16),
+    ReturnUndef,
+    ReturnLocal(u32),
     /// [o k → v]
     GetElem,
     /// [o k v → v]
@@ -147,13 +186,18 @@ pub enum Op {
     Throw,
     /// A `try` region: exceptions jump to the handler with the exception pushed.
     TryStart(u32),
+    /// The same, leaving out the value on top of the stack.
+    TryStartUnder(u32),
+    /// Ends the handler, dropping what has been put on the stack since (n values, and
+    /// any an expression around a `yield` was working with).
+    TryLeave(u32),
     TryEnd,
     /// [this f args… → r]
     Call(u32),
     /// [this f args-array → r]
     CallSpread,
-    /// [f args… → o]
-    New(u32),
+    /// [undefined f args… → o]: (how many, inline cache for `prototype`)
+    New(u32, u32),
     NewSpread,
     /// `super(...)` in a derived constructor: [args… → undefined]
     SuperCall(u32),
@@ -179,7 +223,8 @@ pub enum Op {
     /// (argument, local): local = the i'th argument
     ArgLocal(u32, u32),
     ArgsRest(u32),
-    NewObject,
+    /// (How many properties are coming.)
+    NewObject(u32),
     /// [items… → array]
     NewArray(u32),
     /// [arr v → arr]
@@ -189,7 +234,7 @@ pub enum Op {
     /// [o v → o]
     InitProp(u32),
     /// [o v → o] a key the literal can't have yet (appended without a lookup)
-    AddProp(u32),
+    AddProp(u32, u32),
     /// [o k v → o]
     InitElem,
     /// [o f → o]: (name, getter?)
@@ -222,6 +267,12 @@ pub enum Op {
     IterRest,
     /// [iter →], telling the iterator it wasn't run to the end
     IterClose,
+    /// [iter exception →]: closes it (whatever happens there) and throws
+    IterCloseThrow,
+    /// [async iter → what its `return` gave] (an object when it has none)
+    AsyncIterClose,
+    /// [v → v], throwing unless it's an object
+    NeedObject,
     /// [o → iter over its enumerable keys]
     ForInKeys,
     /// [o → o rest] without the names in consts[i] (an array)
@@ -234,9 +285,17 @@ pub enum Op {
     Regex(u32),
     /// [v → sent]
     Yield,
+    /// `yield*`: [iter sent mode → iter mode result]
+    DelegateCall,
+    /// [iter mode result → iter value], or [value returning?] and a jump when it's done
+    /// (value: the whole result, in a generator that isn't async)
+    DelegateDone(u32),
+    /// [v → sent mode]: a `yield*`'s yield (true: v is a whole result)
+    YieldFrom(bool),
     /// [v → result]
     Await,
-    /// A module's hoisting is done: it waits here until it's evaluated.
+    /// A module's hoisting is done, or a generator's parameters: it waits here until it's
+    /// evaluated.
     InitDone,
     /// [spec → promise]
     Import,
@@ -260,8 +319,24 @@ pub struct Code {
     pub consts: Vec<Value>,
     pub funcs: Vec<Rc<Code>>,
     /// Inline caches for property and global lookups: where the name was found last.
-    pub ics: Vec<Cell<u32>>,
+    /// (Made when it first runs: most functions of a page never do.)
+    pub(crate) ics: std::cell::OnceCell<Box<[crate::object::Ic]>>,
+    pub(crate) nics: u32,
+    pub(crate) global_ics: std::cell::OnceCell<Box<[crate::object::GlobalIc]>>,
+    pub(crate) nglobal_ics: u32,
+    /// The constants that are names, by the same numbers (empty for the others).
+    pub(crate) names: Vec<Rc<str>>,
+    /// Its variables: the arguments it names, then its locals.
     pub nlocals: u32,
+    pub(crate) nargs: u32,
+    /// It wants its arguments kept as they were passed (`arguments`, a rest parameter).
+    pub(crate) keeps_args: bool,
+    /// How deep its operand stack gets.
+    pub(crate) max_stack: u32,
+    /// It runs as it's called (no generator or async function).
+    pub(crate) direct: bool,
+    /// Called without a `this`, it gets the global object.
+    pub(crate) sloppy_this: bool,
     /// Slots in the function's own environment (0: it needs none).
     pub env_size: u32,
     /// Declared parameters before any default or rest (`length`).
@@ -269,6 +344,8 @@ pub struct Code {
     pub arrow: bool,
     pub is_async: bool,
     pub is_gen: bool,
+    /// A generator with parameters to set up when it's called.
+    pub(crate) ready: bool,
     pub strict: bool,
     /// A method or class member: no `prototype` of its own.
     pub method: bool,
@@ -288,6 +365,15 @@ pub struct Code {
 }
 
 impl Code {
+    #[inline]
+    pub(crate) fn ics(&self) -> &[crate::object::Ic] {
+        self.ics.get_or_init(|| (0..self.nics).map(|_| Default::default()).collect())
+    }
+    #[inline]
+    pub(crate) fn global_ics(&self) -> &[crate::object::GlobalIc] {
+        self.global_ics.get_or_init(|| (0..self.nglobal_ics).map(|_| Default::default()).collect())
+    }
+
     /// Marks this code and the functions inside it as belonging to `realm`.
     pub fn set_realm(&self, realm: u32) {
         self.realm.set(realm);
@@ -410,6 +496,8 @@ struct Ctx {
     env_count: u32,
     /// How many scopes there were around it.
     scopes: usize,
+    /// A `for…of` loop's iterator has to be closed on the way out (true: awaited).
+    iter: Option<bool>,
     /// Operand stack values held by enclosing statements, outside and inside this one.
     pins_outside: u32,
     pins_inside: u32,
@@ -430,6 +518,7 @@ struct FnState {
     const_strs: Map<Rc<str>, u32>,
     funcs: Vec<Rc<Code>>,
     nics: u32,
+    nglobal_ics: u32,
     scopes: Vec<Scope>,
     captured: Set<Rc<str>>,
     env_count: u32,
@@ -438,6 +527,7 @@ struct FnState {
     arrow: bool,
     is_async: bool,
     is_gen: bool,
+    ready: bool,
     strict: bool,
     top: Top,
     ctxs: Vec<Ctx>,
@@ -939,7 +1029,7 @@ impl Compiler {
                 let idx = self.func(&f, None)?;
                 self.emit(Op::Closure(idx));
                 let n = self.name_const(f.name.as_deref().unwrap_or(""));
-                let ic = self.ic2();
+                let ic = self.global_ic();
                 self.emit(Op::PutGlobal(n, ic));
             }
             let mut vars = Vec::new();
@@ -1036,6 +1126,7 @@ impl Compiler {
             const_strs: Map::default(),
             funcs: Vec::new(),
             nics: 0,
+            nglobal_ics: 0,
             scopes: Vec::new(),
             captured,
             env_count: 0,
@@ -1043,6 +1134,7 @@ impl Compiler {
             max_locals: 0,
             arrow,
             is_async,
+            ready: false,
             is_gen,
             strict,
             top,
@@ -1104,7 +1196,8 @@ impl Compiler {
         if !f.arrow {
             for (name, loc, op) in [("this", Loc::This, Op::This), ("arguments", Loc::Arguments, Op::Arguments), ("super", Loc::Super, Op::LoadSuper)] {
                 let used = match name {
-                    "arguments" => uses_args,
+                    // (A parameter may have the name.)
+                    "arguments" => uses_args && !f.params.iter().any(|p| matches!(p, Expr::Ident(n) if &**n == "arguments")),
                     "super" => uses_super,
                     _ => true,
                 };
@@ -1183,6 +1276,11 @@ impl Compiler {
                 }
             }
         }
+        // (What a generator's parameters do happens at the call, the rest from `next()` on.)
+        if self.st().is_gen && f.params.iter().any(|p| !matches!(p, Expr::Ident(_))) {
+            self.st().ready = true;
+            self.emit(Op::InitDone);
+        }
         self.hoist_functions(&f.body)?;
         for s in &f.body {
             self.stmt(s)?;
@@ -1203,7 +1301,7 @@ impl Compiler {
                 Some((loc, _)) => self.store_loc(loc, true),
                 None => {
                     let n = self.name_const(&name);
-                    let ic = self.ic2();
+                    let ic = self.global_ic();
                     self.emit(Op::PutGlobal(n, ic));
                 }
             }
@@ -1411,7 +1509,6 @@ impl Compiler {
         if st.ops.len() > st.barrier.get() {
             let merged = match (st.ops.last(), op) {
                 (Some(Op::Arg(a)), Op::PutLocal(l)) => Some(Op::ArgLocal(*a, l)),
-                (Some(Op::GetLocal(l)), Op::GetProp(k, ic)) if *l < 0x1_0000 => Some(Op::GetLocalProp(*l as u16, k, ic)),
                 _ => None,
             };
             if let Some(m) = merged {
@@ -1458,6 +1555,8 @@ impl Compiler {
             Op::JumpIfNullish(_) => Op::JumpIfNullish(to),
             Op::JumpIfNullishCall(_) => Op::JumpIfNullishCall(to),
             Op::TryStart(_) => Op::TryStart(to),
+            Op::TryStartUnder(_) => Op::TryStartUnder(to),
+            Op::DelegateDone(_) => Op::DelegateDone(to),
             Op::IterNext(_) => Op::IterNext(to),
             other => other,
         };
@@ -1494,11 +1593,11 @@ impl Compiler {
         st.nics - 1
     }
 
-    /// The two cache cells a global variable access uses.
-    fn ic2(&mut self) -> u32 {
+    /// The cache of a global variable's use.
+    fn global_ic(&mut self) -> u32 {
         let st = self.st();
-        st.nics += 2;
-        st.nics - 2
+        st.nglobal_ics += 1;
+        st.nglobal_ics - 1
     }
 
     fn get_prop(&mut self, name: &str) {
@@ -1558,6 +1657,9 @@ impl Compiler {
                     None => {
                         self.emit(Op::Undef);
                     }
+                }
+                if self.st().is_gen && self.st().is_async {
+                    self.emit(Op::Await);
                 }
                 self.ret()?;
             }
@@ -1668,7 +1770,7 @@ impl Compiler {
             if let Expr::Ident(n) = p {
                 let c = self.name_const(n);
                 if kind == "var" {
-                    let ic = self.ic2();
+                    let ic = self.global_ic();
                     self.emit(Op::PutGlobal(c, ic));
                 } else {
                     self.emit(Op::DeclareLex(c, kind == "const"));
@@ -1689,7 +1791,7 @@ impl Compiler {
 
     fn ret(&mut self) -> R<()> {
         // Through any finally blocks on the way out.
-        let has_finally = self.st().ctxs.iter().any(|c| matches!(c.kind, CtxKind::Try { .. }));
+        let has_finally = self.st().ctxs.iter().any(|c| matches!(c.kind, CtxKind::Try { .. }) || c.iter.is_some());
         if !has_finally {
             self.emit(Op::Return);
             return Ok(());
@@ -1697,17 +1799,42 @@ impl Compiler {
         let tmp = self.alloc_local();
         self.emit(Op::PutLocal(tmp));
         let n = self.st().ctxs.len();
+        let pins = self.st().pins;
         for k in (0..n).rev() {
-            self.leave_try_ctx(k)?;
+            self.leave_ctx(k)?;
         }
+        self.st().pins = pins;
         self.emit(Op::GetLocal(tmp));
         self.emit(Op::Return);
         self.st().nlocals -= 1;
         Ok(())
     }
 
-    /// Leaving a try context by a jump: ends its handler and runs its finally.
-    fn leave_try_ctx(&mut self, k: usize) -> R<()> {
+    /// Closes the iterator on the stack.
+    fn close_iter(&mut self, awaited: bool) {
+        if awaited {
+            self.emit(Op::AsyncIterClose);
+            self.emit(Op::Await);
+            self.emit(Op::NeedObject);
+            self.emit(Op::Pop);
+        } else {
+            self.emit(Op::IterClose);
+        }
+    }
+
+    /// Leaving a try or a `for…of` by a jump: ends its handler and runs its finally, or
+    /// closes its iterator.
+    fn leave_ctx(&mut self, k: usize) -> R<()> {
+        let c = &self.st().ctxs[k];
+        if let Some(awaited) = c.iter {
+            let (inside, outside) = (c.pins_inside, c.pins_outside);
+            let n = self.st().pins.saturating_sub(inside);
+            self.emit(Op::TryLeave(n));
+            self.st().pins = inside;
+            self.close_iter(awaited);
+            self.st().pins = outside;
+            return Ok(());
+        }
         let (active, finally) = match &self.st().ctxs[k].kind {
             CtxKind::Try { finally, active } => (*active, finally.clone()),
             _ => return Ok(()),
@@ -1732,7 +1859,7 @@ impl Compiler {
     fn push_ctx(&mut self, kind: CtxKind, labels: Vec<Rc<str>>) {
         let st = self.st();
         let (env_count, pins, scopes) = (st.env_count, st.pins, st.scopes.len());
-        st.ctxs.push(Ctx { kind, labels, breaks: Vec::new(), continues: Vec::new(), env_count, scopes, pins_outside: pins, pins_inside: pins });
+        st.ctxs.push(Ctx { kind, labels, breaks: Vec::new(), continues: Vec::new(), env_count, scopes, iter: None, pins_outside: pins, pins_inside: pins });
     }
 
     fn patch_continues(&mut self, to: u32) {
@@ -1769,8 +1896,9 @@ impl Compiler {
         let Some(t) = target else {
             return Err(format!("{} outside a loop", if cont { "continue" } else { "break" }));
         };
+        let had = self.st().pins;
         for k in (t + 1..n).rev() {
-            self.leave_try_ctx(k)?;
+            self.leave_ctx(k)?;
         }
         let (env_target, pins_target) = {
             let c = &self.st().ctxs[t];
@@ -1784,9 +1912,17 @@ impl Compiler {
         }
         // A for-of's iterator is closed when a break leaves its loop.
         for k in 0..pins {
-            let iter_of_loop = !cont && k + 1 == pins && matches!(self.st().ctxs[t].kind, CtxKind::Loop) && self.st().ctxs[t].pins_inside > self.st().ctxs[t].pins_outside;
-            self.emit(if iter_of_loop { Op::IterClose } else { Op::Pop });
+            match self.st().ctxs[t].iter {
+                Some(awaited) if !cont && k + 1 == pins => {
+                    self.emit(Op::TryEnd);
+                    self.close_iter(awaited);
+                }
+                _ => {
+                    self.emit(Op::Pop);
+                }
+            }
         }
+        self.st().pins = had;
         let j = self.emit(Op::Jump(0));
         let c = &mut self.st().ctxs[t];
         if cont {
@@ -1857,6 +1993,8 @@ impl Compiler {
             }
         }
         self.st().pins += 1;
+        // Leaving the loop early closes the iterator, by an exception too.
+        let mut guard = (of && !is_await).then(|| self.emit(Op::TryStart(0)));
         let top = self.here();
         let next = if is_await {
             // [it] → [it it next] → [it result] (awaited) → done? → [it value] (awaited)
@@ -1866,11 +2004,12 @@ impl Compiler {
             self.emit(Op::GetMethod(c, ic));
             self.emit(Op::Call(0));
             self.emit(Op::Await);
+            self.emit(Op::NeedObject);
             self.emit(Op::Dup);
             self.get_prop("done");
             let exit = self.emit(Op::JumpIfTrue(0));
             self.get_prop("value");
-            self.emit(Op::Await);
+            guard = Some(self.emit(Op::TryStartUnder(0)));
             exit
         } else {
             self.emit(Op::IterNext(0))
@@ -1887,6 +2026,7 @@ impl Compiler {
         {
             let c = self.st().ctxs.last_mut().expect("ctx");
             c.pins_outside -= 1;
+            c.iter = of.then_some(is_await);
         }
         if scoped {
             self.enter_block(&lex);
@@ -1902,14 +2042,40 @@ impl Compiler {
         }
         let cont = self.here();
         self.patch_continues(cont);
+        if is_await {
+            self.emit(Op::TryEnd);
+        }
         self.emit(Op::Jump(top));
         self.patch(next);
         if is_await {
             // The last result.
             self.emit(Op::Pop);
+        } else if of {
+            self.emit(Op::TryEnd);
         }
         self.st().pins -= 1;
         self.emit(Op::Pop);
+        if let Some(g) = guard {
+            let done = self.emit(Op::Jump(0));
+            self.patch(g);
+            if is_await {
+                // [it exception]: whatever closing does, that's what is thrown.
+                self.emit(Op::Swap);
+                let g = self.emit(Op::TryStart(0));
+                self.emit(Op::AsyncIterClose);
+                self.emit(Op::Await);
+                self.emit(Op::TryEnd);
+                self.emit(Op::Pop);
+                self.emit(Op::Throw);
+                self.patch(g);
+                self.emit(Op::Pop);
+                self.emit(Op::Pop);
+                self.emit(Op::Throw);
+            } else {
+                self.emit(Op::IterCloseThrow);
+            }
+            self.patch(done);
+        }
         self.pop_ctx_breakable();
         Ok(())
     }
@@ -1996,7 +2162,12 @@ impl Compiler {
         let mut done2 = None;
         if let Some((param, cbody)) = catch {
             let finally_start = if fin.is_some() {
+                // (Not left on the stack under what the catch block may throw.)
+                let tmp = self.alloc_local();
+                self.emit(Op::PutLocal(tmp));
                 let s = self.emit(Op::TryStart(0));
+                self.emit(Op::GetLocal(tmp));
+                self.st().nlocals -= 1;
                 self.push_ctx(CtxKind::Try { finally: fin.clone(), active: true }, Vec::new());
                 Some(s)
             } else {
@@ -2214,6 +2385,16 @@ impl Compiler {
             }
             Expr::ArrayPat(items) => {
                 self.emit(Op::GetIter);
+                self.st().pins += 1;
+                // (Only names can't throw.)
+                let plain = items.iter().flatten().all(|x| match x {
+                    Expr::Rest(t) => matches!(**t, Expr::Ident(_)),
+                    x => matches!(x, Expr::Ident(_)),
+                });
+                let guard = (!plain).then(|| self.emit(Op::TryStart(0)));
+                if !plain {
+                    self.push_ctx(CtxKind::Try { finally: None, active: true }, Vec::new());
+                }
                 for it in items {
                     match it {
                         None => {
@@ -2230,7 +2411,18 @@ impl Compiler {
                         }
                     }
                 }
-                self.emit(Op::Pop);
+                self.st().pins -= 1;
+                if let Some(g) = guard {
+                    self.st().ctxs.pop();
+                    self.emit(Op::TryEnd);
+                    self.emit(Op::IterClose);
+                    let done = self.emit(Op::Jump(0));
+                    self.patch(g);
+                    self.emit(Op::IterCloseThrow);
+                    self.patch(done);
+                } else {
+                    self.emit(Op::IterClose);
+                }
                 Ok(())
             }
             Expr::ObjectPat(props) => {
@@ -2309,7 +2501,7 @@ impl Compiler {
             }
             None => {
                 let c = self.name_const(n);
-                let ic = self.ic2();
+                let ic = self.global_ic();
                 self.emit(if pop { Op::PutGlobal(c, ic) } else { Op::SetGlobal(c, ic) });
             }
         }
@@ -2360,7 +2552,7 @@ impl Compiler {
             }
             None => {
                 let c = self.name_const(n);
-                let ic = self.ic2();
+                let ic = self.global_ic();
                 self.emit(Op::GetGlobal(c, ic));
             }
         }
@@ -2475,7 +2667,7 @@ impl Compiler {
                 }
             }
             Expr::Object(props) => {
-                self.emit(Op::NewObject);
+                self.emit(Op::NewObject(props.len() as u32));
                 // Keys known to be new (no spread or computed key before them, no repeat)
                 // are appended without looking for them first.
                 let mut seen: Option<Vec<&str>> = Some(Vec::new());
@@ -2495,7 +2687,8 @@ impl Compiler {
                                     }
                                     _ => false,
                                 };
-                                self.emit(if fresh { Op::AddProp(c) } else { Op::InitProp(c) });
+                                let op = if fresh { Op::AddProp(c, self.ic()) } else { Op::InitProp(c) };
+                                self.emit(op);
                             }
                         }
                         Prop::Getter(Expr::Str(k), _) | Prop::Setter(Expr::Str(k), _) if seen.is_some() => {
@@ -2615,6 +2808,8 @@ impl Compiler {
                 }
             }
             Expr::New(callee, args) => {
+                // (Where the new object goes.)
+                self.emit(Op::Undef);
                 self.expr(callee)?;
                 let at = if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
                     self.spread_args(args)?;
@@ -2623,7 +2818,8 @@ impl Compiler {
                     for a in args {
                         self.expr(a)?;
                     }
-                    self.emit(Op::New(args.len() as u32))
+                    let ic = self.ic();
+                    self.emit(Op::New(args.len() as u32, ic))
                 };
                 let d = describe_callee(callee);
                 self.st().call_names.push((at as u32, d));
@@ -2644,26 +2840,34 @@ impl Compiler {
                     }
                 }
                 if *delegate {
-                    // yield* : yield each of the inner iterator's values.
-                    self.emit(Op::GetIter);
+                    // yield*: the inner iterator gets what this one is sent.
+                    let is_async = self.st().is_async;
+                    self.emit(if is_async { Op::GetAsyncIter } else { Op::GetIter });
+                    self.emit(Op::Undef);
+                    self.emit(Op::False);
                     let top = self.here();
-                    let next = self.emit(Op::IterNext(0));
-                    self.emit(Op::Yield);
+                    self.emit(Op::DelegateCall);
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
+                    let exit = self.emit(Op::DelegateDone(0));
+                    self.emit(Op::YieldFrom(!is_async));
+                    self.emit(Op::Jump(top));
+                    self.patch(exit);
                     let cont = self.emit(Op::JumpIfFalse(0));
-                    // return(): close the inner iterator, then return from here.
-                    self.emit(Op::Swap);
-                    self.emit(Op::IterClose);
                     self.ret()?;
                     self.patch(cont);
-                    self.emit(Op::Pop);
-                    self.emit(Op::Jump(top));
-                    self.patch(next);
-                    self.emit(Op::Pop);
-                    self.emit(Op::Undef);
                 } else {
+                    let is_async = self.st().is_async;
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::Yield);
                     // Resumed by return(): leave through any finally blocks.
                     let cont = self.emit(Op::JumpIfFalse(0));
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
                     self.ret()?;
                     self.patch(cont);
                 }
@@ -2770,6 +2974,12 @@ impl Compiler {
                                 }
                             }
                         }
+                    }
+                    // (A call's result: `this` goes under it after, as the chain may leave from inside it.)
+                    other @ Expr::Call(..) => {
+                        self.chain_part(other, exits)?;
+                        self.emit(Op::Undef);
+                        self.emit(Op::Swap);
                     }
                     other => {
                         self.emit(Op::Undef);
@@ -3283,29 +3493,43 @@ fn collect_funcs_expr(e: &Expr, out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<R
 
 fn finish(st: FnState, name: Option<Rc<str>>, nparams: u32, method: bool, class_ctor: bool, line: u32, url: Option<Rc<str>>) -> Code {
     let has_env = st.top == Top::Module || !st.captured.is_empty();
+    let none: Rc<str> = "".into();
+    let names: Vec<Rc<str>> = st.consts.iter().map(|c| if let Value::Str(s) = c { s.rc() } else { none.clone() }).collect();
+    let mut call_names = st.call_names;
+    let fused = crate::fuse::run(st.ops, &st.consts, &names, &mut call_names, st.max_locals);
     // VOLANT_OPS=1 prints each function's instructions as it's compiled (for tuning).
     thread_local!(static SHOW: bool = std::env::var_os("VOLANT_OPS").is_some());
     if SHOW.with(|s| *s) {
-        eprintln!("== {} ({} locals, env {has_env})", name.as_deref().unwrap_or("<anonymous>"), st.max_locals);
-        for (k, op) in st.ops.iter().enumerate() {
+        eprintln!("== {} ({} locals, env {has_env})", name.as_deref().unwrap_or("<anonymous>"), fused.nslots);
+        for (k, op) in fused.ops.iter().enumerate() {
             eprintln!("{k:5} {op:?}");
         }
     }
     Code {
         has_env,
         url,
-        call_names: st.call_names,
+        call_names,
         name,
-        ops: st.ops,
-        consts: st.consts,
+        ops: fused.ops,
         funcs: st.funcs,
-        ics: (0..st.nics).map(|_| Cell::new(u32::MAX)).collect(),
-        nlocals: st.max_locals,
+        names,
+        consts: st.consts,
+        ics: Default::default(),
+        nics: st.nics,
+        global_ics: Default::default(),
+        nglobal_ics: st.nglobal_ics,
+        nlocals: fused.nslots,
+        nargs: fused.nargs,
+        keeps_args: fused.keeps_args,
+        max_stack: fused.max_stack,
+        direct: !st.is_gen && !st.is_async,
+        sloppy_this: !st.strict && !st.arrow,
         env_size: if has_env { st.fn_env_slots.max(st.scopes.first().map(|s| s.env_slots).unwrap_or(0)) } else { 0 },
         nparams,
         arrow: st.arrow,
         is_async: st.is_async,
         is_gen: st.is_gen,
+        ready: st.ready,
         strict: st.strict,
         method,
         class_ctor,

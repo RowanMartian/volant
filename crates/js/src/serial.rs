@@ -278,7 +278,7 @@ impl<'a> Reader<'a> {
                 let e = i.obj(Kind::Error);
                 if let (Value::Obj(o), Some(Slot::Data(c))) = (&e, ctor) {
                     if let Value::Obj(p) = i.get(&c, "prototype")? {
-                        o.borrow_mut().proto = Some(p);
+                        o.borrow_mut().set_proto(Some(p));
                     }
                 }
                 i.set(&e, "message", Value::Str(message.into()))?;

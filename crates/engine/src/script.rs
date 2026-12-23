@@ -489,9 +489,9 @@ pub struct State {
     wrappers: HashMap<NodeId, Value>,
     styles: HashMap<NodeId, Value>,
     datasets: HashMap<NodeId, Value>,
-    /// What `flush` last wrote back from each style / dataset object: the
-    /// object's address and its write count, so untouched ones are skipped.
-    flushed: HashMap<(NodeId, bool), (usize, u32)>,
+    /// The style (false) and dataset (true) objects by the numbers they're watched under,
+    /// so `flush` writes back just those that changed.
+    tracked: HashMap<u32, (NodeId, bool)>,
     handlers: HashMap<(NodeId, String), Value>,
     pub focus: Option<NodeId>,
     /// Where the caret is in the focused field (characters from the start).
@@ -535,6 +535,8 @@ pub struct State {
     /// document's generation then, and the event timers of transitions under way.
     trans_seen: HashMap<NodeId, Vec<(&'static str, String)>>,
     trans_gen: u64,
+    /// Time spent looking for them in the current second.
+    trans_spent: (std::time::Instant, std::time::Duration),
     trans_running: HashMap<(NodeId, &'static str), Vec<u32>>,
     /// The CSS animations each element runs (by name), when last looked at, and
     /// the timers of each one's events still to come.
@@ -673,7 +675,9 @@ fn html_child(dom: &Dom, doc: NodeId, tags: &[&str]) -> Option<NodeId> {
 struct Computed {
     generation: u64,
     cascade: Rc<style::Cascade>,
-    memo: HashMap<NodeId, style::Style>,
+    memo: style::Memo,
+    /// The elements shown that may have a transition or an animation, once looked for.
+    moving: Option<Rc<Vec<(NodeId, Rc<style::Style>)>>>,
 }
 
 type S = Rc<RefCell<State>>;
@@ -1889,7 +1893,7 @@ fn wrap(i: &Interp, st: &S, id: NodeId) -> Value {
     let proto = proto_for(st, id);
     let o = i.obj(Kind::Plain);
     if let Value::Obj(oo) = &o {
-        oo.borrow_mut().proto = Some(proto);
+        oo.borrow_mut().set_proto(Some(proto));
         oo.borrow_mut().set_own("\0node", Value::Num(id as f64));
     }
     st.borrow_mut().wrappers.insert(id, o.clone());
@@ -1907,7 +1911,7 @@ fn wrap_list(i: &Interp, st: &S, ids: Vec<NodeId>) -> Value {
     let items = ids.into_iter().map(|id| wrap(i, st, id)).collect();
     let arr = i.array(items);
     if let (Value::Obj(o), Some(p)) = (&arr, st.borrow().protos.as_ref().map(|p| p.node_list.clone())) {
-        o.borrow_mut().proto = Some(p);
+        o.borrow_mut().set_proto(Some(p));
     }
     arr
 }
@@ -2160,12 +2164,11 @@ fn changed(st: &S) {
     s.generation += 1;
 }
 
-/// Writes `el.style` and `el.dataset` objects back into the attributes.
-/// Whether a style (`data` false) or dataset object changed since the last
-/// flush wrote it back; records it as seen.
-fn unflushed(s: &mut State, id: NodeId, data: bool, o: &Obj) -> bool {
-    let mark = (Rc::as_ptr(o) as *const u8 as usize, o.borrow().writes);
-    s.flushed.insert((id, data), mark) != Some(mark)
+/// Has `flush` write an element's style object (`data` false) or dataset back.
+fn watch(s: &mut State, id: NodeId, data: bool, v: &Value) {
+    if let Value::Obj(o) = v {
+        s.tracked.insert(o.borrow_mut().watch(), (id, data));
+    }
 }
 
 /// Whether an element's style object gives `name` (in kebab case) the important priority.
@@ -2214,12 +2217,21 @@ fn set_important(o: &Obj, name: &str, on: bool) {
     }
 }
 
+/// Writes `el.style` and `el.dataset` objects back into the attributes.
 fn flush(i: &mut Interp, st: &S) {
-    let styles: Vec<(NodeId, Value)> = {
+    let (mut styles, mut sets) = (Vec::new(), Vec::new());
+    {
         let s = &mut *st.borrow_mut();
-        let all: Vec<(NodeId, Value)> = s.styles.iter().map(|(k, v)| (*k, v.clone())).collect();
-        all.into_iter().filter(|(id, v)| matches!(v, Value::Obj(o) if unflushed(s, *id, false, o))).collect()
-    };
+        for n in volant_js::object::take_written(|n| s.tracked.contains_key(&n)) {
+            let (id, data) = s.tracked[&n];
+            let now = if data { s.datasets.get(&id) } else { s.styles.get(&id) };
+            match now {
+                Some(v @ Value::Obj(o)) if o.borrow().watched() == n => (if data { &mut sets } else { &mut styles }).push((id, v.clone())),
+                // (The attribute was set since, and the element has a new one.)
+                _ => _ = s.tracked.remove(&n),
+            }
+        }
+    }
     for (id, obj) in styles {
         let Value::Obj(o) = &obj else { continue };
         let keys = style_keys(o);
@@ -2249,11 +2261,6 @@ fn flush(i: &mut Interp, st: &S) {
             s.generation += 1;
         }
     }
-    let sets: Vec<(NodeId, Value)> = {
-        let s = &mut *st.borrow_mut();
-        let all: Vec<(NodeId, Value)> = s.datasets.iter().map(|(k, v)| (*k, v.clone())).collect();
-        all.into_iter().filter(|(id, v)| matches!(v, Value::Obj(o) if unflushed(s, *id, true, o))).collect()
-    };
     for (id, obj) in sets {
         let Value::Obj(o) = &obj else { continue };
         let keys = o.borrow().own_keys();
@@ -2318,7 +2325,7 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
     let proto = own.or_else(|| st.borrow().protos.as_ref().map(|p| p.event.clone()));
     if let Value::Obj(o) = &e {
         let mut b = o.borrow_mut();
-        b.proto = proto;
+        b.set_proto(proto);
         b.set_own("type", str_val(ty));
         b.set_own("bubbles", Value::Bool(bubbles));
         b.set_own("cancelable", Value::Bool(cancelable));
@@ -2702,6 +2709,10 @@ fn script_source(st: &S, id: NodeId) -> Result<(String, String), String> {
     match src {
         // (`src=""` isn't the page itself.)
         Some(_) if st.borrow().dom.attr(id, "src").is_some_and(|x| x.trim().is_empty()) => Err("a script's src is empty".into()),
+        Some(abs) if abs.starts_with("blob:") => {
+            let text = st.borrow().loader.blobs.borrow().get(&abs).cloned();
+            text.map(|t| (t, abs.clone())).ok_or_else(|| format!("couldn't load {abs}"))
+        }
         Some(abs) => match host.get_as(&abs, &url, Dest::Script) {
             Some(r) if r.success() => Ok((decode_text(&r.body, &r.content_type), abs)),
             _ => Err(format!("couldn't load {abs}")),
@@ -2769,6 +2780,8 @@ pub struct PageLoader {
     page: String,
     /// (specifier or prefix ending in '/', absolute URL), from `<script type="importmap">`.
     imports: RefCell<Vec<(String, String)>>,
+    /// What the page's `blob:` URLs hold that could be scripts.
+    blobs: RefCell<HashMap<String, String>>,
 }
 
 impl PageLoader {
@@ -2802,9 +2815,14 @@ impl volant_js::module::Loader for PageLoader {
         if let Some((k, target)) = prefix {
             return format!("{target}{}", &spec[k.len()..]);
         }
+        if spec.starts_with("blob:") {
+            return spec.to_string();
+        }
         let relative = spec.starts_with('/') || spec.starts_with("./") || spec.starts_with("../");
         if relative || spec.contains("://") {
             resolve_url(base, spec)
+        } else if spec.starts_with("data:") {
+            spec.to_string()
         } else {
             format!("bare:{spec}") // a bare name no import map maps: it fails to load
         }
@@ -2812,6 +2830,12 @@ impl volant_js::module::Loader for PageLoader {
     fn load(&self, url: &str) -> Result<String, String> {
         if url.starts_with("bare:") {
             return Err("bare module names need an import map".into());
+        }
+        if url.starts_with("blob:") {
+            return self.blobs.borrow().get(url).cloned().ok_or_else(|| "a blob: URL that's gone".into());
+        }
+        if url.starts_with("data:") {
+            return volant_core::base64::data_url(url).map(|(_, b)| decode_text(&b, "")).ok_or_else(|| "a broken data: URL".into());
         }
         match self.host.get_as(url, &self.page, Dest::Script) {
             Some(r) if r.success() => Ok(decode_text(&r.body, "")),
@@ -3549,7 +3573,7 @@ fn install(i: &mut Interp, st: &S) {
     let mk = |i: &Interp, proto: Option<Obj>| -> Obj {
         let o = i.obj(Kind::Plain);
         let Value::Obj(o) = o else { unreachable!() };
-        o.borrow_mut().proto = proto;
+        o.borrow_mut().set_proto(proto);
         o
     };
     let node = mk(i, Some(i.object_proto.clone()));
@@ -3694,7 +3718,7 @@ fn install(i: &mut Interp, st: &S) {
     ctor(i, "ShadowRoot", &shadow_root);
     shadow_root.borrow_mut().set_own("\0@toStringTag", str_val("ShadowRoot"));
     // Event handler properties (`el.onclick = f`), on HTMLElement's prototype as in browsers.
-    for ev in EVENT_HANDLERS {
+    for (ev, everywhere) in EVENT_HANDLERS.iter().map(|e| (e, true)).chain(DOCUMENT_HANDLERS.iter().map(|e| (e, false))) {
         let key = format!("\0on{ev}");
         let k2 = key.clone();
         let st2 = st.clone();
@@ -3723,8 +3747,15 @@ fn install(i: &mut Interp, st: &S) {
             }
             Ok(Value::Undefined)
         });
-        html_element.borrow_mut().set_slot(&format!("on{ev}"), Slot::accessor(Some(get.clone()), Some(set.clone())));
+        if everywhere {
+            for proto in [&html_element, &svg, &mathml] {
+                proto.borrow_mut().set_slot(&format!("on{ev}"), Slot::accessor(Some(get.clone()), Some(set.clone())));
+            }
+        }
         html_document.borrow_mut().set_slot(&format!("on{ev}"), Slot::accessor(Some(get), Some(set)));
+        if !everywhere {
+            continue;
+        }
         // On window they're plain properties, so `onload = f` works as a global too.
         let mut g = i.realms[0].0.borrow_mut();
         if g.get_own(&format!("on{ev}")).is_none() {
@@ -4860,7 +4891,7 @@ fn install(i: &mut Interp, st: &S) {
         let proto = st.borrow().protos.as_ref().map(|p| p.class_list.clone());
         let o = i.obj(Kind::Plain);
         if let Value::Obj(oo) = &o {
-            oo.borrow_mut().proto = proto;
+            oo.borrow_mut().set_proto(proto);
             oo.borrow_mut().set_own("\0node", Value::Num(id as f64));
             oo.borrow_mut().set_own("\0attr", str_val(attr));
         }
@@ -4983,6 +5014,31 @@ fn install(i: &mut Interp, st: &S) {
             Ok(volant_js::typed::new_bytes(i, t.as_bytes().to_vec()))
         });
         i.realms[0].0.borrow_mut().set_own("__encode", f);
+        // __pack / __unpack(format, bytes): gzip, deflate (zlib's) or deflate-raw
+        let f = i.native(|i, _t, a| {
+            let bytes = volant_js::typed::bytes_of(&arg(&a, 1)).unwrap_or_default();
+            let out = match &*i.to_str(&arg(&a, 0))? {
+                "gzip" => volant_core::deflate::gzip(&bytes),
+                "deflate" => volant_core::deflate::zlib(&bytes),
+                _ => volant_core::deflate::deflate(&bytes),
+            };
+            Ok(volant_js::typed::new_bytes(i, out))
+        });
+        i.realms[0].0.borrow_mut().set_own("__pack", f);
+        let f = i.native(|i, _t, a| {
+            const LIMIT: usize = 1 << 30;
+            let bytes = volant_js::typed::bytes_of(&arg(&a, 1)).unwrap_or_default();
+            let out = match &*i.to_str(&arg(&a, 0))? {
+                "gzip" => volant_core::deflate::gunzip(&bytes, LIMIT),
+                "deflate" => volant_core::deflate::unzlib(&bytes, LIMIT),
+                _ => volant_core::deflate::inflate_counted(&bytes, LIMIT).and_then(|(out, used)| if used == bytes.len() { Ok(out) } else { Err(volant_core::deflate::Error::Corrupt) }),
+            };
+            match out {
+                Ok(out) => Ok(volant_js::typed::new_bytes(i, out)),
+                Err(_) => i.throw("TypeError", "The compressed data was not valid"),
+            }
+        });
+        i.realms[0].0.borrow_mut().set_own("__unpack", f);
     }
     {
         // Web Crypto natives: the system's randomness and the SHA digests.
@@ -5213,7 +5269,7 @@ fn install(i: &mut Interp, st: &S) {
         let proto = st.borrow().protos.as_ref().map(|p| p.style.clone());
         let o = i.obj(Kind::Plain);
         if let Value::Obj(oo) = &o {
-            oo.borrow_mut().proto = proto;
+            oo.borrow_mut().set_proto(proto);
             for d in decls {
                 if d.important {
                     set_important(oo, &d.name, true);
@@ -5221,7 +5277,11 @@ fn install(i: &mut Interp, st: &S) {
                 oo.borrow_mut().set_own(&style_slot(&camel(&d.name)), str_val(&d.value));
             }
         }
-        st.borrow_mut().styles.insert(id, o.clone());
+        {
+            let mut s = st.borrow_mut();
+            watch(&mut s, id, false, &o);
+            s.styles.insert(id, o.clone());
+        }
         Ok(o)
     });
     def(i, &style_p, "setProperty", |i, t, a| {
@@ -5350,7 +5410,11 @@ fn install(i: &mut Interp, st: &S) {
         for (k, v) in pairs {
             i.set(&o, &k, str_val(&v))?;
         }
-        st.borrow_mut().datasets.insert(id, o.clone());
+        {
+            let mut s = st.borrow_mut();
+            watch(&mut s, id, true, &o);
+            s.datasets.insert(id, o.clone());
+        }
         Ok(o)
     });
     // Form controls.
@@ -5574,7 +5638,7 @@ fn install(i: &mut Interp, st: &S) {
         };
         let o = i.obj(Kind::Plain);
         if let (Value::Obj(oo), Some(p)) = (&o, proto) {
-            oo.borrow_mut().proto = Some(p);
+            oo.borrow_mut().set_proto(Some(p));
         }
         for (k, v) in [("x", x), ("y", y), ("left", x), ("top", y), ("width", w), ("height", h), ("right", x + w), ("bottom", y + h)] {
             if let Value::Obj(oo) = &o {
@@ -6451,6 +6515,22 @@ fn install(i: &mut Interp, st: &S) {
         Ok(Value::Bool(i.waiting(|| load_font(&st2, &family, weight, italic, &sources, &url))))
     });
     hook(i, "__fontload", f);
+    // A blob: URL's text, for scripts and modules at it; without one, it's gone.
+    let s = st.clone();
+    let f = i.native(move |i, _t, a| {
+        let url = i.to_str(&arg(&a, 0))?.to_string();
+        let text = match arg(&a, 1) {
+            Value::Str(t) => Some(t.to_string()),
+            _ => None,
+        };
+        let loader = s.borrow().loader.clone();
+        match text {
+            Some(t) => loader.blobs.borrow_mut().insert(url, t),
+            None => loader.blobs.borrow_mut().remove(&url),
+        };
+        Ok(Value::Undefined)
+    });
+    hook(i, "__blobscript", f);
     let st2 = st.clone();
     let f = i.native(move |i, _t, a| {
         // __picture(bytes, type): decodes a picture's bytes to [width, height, straight RGBA], or null
@@ -6764,6 +6844,13 @@ const ELEMENT_INTERFACES: &[(&str, &[&str], &str)] = &[
     ("SVGSymbolElement", &["symbol"], "svg"), ("SVGDefsElement", &["defs"], "svg-graphics"), ("SVGStopElement", &["stop"], "svg"),
     ("SVGLinearGradientElement", &["lineargradient", "linearGradient"], "svg"), ("SVGRadialGradientElement", &["radialgradient", "radialGradient"], "svg"),
     ("SVGClipPathElement", &["clippath", "clipPath"], "svg"), ("SVGMaskElement", &["mask"], "svg"), ("SVGTitleElement", &["title-svg-unused"], "svg"),
+    ("SVGAElement", &["a"], "svg-graphics"), ("SVGTSpanElement", &["tspan"], "svg-graphics"), ("SVGTextPathElement", &["textpath", "textPath"], "svg-graphics"),
+    ("SVGForeignObjectElement", &["foreignobject", "foreignObject"], "svg-graphics"), ("SVGSwitchElement", &["switch"], "svg-graphics"),
+    ("SVGFilterElement", &["filter"], "svg"), ("SVGMarkerElement", &["marker"], "svg"), ("SVGPatternElement", &["pattern"], "svg"),
+    ("SVGAnimateElement", &["animate"], "svg"), ("SVGAnimateMotionElement", &["animatemotion", "animateMotion"], "svg"),
+    ("SVGAnimateTransformElement", &["animatetransform", "animateTransform"], "svg"), ("SVGSetElement", &["set"], "svg"), ("SVGMPathElement", &["mpath"], "svg"),
+    ("SVGStyleElement", &["style"], "svg"), ("SVGScriptElement", &["script"], "svg"), ("SVGDescElement", &["desc"], "svg"),
+    ("SVGMetadataElement", &["metadata"], "svg"), ("SVGViewElement", &["view"], "svg"),
 ];
 
 /// HTML elements whose interface is HTMLElement itself.
@@ -6780,7 +6867,14 @@ const EVENT_HANDLERS: &[&str] = &[
     "mouseout", "mouseover", "mouseup", "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave",
     "reset", "resize", "scroll", "select", "submit", "toggle", "wheel", "animationend", "transitionend",
     "loadstart", "loadeddata", "loadedmetadata", "canplay", "play", "pause", "ended", "timeupdate", "volumechange", "beforeinput", "copy", "cut", "paste",
+    "animationcancel", "animationiteration", "animationstart", "transitioncancel", "transitionrun", "transitionstart", "webkitanimationend",
+    "webkitanimationiteration", "webkitanimationstart", "webkittransitionend", "auxclick", "beforematch", "beforetoggle", "canplaythrough", "command", "cuechange",
+    "durationchange", "emptied", "formdata", "fullscreenchange", "fullscreenerror", "gotpointercapture", "lostpointercapture", "mousewheel", "playing", "progress",
+    "ratechange", "scrollend", "securitypolicyviolation", "seeked", "seeking", "selectionchange", "selectstart", "slotchange", "stalled", "suspend", "waiting",
 ];
+
+/// Events with an `on…` property on Document's prototype alone.
+const DOCUMENT_HANDLERS: &[&str] = &["readystatechange", "visibilitychange", "pointerlockchange", "pointerlockerror", "freeze", "resume"];
 
 /// Whether `v` inherits from the window's `iface`.prototype.
 fn is_a(i: &Interp, v: &Value, iface: &str) -> bool {
@@ -6792,12 +6886,12 @@ fn is_a(i: &Interp, v: &Value, iface: &str) -> bool {
         _ => return false,
     };
     let Value::Obj(o) = v else { return false };
-    let mut at = o.borrow().proto.clone();
+    let mut at = o.borrow().proto().clone();
     while let Some(p) = at {
         if Rc::ptr_eq(&p, &proto) {
             return true;
         }
-        at = p.borrow().proto.clone();
+        at = p.borrow().proto().clone();
     }
     false
 }
@@ -7059,8 +7153,8 @@ fn geometry(st: &S) -> Rc<Geometry> {
     let styled = cascade.compute(&snap.dom);
     let fonts = s.fonts.clone();
     let page = match &fonts {
-        Some(f) => crate::layout::layout(&snap.dom, &styled, s.env.width, s.env.height, &**f, &crate::NoImages),
-        None => crate::layout::layout(&snap.dom, &styled, s.env.width, s.env.height, &crate::ApproxFonts, &crate::NoImages),
+        Some(f) => crate::layout::measure(&snap.dom, &styled, s.env.width, s.env.height, &**f, &crate::NoImages),
+        None => crate::layout::measure(&snap.dom, &styled, s.env.width, s.env.height, &crate::ApproxFonts, &crate::NoImages),
     };
     let mut own: HashMap<NodeId, [f32; 4]> = HashMap::new();
     let mut inner: HashMap<NodeId, [f32; 4]> = HashMap::new();
@@ -7171,7 +7265,7 @@ fn offset_parent(st: &S, id: NodeId) -> Option<NodeId> {
 /// boxes and table rows break lines, cells are tab-separated, replaced
 /// elements count as content, and `text-transform` applies. An element that
 /// isn't rendered itself gives its `textContent`.
-fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> style::Style) -> String {
+fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> Rc<style::Style>) -> String {
     use style::{Display, Float, Position, Space, Transform};
     // A frame's or a <noscript>'s content (raw text to the parser) is never rendered.
     if matches!(dom.tag(id), Some("iframe" | "noscript")) {
@@ -7210,7 +7304,7 @@ fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> style::Sty
     const REPLACED: &[&str] = &["img", "canvas", "video", "audio", "iframe", "embed", "object", "input", "textarea", "meter", "progress"];
     struct Walk<'a> {
         dom: &'a Dom,
-        style: &'a mut dyn FnMut(NodeId) -> style::Style,
+        style: &'a mut dyn FnMut(NodeId) -> Rc<style::Style>,
         out: Vec<Piece>,
     }
     impl Walk<'_> {
@@ -7269,7 +7363,7 @@ fn inner_text(dom: &Dom, id: NodeId, style: &mut dyn FnMut(NodeId) -> style::Sty
             let tag = dom.tag(n).unwrap_or("").to_ascii_lowercase();
             // Options render as blocks (the engine draws <select> natively, so hides them).
             if matches!(tag.as_str(), "option" | "optgroup") && s.display == Display::None {
-                s.display = Display::Block;
+                Rc::make_mut(&mut s).display = Display::Block;
             }
             // <rp> doesn't render unless made a block; <noscript> holds raw text.
             if (tag == "rp" && s.display == Display::Inline) || tag == "noscript" {
@@ -7500,41 +7594,32 @@ fn scan_transitions(i: &mut Interp, st: &S) {
             return;
         }
     }
+    // Each look works out every element's style: no more than a fifth of the time goes on that
+    // (a change missed now is seen at the next look).
+    let started = std::time::Instant::now();
+    {
+        let mut s = st.borrow_mut();
+        if started.duration_since(s.trans_spent.0) > std::time::Duration::from_secs(1) {
+            s.trans_spent = (started, std::time::Duration::ZERO);
+        }
+        if s.trans_spent.1 > std::time::Duration::from_millis(200) {
+            return;
+        }
+    }
+    look_for_transitions(i, st);
+    st.borrow_mut().trans_spent.1 += started.elapsed();
+}
+
+fn look_for_transitions(i: &mut Interp, st: &S) {
     let gen = st.borrow().generation;
     st.borrow_mut().trans_gen = gen;
-    let any = {
-        let mut s = st.borrow_mut();
-        let inline = s.dom.nodes.iter().any(|n| matches!(&n.data, Data::Element { attrs, .. } if attrs.iter().any(|(k, v)| &**k == "style" && v.contains("transition"))));
-        inline || cascade_of(&mut s, ROOT, &[]).transitions
-    };
-    if !any {
-        st.borrow_mut().trans_seen.clear();
-        return;
-    }
-    type Seen = Vec<(NodeId, Vec<(&'static str, String)>, Rc<style::Transitions>)>;
-    let now: Seen = with_styles(st, ROOT, |dom, style| {
-        let mut out = Vec::new();
-        let mut stack = vec![ROOT];
-        while let Some(n) = stack.pop() {
-            if n != ROOT {
-                let s = style(n);
-                if s.display == style::Display::None {
-                    continue;
-                }
-                if let Some(t) = s.transitions.clone().filter(|t| t.durations.iter().chain(&t.delays).any(|d| *d > 0.0)) {
-                    let vals = TRANSITIONABLE.iter().filter(|p| t.of(p).is_some()).filter_map(|p| computed_value(&s, p).map(|v| (*p, v))).collect();
-                    out.push((n, vals, t));
-                }
-            }
-            for &c in dom.children(n).iter().rev() {
-                if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
-                    stack.push(c);
-                }
-            }
+    let mut now: Vec<(NodeId, Vec<(&'static str, String)>, Rc<style::Transitions>)> = Vec::new();
+    for (n, s) in moving(st).iter() {
+        if let Some(t) = s.transitions.clone().filter(|t| t.durations.iter().chain(&t.delays).any(|d| *d > 0.0)) {
+            let vals = TRANSITIONABLE.iter().filter(|p| t.of(p).is_some()).filter_map(|p| computed_value(s, p).map(|v| (*p, v))).collect();
+            now.push((*n, vals, t));
         }
-        out
-    })
-    .unwrap_or_default();
+    }
     let prev = std::mem::take(&mut st.borrow_mut().trans_seen);
     let mut changes = Vec::new();
     for (n, vals, t) in &now {
@@ -7660,31 +7745,16 @@ fn css_animations(st: &S, keyframes: &std::collections::HashSet<String>) -> Runs
     if keyframes.is_empty() {
         return Vec::new();
     }
-    with_styles(st, ROOT, |dom, style| {
-        let mut out = Vec::new();
-        let mut stack = vec![ROOT];
-        while let Some(n) = stack.pop() {
-            if n != ROOT {
-                let s = style(n);
-                if s.display == style::Display::None {
-                    continue;
-                }
-                if let Some(a) = &s.animations {
-                    let runs: Vec<_> = a.each().into_iter().filter(|a| keyframes.contains(a.name)).map(|a| (a.name.to_string(), a.duration, a.delay, a.count, a.paused)).collect();
-                    if !runs.is_empty() {
-                        out.push((n, runs));
-                    }
-                }
-            }
-            for &c in dom.children(n).iter().rev() {
-                if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
-                    stack.push(c);
-                }
+    let mut out = Vec::new();
+    for (n, s) in moving(st).iter() {
+        if let Some(a) = &s.animations {
+            let runs: Vec<_> = a.each().into_iter().filter(|a| keyframes.contains(a.name)).map(|a| (a.name.to_string(), a.duration, a.delay, a.count, a.paused)).collect();
+            if !runs.is_empty() {
+                out.push((*n, runs));
             }
         }
-        out
-    })
-    .unwrap_or_default()
+    }
+    out
 }
 
 fn animation_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, name: &str, elapsed: f32) {
@@ -7712,6 +7782,37 @@ fn transition_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, prop: &str, ela
 
 fn computed(st: &S, id: NodeId, prop: &str) -> String {
     with_styles(st, id, |dom, style| if (id as usize) < dom.nodes.len() { computed_value(&style(id), prop).unwrap_or_default() } else { String::new() }).unwrap_or_default()
+}
+
+/// The document's elements that may have a transition or an animation, with their styles,
+/// less those in `display: none`.
+fn moving(st: &S) -> Rc<Vec<(NodeId, Rc<style::Style>)>> {
+    with_computed(st, ROOT, |dom, c| {
+        if let Some(m) = &c.moving {
+            return m.clone();
+        }
+        let (cascade, memo) = (c.cascade.clone(), &mut c.memo);
+        let mut out = Vec::new();
+        let mut stack = vec![ROOT];
+        while let Some(n) = stack.pop() {
+            if n != ROOT && cascade.may_move(dom, n, memo) {
+                let s = cascade.style_of(dom, n, memo);
+                let (mut at, mut hidden) = (n, s.display == style::Display::None);
+                while !hidden && dom.parent(at) != at {
+                    at = dom.parent(at);
+                    hidden = dom.tag(at).is_some() && cascade.style_of(dom, at, memo).display == style::Display::None;
+                }
+                if !hidden {
+                    out.push((n, s));
+                }
+            }
+            stack.extend(dom.children(n).iter().rev().copied().filter(|&c| matches!(dom.nodes[c as usize].data, Data::Element { .. })));
+        }
+        let out = Rc::new(out);
+        c.moving = Some(out.clone());
+        out
+    })
+    .unwrap_or_default()
 }
 
 /// Runs `f` with the document and a function from element to computed style
@@ -7785,22 +7886,26 @@ fn cascade_of(s: &mut State, root: NodeId, scoped: &[(String, u32)]) -> Rc<style
 }
 
 /// Styles come from the sheets of the document `of` is in.
-fn with_styles<R>(st: &S, of: NodeId, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId) -> style::Style) -> R) -> Option<R> {
+fn with_styles<R>(st: &S, of: NodeId, f: impl FnOnce(&Dom, &mut dyn FnMut(NodeId) -> Rc<style::Style>) -> R) -> Option<R> {
+    with_computed(st, of, |dom, c| {
+        let (cascade, memo) = (c.cascade.clone(), &mut c.memo);
+        f(dom, &mut |n: NodeId| cascade.style_of(dom, n, memo))
+    })
+}
+
+/// The same with all that's kept about the tree's styles.
+fn with_computed<R>(st: &S, of: NodeId, f: impl FnOnce(&Dom, &mut Computed) -> R) -> Option<R> {
     let mut s = st.borrow_mut();
     let generation = s.generation;
     let root = tree_root(&s.dom, of);
     if s.computed.get(&root).map(|c| c.generation) != Some(generation) {
         s.computed.retain(|_, c| c.generation == generation);
         let cascade = cascade_of(&mut s, root, &[]);
-        s.computed.insert(root, Computed { generation, cascade, memo: HashMap::new() });
+        s.computed.insert(root, Computed { generation, cascade, memo: style::Memo::default(), moving: None });
     }
     let state = &mut *s;
     let c = state.computed.get_mut(&root)?;
-    let cascade = c.cascade.clone();
-    let memo = &mut c.memo;
-    let dom = &state.dom;
-    let mut style = |n: NodeId| cascade.style_of(dom, n, memo);
-    Some(f(dom, &mut style))
+    Some(f(&state.dom, c))
 }
 
 /// A property's computed value as `getComputedStyle` gives it (None for
@@ -8168,6 +8273,8 @@ pub struct Runtime {
 }
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// The rest of the DOM's interfaces, over what the prelude sets up.
+const INTERFACES: &str = include_str!("interfaces.js");
 
 impl Runtime {
     /// Parses `html` (keeping scripts) and sets up the page's JavaScript world; runs nothing yet.
@@ -8222,7 +8329,7 @@ impl Runtime {
             wrappers: HashMap::new(),
             styles: HashMap::new(),
             datasets: HashMap::new(),
-            flushed: HashMap::new(),
+            tracked: HashMap::new(),
             handlers: HashMap::new(),
             focus: None,
             navigate: None,
@@ -8241,13 +8348,14 @@ impl Runtime {
             ready: 3,
             scripting: true,
             ran: std::collections::HashSet::new(),
-            loader: Rc::new(PageLoader { host: host.clone(), page: url.to_string(), imports: RefCell::new(Vec::new()) }),
+            loader: Rc::new(PageLoader { host: host.clone(), page: url.to_string(), imports: RefCell::new(Vec::new()), blobs: RefCell::default() }),
             host: host.clone(),
             protos: None,
             generation: 1,
             computed: HashMap::new(),
             trans_seen: HashMap::new(),
             trans_gen: u64::MAX,
+            trans_spent: (std::time::Instant::now(), std::time::Duration::ZERO),
             trans_running: HashMap::new(),
             anim_seen: HashMap::new(),
             anim_gen: 0,
@@ -8292,7 +8400,7 @@ impl Runtime {
         interp.time_limit = if std::env::var_os("VOLANT_NO_TIME_LIMIT").is_some() { None } else { Some(TIME_LIMIT) };
         interp.reset_steps(BUDGET);
         interp.lax_define = true;
-        let ran = interp.run(PRELUDE);
+        let ran = interp.run(PRELUDE).and_then(|_| interp.run(INTERFACES));
         interp.lax_define = false;
         if let Err(e) = ran {
             interp.errors.push(format!("prelude: {e}"));

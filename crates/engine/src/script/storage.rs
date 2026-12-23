@@ -20,6 +20,7 @@ fn lock(s: &Site) -> MutexGuard<'_, SiteData> {
 }
 
 const IDB: &str = include_str!("../idb.js");
+const CACHES: &str = include_str!("../caches.js");
 
 pub(super) fn install(i: &mut Interp, st: &S, local: Site, session: Site) {
     let hook = |i: &mut Interp, name: &str, f: Value| i.realms[0].0.borrow_mut().set_slot(name, Slot::Data(f));
@@ -65,9 +66,9 @@ pub(super) fn install(i: &mut Interp, st: &S, local: Site, session: Site) {
         hook(i, name, f);
     }
     let f = i.native(move |i, _t, _a| {
-        // __idbLoad(): defines IndexedDB's API (when a script first asks for it)
+        // __idbLoad(): defines IndexedDB's and the Cache API (when a script first asks for one)
         i.lax_define = true;
-        let r = i.run(IDB);
+        let r = i.run(IDB).and_then(|_| i.run(CACHES));
         i.lax_define = false;
         match r {
             Ok(_) => Ok(Value::Undefined),

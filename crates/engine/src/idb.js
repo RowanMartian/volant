@@ -418,7 +418,7 @@
       })
       return req
     }
-    databases() { return new Promise(r => task(() => r(__idb('list').map(([name, version]) => ({ name, version: changing.has(name) ? changing.get(name) : version })).filter(d => d.version)))) }
+    databases() { return new Promise(r => task(() => r(__idb('list').filter(d => d[0][0] !== '\0').map(([name, version]) => ({ name, version: changing.has(name) ? changing.get(name) : version })).filter(d => d.version)))) }
     cmp(a, b) { needs(arguments.length, 2, "'cmp' on 'IDBFactory'"); return __idbCmp(toKey(a), toKey(b)) }
   }
 

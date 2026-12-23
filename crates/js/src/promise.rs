@@ -11,6 +11,7 @@
 //! Symbols are strings starting with `"\0@"`: hidden from property listings,
 //! reported as "symbol" by typeof, unique per call to `Symbol()`.
 
+use crate::vm::{table_iter, IterState, Part};
 use crate::interp::{Interp, Kind, Obj, Res, Slot, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -50,48 +51,41 @@ fn hidden(o: &Obj, k: &str) -> Option<Value> {
     }
 }
 
-/// The items an iterator made by [`make_iter`] still has (and exhausts it).
-pub fn iterator_rest(o: &Obj) -> Option<Vec<Value>> {
-    let items = hidden(o, "\0items")?;
-    let at = match hidden(o, "\0i") {
-        Some(Value::Num(n)) => n as usize,
-        _ => return None,
-    };
-    let Value::Obj(arr) = items else { return None };
-    let rest = match &arr.borrow().kind {
-        Kind::Array(a) => a.get(at..).map(|s| s.to_vec()).unwrap_or_default(),
-        _ => return None,
-    };
-    o.borrow_mut().set_own("\0i", Value::Num((at + rest.len()) as f64));
-    Some(rest)
-}
-
-/// A list iterator whose prototype is the `tag` one ("Map Iterator" and so
-/// on: same `next`, its own `Symbol.toStringTag`).
-pub fn make_iter_tagged(i: &Interp, items: Vec<Value>, tag: &str) -> Value {
-    let it = make_iter(i, items);
-    let proto = hidden(&i.list_iter_proto, &format!("\0{tag}"));
-    if let (Value::Obj(o), Some(Value::Obj(p))) = (&it, proto) {
-        o.borrow_mut().proto = Some(p);
+/// What an iterator of ours still has (and exhausts it).
+pub fn iterator_rest(i: &mut Interp, o: &Obj) -> Res<Option<Vec<Value>>> {
+    if !is_list_iter(o) {
+        return Ok(None);
     }
-    it
+    let it = Value::Obj(o.clone());
+    let mut rest = Vec::new();
+    while let Some(v) = i.iter_next(&it)? {
+        rest.push(v);
+    }
+    Ok(Some(rest))
 }
 
-/// One of our own list iterators (what `values()` and friends return).
-pub fn is_list_iter(o: &Obj) -> bool {
-    hidden(o, "\0items").is_some()
-}
-
-/// An iterator over `items` (what `values()`, `entries()` and friends return).
-pub fn make_iter(i: &Interp, items: Vec<Value>) -> Value {
-    let it = i.obj(Kind::Plain);
+/// An iterator scripts can hold, whose prototype is the `tag` one ("Map
+/// Iterator" and so on: same `next`, its own `Symbol.toStringTag`).
+pub fn make_iter_of(i: &Interp, state: IterState, tag: Option<&str>) -> Value {
+    let it = i.obj(Kind::Iter(state));
+    let proto = match tag.and_then(|t| hidden(&i.list_iter_proto, &format!("\0{t}"))) {
+        Some(Value::Obj(p)) => p,
+        _ => i.list_iter_proto.clone(),
+    };
     if let Value::Obj(o) = &it {
-        let mut b = o.borrow_mut();
-        b.proto = Some(i.list_iter_proto.clone());
-        b.set_own("\0items", i.array(items));
-        b.set_own("\0i", Value::Num(0.0));
+        o.borrow_mut().set_proto(Some(proto));
     }
     it
+}
+
+/// One of our own iterators (what `values()` and friends return).
+pub fn is_list_iter(o: &Obj) -> bool {
+    matches!(o.borrow().kind, Kind::Iter(_))
+}
+
+/// An iterator over `items`.
+pub fn make_iter(i: &Interp, items: Vec<Value>) -> Value {
+    make_iter_of(i, IterState::List(items, 0), None)
 }
 
 fn result(i: &Interp, value: Value, done: bool) -> Value {
@@ -420,35 +414,6 @@ fn global(i: &Interp, name: &str, v: Value) {
     i.global_obj.borrow_mut().set_own(name, v);
 }
 
-/// The next value of an iterator made by make_iter.
-fn next_item(i: &mut Interp, o: &Obj) -> Res<Value> {
-    let (Some(Value::Obj(items)), Some(Value::Num(at))) = (hidden(o, "\0items"), hidden(o, "\0i")) else {
-        return Ok(result(i, Value::Undefined, true));
-    };
-    let at = at as usize;
-    let item = match &items.borrow().kind {
-        Kind::Array(a) => a.get(at).cloned(),
-        _ => None,
-    };
-    match item {
-        Some(v) => {
-            o.borrow_mut().set_own("\0i", Value::Num((at + 1) as f64));
-            Ok(result(i, v, false))
-        }
-        None => Ok(result(i, Value::Undefined, true)),
-    }
-}
-
-fn is_async_gen(g: &Value) -> bool {
-    match g {
-        Value::Obj(o) => match &o.borrow().kind {
-            Kind::Generator(st) => st.borrow().is_async(),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
 /// What `Symbol(desc)` was described with ("Symbol.iterator" for the well-known ones).
 pub fn symbol_description(key: &str) -> Option<String> {
     let rest = key.strip_prefix("\0@")?;
@@ -529,10 +494,15 @@ pub fn install(i: &mut Interp) {
     // ---------------------------------------------------------- iterators
     let ip = i.iterator_proto.clone();
     let lp = i.list_iter_proto.clone();
-    lp.borrow_mut().proto = Some(ip.clone());
+    lp.borrow_mut().set_proto(Some(ip.clone()));
     def(i, &lp, "next", |i, t, _a| {
         let o = this_obj(i, &t)?;
-        next_item(i, &o)
+        if !is_list_iter(&o) {
+            return i.throw("TypeError", "next called on something that isn't one of these iterators");
+        }
+        let v = i.iter_next(&t)?;
+        let done = v.is_none();
+        Ok(result(i, v.unwrap_or(Value::Undefined), done))
     });
     lp.borrow_mut().set_hidden("\0@toStringTag", Value::Str("Array Iterator".into()));
     let next = match lp.borrow().get_own("next") {
@@ -568,75 +538,61 @@ pub fn install(i: &mut Interp) {
     // The helpers (map, filter, ..., Iterator.from) come from builtins'
     // install_iterator_helpers, once WeakMap exists.
     let gp = i.generator_proto.clone();
-    gp.borrow_mut().proto = Some(ip.clone());
-    // An async generator's methods return promises of what the sync steps give.
-    for (name, kind) in [("next", 0u8), ("throw", 1), ("return", 2)] {
-        def(i, &gp, name, move |i, t, a| {
-            let r = i.gen_resume(&t, kind, arg(&a, 0));
-            if !is_async_gen(&t) {
-                return r;
-            }
-            let (p, _) = i.new_promise();
-            match r {
-                Ok(v) => {
-                    // The value itself may be a promise (an awaited one): settle with it.
-                    let done = i.get(&v, "done")?;
-                    let value = i.get(&v, "value")?;
-                    let settled = i.promise_resolve(value);
-                    let wrap = i.native(move |i, _t, a| {
-                        let r = i.obj(Kind::Plain);
-                        if let Value::Obj(o) = &r {
-                            o.borrow_mut().set_own("value", arg(&a, 0));
-                            o.borrow_mut().set_own("done", done.clone());
-                        }
-                        Ok(r)
-                    });
-                    let d = i.then_promise(&settled, wrap, Value::Undefined);
-                    i.resolve_promise(&p, d);
-                }
-                Err(e) => i.reject_promise(&p, e),
-            }
-            Ok(p)
-        });
+    gp.borrow_mut().set_proto(Some(ip.clone()));
+    let agp = i.async_generator_proto.clone();
+    for (name, kind) in [("next", 0u8), ("return", 2), ("throw", 1)] {
+        def(i, &gp, name, move |i, t, a| i.gen_resume(&t, kind, arg(&a, 0)));
+        def(i, &agp, name, move |i, t, a| Ok(i.async_gen_call(&t, kind, arg(&a, 0))));
+        gp.borrow_mut().set_enumerable(name, false);
+        agp.borrow_mut().set_enumerable(name, false);
     }
-    def(i, &gp, "\0@asyncIterator", |_i, t, _a| Ok(t));
+    gp.borrow_mut().set_hidden("\0@toStringTag", Value::Str("Generator".into()));
+    agp.borrow_mut().set_hidden("\0@toStringTag", Value::Str("AsyncGenerator".into()));
+    let aip = i.obj(Kind::Plain);
+    if let Value::Obj(p) = &aip {
+        def(i, p, "\0@asyncIterator", |_i, t, _a| Ok(t));
+        agp.borrow_mut().set_proto(Some(p.clone()));
+    }
     // Built-in collections hand out iterators.
     let ap = i.array_proto.clone();
-    let array_values = i.native(|i, t, _a| {
-        let items = crate::builtins::items(i, &t)?;
-        Ok(make_iter(i, items))
-    });
+    // Over an array as it stands at each step; other things are read first.
+    fn over(i: &mut Interp, t: &Value, part: Part) -> Res<Value> {
+        if let Value::Obj(o) = t {
+            if matches!(o.borrow().kind, Kind::Array(_)) {
+                return Ok(make_iter_of(i, IterState::Array(o.clone(), 0, part), None));
+            }
+        }
+        let items = crate::builtins::items(i, t)?;
+        let list = i.array(items);
+        let Value::Obj(o) = &list else { unreachable!() };
+        Ok(make_iter_of(i, IterState::Array(o.clone(), 0, part), None))
+    }
+    let array_values = i.native(|i, t, _a| over(i, &t, Part::Values));
     if let Value::Obj(f) = &array_values {
         f.borrow_mut().set_hidden("name", Value::Str("values".into()));
         f.borrow_mut().set_hidden("length", Value::Num(0.0));
     }
     ap.borrow_mut().set_own(SYM_ITERATOR, array_values.clone());
     ap.borrow_mut().set_own("values", array_values);
-    def(i, &ap, "keys", |i, t, _a| {
-        let n = crate::builtins::items(i, &t)?.len();
-        Ok(make_iter(i, (0..n).map(|k| Value::Num(k as f64)).collect()))
-    });
-    def(i, &ap, "entries", |i, t, _a| {
-        let items = crate::builtins::items(i, &t)?;
-        let pairs = items.into_iter().enumerate().map(|(k, v)| i.array(vec![Value::Num(k as f64), v])).collect();
-        Ok(make_iter(i, pairs))
-    });
+    def(i, &ap, "keys", |i, t, _a| over(i, &t, Part::Keys));
+    def(i, &ap, "entries", |i, t, _a| over(i, &t, Part::Entries));
     let sp = i.string_proto.clone();
     def(i, &sp, SYM_ITERATOR, |i, t, _a| {
         let s = i.to_str(&t)?;
-        Ok(make_iter_tagged(i, s.chars().map(|c| Value::Str(c.to_string().into())).collect(), "String Iterator"))
+        Ok(make_iter_of(i, IterState::List(s.chars().map(|c| Value::Str(c.to_string().into())).collect(), 0), Some("String Iterator")))
     });
     for proto in [i.map_proto.clone(), i.set_proto.clone()] {
-        let tag = if Rc::ptr_eq(&proto, &i.map_proto) { "Map Iterator" } else { "Set Iterator" };
-        for name in ["keys", "values", "entries"] {
-            let old = match proto.borrow().get_own(name) {
-                Some(Slot::Data(v)) => v.clone(),
-                _ => continue,
-            };
-            def(i, &proto, name, move |i, t, a| {
-                let arr = i.call(&old, t, a)?;
-                let items = i.iterate(&arr)?;
-                Ok(make_iter_tagged(i, items, tag))
+        let map = Rc::ptr_eq(&proto, &i.map_proto);
+        for (name, part) in [("keys", Part::Keys), ("values", Part::Values), ("entries", Part::Entries)] {
+            def(i, &proto, name, move |i, t, _a| {
+                let state = match &t {
+                    Value::Obj(o) if matches!((&o.borrow().kind, map), (Kind::Map(_), true) | (Kind::Set(_), false)) => Some(o.clone()),
+                    _ => None,
+                };
+                match state.and_then(|o| table_iter(&o, part)) {
+                    Some(s) => Ok(make_iter_of(i, s, Some(if map { "Map Iterator" } else { "Set Iterator" }))),
+                    None => i.throw("TypeError", if map { "not a Map" } else { "not a Set" }),
+                }
             });
         }
         let entries = if Rc::ptr_eq(&proto, &i.map_proto) { "entries" } else { "values" };
@@ -765,77 +721,28 @@ pub fn install(i: &mut Interp) {
         Ok(o)
     });
     // all / allSettled / any / race
+    let then0 = match pp.borrow().get_own("then") {
+        Some(Slot::Data(v)) => v.clone(),
+        _ => Value::Undefined,
+    };
     for (name, mode) in [("all", 0), ("allSettled", 1), ("any", 2), ("race", 3)] {
+        let then0 = then0.clone();
         def(i, &po, name, move |i, t, a| {
-            if !i.is_intrinsic_promise(&t) && Interp::is_callable(&t) {
-                // A subclass: run the intrinsic combinator, then hand its
-                // outcome to a promise the subclass builds.
-                let (p, res, rej) = i.promise_capability(&t)?;
-                let inner = {
-                    let base = i.promise_ctor.clone();
-                    let f = i.get(&base, name)?;
-                    i.call(&f, base, a)?
-                };
-                i.then_promise(&inner, res, rej);
-                return Ok(p);
+            let own = matches!(t, Value::Obj(_)) && i.is_intrinsic_promise(&t);
+            if !matches!(t, Value::Obj(_)) {
+                return i.throw("TypeError", &format!("Promise.{name} called on a non-object"));
             }
-            let items = i.iterate(&arg(&a, 0))?;
-            let (out, _) = i.new_promise();
-            let n = items.len();
-            if n == 0 {
-                match mode {
-                    2 => {
-                        let e = i.error("AggregateError", "all promises were rejected");
-                        i.reject_promise(&out, e);
-                    }
-                    3 => {}
-                    _ => {
-                        let empty = i.array(Vec::new());
-                        i.resolve_promise(&out, empty);
-                    }
-                }
-                return Ok(out);
-            }
-            let results = Rc::new(RefCell::new(vec![Value::Undefined; n]));
-            let left = Rc::new(Cell::new(n));
-            for (k, item) in items.into_iter().enumerate() {
-                let p = i.promise_resolve(item);
-                let mk = |i: &mut Interp, ok: bool| {
-                    let (results, left, out) = (results.clone(), left.clone(), out.clone());
-                    i.native(move |i, _t, a| {
-                        let v = arg(&a, 0);
-                        match (mode, ok) {
-                            (3, true) => i.resolve_promise(&out, v),
-                            (3, false) | (0, false) => i.reject_promise(&out, v),
-                            (2, true) => i.resolve_promise(&out, v),
-                            _ => {
-                                let entry = if mode == 1 {
-                                    let o = i.obj(Kind::Plain);
-                                    i.set(&o, "status", Value::Str(if ok { "fulfilled" } else { "rejected" }.into()))?;
-                                    i.set(&o, if ok { "value" } else { "reason" }, v)?;
-                                    o
-                                } else {
-                                    v
-                                };
-                                results.borrow_mut()[k] = entry;
-                                left.set(left.get() - 1);
-                                if left.get() == 0 {
-                                    if mode == 2 {
-                                        let e = i.error("AggregateError", "all promises were rejected");
-                                        i.reject_promise(&out, e);
-                                    } else {
-                                        let arr = i.array(results.borrow().clone());
-                                        i.resolve_promise(&out, arr);
-                                    }
-                                }
-                            }
-                        }
-                        Ok(Value::Undefined)
-                    })
-                };
-                let on_ok = mk(i, true);
-                let on_err = mk(i, false);
-                i.then_promise(&p, on_ok, on_err);
+            let (out, res, rej) = if own {
+                let (p, _) = i.new_promise();
+                let (res, rej) = i.resolving_functions(&p);
+                (p, res, rej)
+            } else {
+                i.promise_capability(&t)?
+            };
+            let r = combine(i, &t, mode, &arg(&a, 0), &res, &rej, &then0);
+            // (What goes wrong on the way rejects it.)
+            if let Err(e) = r {
+                i.call(&rej, Value::Undefined, vec![e])?;
             }
             Ok(out)
         });
@@ -888,4 +795,86 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Undefined)
     });
     global(i, "queueMicrotask", micro);
+}
+
+/// The body of Promise.all (`mode` 0), allSettled (1), any (2) and race (3): each item through
+/// `ctor.resolve`, then its `then`, as it comes from the iterable; `res` and `rej` settle the
+/// promise they return. (`then0`: the built-in `then`.)
+fn combine(i: &mut Interp, ctor: &Value, mode: u8, from: &Value, res: &Value, rej: &Value, then0: &Value) -> Res<()> {
+    let resolve = i.get(ctor, "resolve")?;
+    if !Interp::is_callable(&resolve) {
+        return i.throw("TypeError", "the constructor's resolve is not a function");
+    }
+    let results: Rc<RefCell<Vec<Value>>> = Rc::default();
+    // (One more than there are, until the last has been seen.)
+    let left = Rc::new(Cell::new(1usize));
+    let finish = {
+        let (results, res, rej) = (results.clone(), res.clone(), rej.clone());
+        Rc::new(move |i: &mut Interp| -> Res<()> {
+            let all = i.array(results.borrow().clone());
+            if mode == 2 {
+                let e = i.error("AggregateError", "all promises were rejected");
+                if let Value::Obj(o) = &e {
+                    o.borrow_mut().set_hidden("errors", all);
+                }
+                i.call(&rej, Value::Undefined, vec![e])?;
+            } else {
+                i.call(&res, Value::Undefined, vec![all])?;
+            }
+            Ok(())
+        })
+    };
+    i.iterate_each(from, &mut |i, item| {
+        let p = i.call(&resolve, ctor.clone(), vec![item])?;
+        // (Whichever of a pair is called first counts.)
+        let done = Rc::new(Cell::new(false));
+        let collect = |i: &mut Interp, k: usize, ok: bool| {
+            let (results, left, finish, done) = (results.clone(), left.clone(), finish.clone(), done.clone());
+            i.native(move |i, _t, a| {
+                if done.replace(true) {
+                    return Ok(Value::Undefined);
+                }
+                let v = arg(&a, 0);
+                let entry = if mode == 1 {
+                    let o = i.obj(Kind::Plain);
+                    i.set(&o, "status", Value::Str(if ok { "fulfilled" } else { "rejected" }.into()))?;
+                    i.set(&o, if ok { "value" } else { "reason" }, v)?;
+                    o
+                } else {
+                    v
+                };
+                results.borrow_mut()[k] = entry;
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    finish(i)?;
+                }
+                Ok(Value::Undefined)
+            })
+        };
+        let k = results.borrow().len();
+        let (on_ok, on_err) = match mode {
+            0 => (collect(i, k, true), rej.clone()),
+            1 => (collect(i, k, true), collect(i, k, false)),
+            2 => (res.clone(), collect(i, k, false)),
+            _ => (res.clone(), rej.clone()),
+        };
+        if mode != 3 {
+            results.borrow_mut().push(Value::Undefined);
+            left.set(left.get() + 1);
+        }
+        let then = i.get(&p, "then")?;
+        if Interp::strict_eq(&then, then0) && i.is_intrinsic_promise(ctor) && pstate(&p).is_some() {
+            i.then_promise(&p, on_ok, on_err);
+        } else {
+            i.call(&then, p, vec![on_ok, on_err])?;
+        }
+        Ok(())
+    })?;
+    if mode != 3 {
+        left.set(left.get() - 1);
+        if left.get() == 0 {
+            finish(i)?;
+        }
+    }
+    Ok(())
 }

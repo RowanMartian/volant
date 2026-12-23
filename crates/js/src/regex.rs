@@ -4,12 +4,15 @@
 //! Supported: alternation, greedy and lazy quantifiers (`* + ? {n,m}`),
 //! capturing, non-capturing and named groups, back-references (`\1`,
 //! `\k<name>`), character classes with ranges and the `\d \w \s` escapes,
-//! anchors, word boundaries, lookahead and lookbehind, `\p{…}` for the common
-//! Unicode categories, and the flags `g i m s u y` (plus `d`, accepted).
+//! anchors, word boundaries, lookahead and lookbehind, `\p{…}` for Unicode's
+//! properties, and the flags `g i m s u y` (plus `d`, accepted).
 //! As in JavaScript, text is matched as UTF-16 units (positions are unit
 //! indexes); with the `u` flag a surrogate pair is read as one character.
 //! A step budget stops catastrophic backtracking: a pattern that runs out of
 //! steps simply doesn't match.
+
+use crate::props;
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 enum Node {
@@ -36,7 +39,7 @@ enum Item {
     Digit(bool),
     Word(bool),
     Space(bool),
-    Prop(String, bool),
+    Prop(Rc<props::Set>, bool),
 }
 
 #[derive(Debug)]
@@ -341,7 +344,11 @@ impl Parser<'_> {
                     }
                 }
             }
-            'p' | 'P' if self.peek() == Some('{') => {
+            // (Without the `u` flag it's just the letter.)
+            'p' | 'P' if self.unicode => {
+                if self.peek() != Some('{') {
+                    return Err("invalid property name".into());
+                }
                 self.i += 1;
                 let start = self.i;
                 while self.peek().map(|c| c != '}').unwrap_or(false) {
@@ -349,7 +356,10 @@ impl Parser<'_> {
                 }
                 let name: String = self.s[start..self.i].iter().collect();
                 self.eat('}');
-                class(Item::Prop(name, c == 'p'))
+                match props::find(&name) {
+                    Some(set) => class(Item::Prop(set, c == 'p')),
+                    None => return Err("invalid property name".into()),
+                }
             }
             'k' if !in_class && self.peek() == Some('<') => {
                 self.i += 1;
@@ -510,31 +520,6 @@ fn is_word_u(c: u32) -> bool {
 
 fn is_line_end_u(c: u32) -> bool {
     matches!(c, 10 | 13 | 0x2028 | 0x2029)
-}
-
-fn prop(name: &str, c: char) -> bool {
-    let name = name.split_once('=').map(|x| x.1).unwrap_or(name);
-    match name {
-        "L" | "Letter" | "Alphabetic" | "Alpha" => c.is_alphabetic(),
-        "Lu" | "Uppercase_Letter" | "Uppercase" => c.is_uppercase(),
-        "Ll" | "Lowercase_Letter" | "Lowercase" => c.is_lowercase(),
-        "N" | "Number" | "Nd" | "Decimal_Number" | "digit" => c.is_numeric(),
-        "P" | "Punctuation" => c.is_ascii_punctuation() || matches!(c, '\u{2010}'..='\u{2027}' | '\u{3000}'..='\u{303f}'),
-        "Z" | "Separator" | "Zs" | "Space_Separator" | "White_Space" => is_space(c),
-        "Emoji" | "Emoji_Presentation" | "Extended_Pictographic" => matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF),
-        "Script=Latin" | "Latin" => c.is_ascii_alphabetic() || matches!(c as u32, 0xC0..=0x24F),
-        "Han" => matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF),
-        "Cyrillic" => matches!(c as u32, 0x400..=0x4FF),
-        "Greek" => matches!(c as u32, 0x370..=0x3FF),
-        "Arabic" => matches!(c as u32, 0x600..=0x6FF),
-        "Hebrew" => matches!(c as u32, 0x590..=0x5FF),
-        "C" | "Other" | "Cc" | "Control" => c.is_control(),
-        "M" | "Mark" | "Mn" => matches!(c as u32, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F),
-        "S" | "Symbol" | "Sm" | "Sc" => matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~' | '€' | '£' | '¥' | '©' | '®') || matches!(c as u32, 0x2100..=0x2BFF),
-        "ASCII" => c.is_ascii(),
-        "Any" => true,
-        _ => c.is_alphanumeric(),
-    }
 }
 
 struct State<'a> {
@@ -721,7 +706,7 @@ impl Regex {
             Item::Digit(yes) => x.is_some_and(|x| x.is_ascii_digit()) == *yes,
             Item::Word(yes) => is_word_u(c) == *yes,
             Item::Space(yes) => x.is_some_and(is_space) == *yes,
-            Item::Prop(name, yes) => x.is_some_and(|x| prop(name, x)) == *yes,
+            Item::Prop(set, yes) => set.has(c) == *yes || (self.ignore_case && [fold_u(c), upper_u(c)].iter().any(|&v| set.has(v) == *yes)),
         });
         hit != negated
     }

@@ -1,7 +1,7 @@
 //! The standard library: Object, Function, Array, String, Number, Boolean,
 //! Math, JSON, Error types, Map, Set, Date, console and the global functions.
 
-use crate::interp::{num_to_string, str_to_number, to_i32, to_u32, Callable, Interp, Kind, Obj, Res, Slot, Value};
+use crate::interp::{GROWTH, num_to_string, str_to_number, to_i32, to_u32, Callable, Interp, Kind, Obj, Res, Slot, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -36,11 +36,11 @@ pub fn hide_builtins(i: &Interp) {
         for (_, slot, _) in b.entries() {
             match slot {
                 Slot::Data(Value::Obj(c)) => stack.push(c.clone()),
-                Slot::Accessor(g, s) => stack.extend(g.iter().chain(s.iter()).cloned()),
+                Slot::Accessor(a) => stack.extend(a.get.iter().chain(a.set.iter()).cloned()),
                 _ => {}
             }
         }
-        if let Some(p) = &b.proto {
+        if let Some(p) = b.proto() {
             stack.push(p.clone());
         }
     }
@@ -71,6 +71,25 @@ pub(crate) fn own_descriptor(i: &mut Interp, o: &Value, k: &str) -> Res<Value> {
         return Ok(Value::Undefined);
     }
     let o = o.clone();
+    // The window's `document` and such are getters to scripts that ask, plain values
+    // inside (they're read all the time).
+    if let Value::Obj(g) = &o {
+        if Rc::ptr_eq(g, &i.global_obj) && matches!(&*k, "document" | "window" | "top" | "location") {
+            let getter = g.borrow().get_own(&format!("\0get:{k}")).cloned();
+            if let Some(Slot::Data(f)) = getter {
+                let d = i.obj(Kind::Plain);
+                let set = g.borrow().get_own(&format!("\0set:{k}")).cloned();
+                if let Value::Obj(d) = &d {
+                    let mut d = d.borrow_mut();
+                    d.set_own("get", f);
+                    d.set_own("set", match set { Some(Slot::Data(f)) => f, _ => Value::Undefined });
+                    d.set_own("enumerable", Value::Bool(true));
+                    d.set_own("configurable", Value::Bool(false));
+                }
+                return Ok(d);
+            }
+        }
+    }
     let d = i.obj(Kind::Plain);
     let (slot, enumerable, writable, configurable) = match &o {
         Value::Obj(oo) => {
@@ -84,9 +103,9 @@ pub(crate) fn own_descriptor(i: &mut Interp, o: &Value, k: &str) -> Res<Value> {
         _ => (None, true, false, false),
     };
     match slot {
-        Some(Slot::Accessor(g, s)) => {
-            i.set(&d, "get", g.map_or(Value::Undefined, Value::Obj))?;
-            i.set(&d, "set", s.map_or(Value::Undefined, Value::Obj))?;
+        Some(Slot::Accessor(a)) => {
+            i.set(&d, "get", a.get.clone().map_or(Value::Undefined, Value::Obj))?;
+            i.set(&d, "set", a.set.clone().map_or(Value::Undefined, Value::Obj))?;
         }
         _ => {
             let v = i.get(&o, &k)?;
@@ -170,7 +189,8 @@ fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
                         || (readonly && want(i, "writable")? == Some(true))
                         || (readonly && i.has(desc, "value")? && !Interp::same_value(v, &i.get(desc, "value")?))
                 }
-                Some(Slot::Accessor(og, os)) => {
+                Some(Slot::Accessor(was)) => {
+                    let (og, os) = (&was.get, &was.set);
                     i.has(desc, "value")?
                         || i.has(desc, "writable")?
                         || (i.has(desc, "get")? && !matches!((og, &g), (Some(a), Value::Obj(b)) if Rc::ptr_eq(a, b)) && !(og.is_none() && matches!(g, Value::Undefined)))
@@ -185,7 +205,7 @@ fn define_property(i: &mut Interp, o: &Obj, k: &str, desc: &Value) -> Res<()> {
     if accessor || (!has(i, "value")? && !has(i, "writable")? && (has(i, "get")? || has(i, "set")?)) {
         let old = o.borrow().get_own(k).cloned();
         let (mut og, mut os) = match old {
-            Some(Slot::Accessor(a, b)) => (a.map(Value::Obj), b.map(Value::Obj)),
+            Some(Slot::Accessor(a)) => (a.get.clone().map(Value::Obj), a.set.clone().map(Value::Obj)),
             _ => (None, None),
         };
         if has(i, "get")? {
@@ -275,9 +295,13 @@ fn with_array<T>(i: &mut Interp, this: &Value, f: impl FnOnce(&mut Vec<Value>) -
     }
     let len = i.get(this, "length")?;
     let n = i.to_number(&len)?;
-    let n = if n.is_finite() && n > 0.0 { (n as usize).min(10_000_000) } else { 0 };
+    if n > GROWTH as f64 {
+        return i.throw("RangeError", "the array-like is too long to change");
+    }
+    let n = if n > 0.0 { n as usize } else { 0 };
     let mut v = Vec::with_capacity(n);
     for k in 0..n {
+        i.still(k)?;
         v.push(i.get(this, &k.to_string())?);
     }
     let r = f(&mut v);
@@ -351,8 +375,8 @@ pub fn items(i: &mut Interp, this: &Value) -> Res<Vec<Value>> {
             }
             let len = i.get(this, "length")?;
             let n = i.to_number(&len)?;
-            let n = if n.is_finite() && n > 0.0 { (n as usize).min(10_000_000) } else { 0 };
-            (0..n).map(|k| i.get(this, &k.to_string())).collect()
+            let n = if n.is_finite() && n > 0.0 { (n as usize).min(GROWTH) } else { 0 };
+            (0..n).map(|k| i.still(k).and_then(|_| i.get(this, &k.to_string()))).collect()
         }
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string().into())).collect()),
         Value::Undefined | Value::Null => i.throw("TypeError", "Array method called on null or undefined"),
@@ -564,10 +588,10 @@ pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut CloneMemo) -> Res<
         Shape::Typed(view) => {
             let buffer = structured_clone(i, &Value::Obj(view.buffer.clone()), memo)?;
             let Value::Obj(buffer) = buffer else { return Ok(Value::Undefined) };
-            let proto = o.borrow().proto.clone();
+            let proto = o.borrow().proto().clone();
             let c = i.obj(Kind::Typed(crate::typed::View { buffer, ..view }));
             if let Value::Obj(co) = &c {
-                co.borrow_mut().proto = proto;
+                co.borrow_mut().set_proto(proto);
             }
             memo.push((o, c.clone()));
             return Ok(c);
@@ -630,7 +654,7 @@ pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut CloneMemo) -> Res<
             if let (Value::Obj(co), Some(Slot::Data(ctor))) = (&c, proto) {
                 let p = i.get(&ctor, "prototype")?;
                 if let Value::Obj(p) = p {
-                    co.borrow_mut().proto = Some(p);
+                    co.borrow_mut().set_proto(Some(p));
                 }
             }
             for k in ["message", "stack", "cause"] {
@@ -785,93 +809,6 @@ fn clip(t: f64) -> f64 {
     }
 }
 
-fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut Vec<*const RefCell<crate::interp::Object>>) -> Res<Option<String>> {
-    Ok(match v {
-        Value::Undefined => None,
-        Value::Null => Some("null".into()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Num(n) => Some(if n.is_finite() { num_to_string(*n) } else { "null".into() }),
-        // A symbol is left out, as undefined is.
-        Value::Str(s) if s.starts_with("\0@") => None,
-        Value::Str(s) => Some(volant_core::json::string(s).replace("\\u003c", "<")),
-        Value::BigInt(_) => {
-            let to_json = i.get(v, "toJSON")?;
-            if !Interp::is_callable(&to_json) {
-                return i.throw("TypeError", "BigInt value can't be serialized in JSON");
-            }
-            let r = i.call(&to_json, v.clone(), vec![])?;
-            return json_stringify(i, &r, indent, cur, seen);
-        }
-        Value::Obj(o) => {
-            if Interp::is_callable(v) {
-                return Ok(None);
-            }
-            let ptr = Rc::as_ptr(o);
-            if seen.contains(&ptr) {
-                return i.throw("TypeError", "converting a circular structure to JSON");
-            }
-            let to_json = i.get(v, "toJSON")?;
-            if Interp::is_callable(&to_json) {
-                let r = i.call(&to_json, v.clone(), vec![])?;
-                return json_stringify(i, &r, indent, cur, seen);
-            }
-            if let Kind::Boxed(p) = &o.borrow().kind {
-                let p = p.clone();
-                if matches!(&p, Value::Str(s) if s.starts_with("\0@")) {
-                    return Ok(Some("{}".into()));
-                }
-                return json_stringify(i, &p, indent, cur, seen);
-            }
-            seen.push(ptr);
-            let inner = format!("{cur}{indent}");
-            let (open, close, sep) = if indent.is_empty() { ("", "", ",") } else { ("\n", "\n", ",\n") };
-            let array = match &o.borrow().kind {
-                Kind::Array(a) if !o.borrow().arguments => Some(a.clone()),
-                _ => None,
-            };
-            // (Through a proxy: what its traps say.)
-            let mut under = v.clone();
-            let mut proxy = false;
-            while let Some((t, _)) = Interp::proxy_parts(&under) {
-                under = t;
-                proxy = true;
-            }
-            let array = if proxy && matches!(&under, Value::Obj(o) if o.borrow().is_array()) { Some(items(i, v)?) } else { array };
-            let out = if let Some(a) = array {
-                let mut parts = Vec::new();
-                for x in &a {
-                    parts.push(format!("{inner}{}", json_stringify(i, x, indent, &inner, seen)?.unwrap_or_else(|| "null".into())));
-                }
-                if parts.is_empty() {
-                    "[]".into()
-                } else {
-                    format!("[{open}{}{close}{cur}]", parts.join(sep))
-                }
-            } else {
-                let keys = if proxy { i.enumerable_keys_of(v)? } else { o.borrow().own_keys() };
-                let mut parts = Vec::new();
-                for k in keys {
-                    if k.starts_with("\0@") {
-                        continue;
-                    }
-                    let val = i.get(v, &k)?;
-                    if let Some(s) = json_stringify(i, &val, indent, &inner, seen)? {
-                        let colon = if indent.is_empty() { ":" } else { ": " };
-                        parts.push(format!("{inner}{}{colon}{s}", volant_core::json::string(&k).replace("\\u003c", "<")));
-                    }
-                }
-                if parts.is_empty() {
-                    "{}".into()
-                } else {
-                    format!("{{{open}{}{close}{cur}}}", parts.join(sep))
-                }
-            };
-            seen.pop();
-            Some(out)
-        }
-    })
-}
-
 fn from_json(i: &Interp, v: &volant_core::json::Value) -> Value {
     use volant_core::json::Value as J;
     match v {
@@ -911,7 +848,7 @@ fn sort_values(i: &mut Interp, v: &mut [Value], cmp: &Value) -> Res<()> {
             _ => {}
         }
         if Interp::is_callable(cmp) {
-            match i.call(cmp, Value::Undefined, vec![a.clone(), b.clone()]).and_then(|r| i.to_number(&r)) {
+            match i.call_with(cmp, &Value::Undefined, [a.clone(), b.clone()]).and_then(|r| i.to_number(&r)) {
                 Ok(n) if n < 0.0 => std::cmp::Ordering::Less,
                 Ok(n) if n > 0.0 => std::cmp::Ordering::Greater,
                 Ok(_) => std::cmp::Ordering::Equal,
@@ -1032,12 +969,12 @@ pub fn install(i: &mut Interp) {
     def(i, &op, "valueOf", |_i, t, _a| Ok(t));
     def(i, &op, "isPrototypeOf", |_i, t, a| {
         let (Value::Obj(p), Value::Obj(o)) = (&t, &arg(&a, 0)) else { return Ok(Value::Bool(false)) };
-        let mut cur = o.borrow().proto.clone();
+        let mut cur = o.borrow().proto().clone();
         while let Some(c) = cur {
             if Rc::ptr_eq(&c, p) {
                 return Ok(Value::Bool(true));
             }
-            cur = c.borrow().proto.clone();
+            cur = c.borrow().proto().clone();
         }
         Ok(Value::Bool(false))
     });
@@ -1050,6 +987,12 @@ pub fn install(i: &mut Interp) {
     });
     def(i, &object, "keys", |i, _t, a| {
         let v = arg(&a, 0);
+        if let Value::Obj(o) = &v {
+            if matches!(o.borrow().kind, Kind::Plain) {
+                let keys = o.borrow().key_values();
+                return Ok(i.array(keys));
+            }
+        }
         let keys = i.enumerable_keys_of(&v)?;
         Ok(i.array(keys.into_iter().map(|s| Value::Str(s.into())).collect()))
     });
@@ -1079,6 +1022,23 @@ pub fn install(i: &mut Interp) {
                         f(i, k, x)?;
                     }
                 }
+            }
+            return Ok(());
+        }
+        if o.borrow().all_data() {
+            // No getter to change anything on the way (though a setter of the copy may).
+            let mut keys = o.borrow().placed_keys();
+            if symbols {
+                keys.extend(o.borrow().entries().filter(|(k, _, shown)| *shown && k.starts_with("\0@")).map(|(k, _, _)| (k.clone(), usize::MAX)));
+            }
+            for (k, at) in keys {
+                let here = o.borrow().value_at(at, &k).cloned();
+                let x = match here {
+                    Some(x) => x,
+                    None if o.borrow().is_enumerable(&k) && o.borrow().get_own(&k).is_some() => i.get(v, &k)?,
+                    None => continue,
+                };
+                f(i, k, x)?;
             }
             return Ok(());
         }
@@ -1125,6 +1085,19 @@ pub fn install(i: &mut Interp) {
     def(i, &object, "assign", |i, _t, a| {
         let target = i.to_object(&arg(&a, 0))?;
         for src in a.iter().skip(1) {
+            // Plain data onto a plain object: straight across.
+            if let (Value::Obj(t), Value::Obj(s)) = (&target, src) {
+                if !Rc::ptr_eq(t, s) {
+                    let (mut t, s) = (t.borrow_mut(), s.borrow());
+                    let base = match t.proto() {
+                        None => true,
+                        Some(p) => Rc::ptr_eq(p, &i.object_proto) && p.borrow().lock == 0,
+                    };
+                    if base && t.assignable() && s.get_own("__proto__").is_none() && t.copy_from(&s, &[]) {
+                        continue;
+                    }
+                }
+            }
             live_entries(i, src, true, |i, k, x| {
                 i.set(&target, &k, x)?;
                 if std::mem::take(&mut i.set_refused) {
@@ -1137,12 +1110,18 @@ pub fn install(i: &mut Interp) {
     });
     def(i, &object, "fromEntries", |i, _t, a| {
         let o = i.obj(Kind::Plain);
-        for pair in i.iterate(&arg(&a, 0))? {
+        i.iterate_each(&arg(&a, 0), &mut |i, pair| {
+            if !matches!(pair, Value::Obj(_)) {
+                return i.throw("TypeError", "Object.fromEntries needs [key, value] pairs");
+            }
             let k = i.get(&pair, "0")?;
-            let k = i.key(&k)?;
             let v = i.get(&pair, "1")?;
-            i.set(&o, &k, v)?;
-        }
+            let k = i.key(&k)?;
+            if let Value::Obj(o) = &o {
+                o.borrow_mut().set_own(&k, v);
+            }
+            Ok(())
+        })?;
         Ok(o)
     });
     /// `Object.defineProperties(o, props)`: each own enumerable key of `props` is a descriptor.
@@ -1170,7 +1149,7 @@ pub fn install(i: &mut Interp) {
         };
         let o = i.obj(Kind::Plain);
         if let Value::Obj(oo) = &o {
-            oo.borrow_mut().proto = proto;
+            oo.borrow_mut().set_proto(proto);
             define_all(i, oo, &arg(&a, 1))?;
         }
         Ok(o)
@@ -1185,10 +1164,16 @@ pub fn install(i: &mut Interp) {
         let k = i.key(&arg(&a, 1))?;
         Ok(Value::Bool(i.has_own(&arg(&a, 0), &k)?))
     });
-    def(i, &object, "getPrototypeOf", |i, _t, a| i.get(&arg(&a, 0), "__proto__"));
+    def(i, &object, "getPrototypeOf", |i, _t, a| i.prototype_of(&arg(&a, 0)));
     def(i, &object, "setPrototypeOf", |i, _t, a| {
         let o = arg(&a, 0);
-        i.set(&o, "__proto__", arg(&a, 1))?;
+        let p = arg(&a, 1);
+        if matches!(o, Value::Undefined | Value::Null) || !matches!(p, Value::Obj(_) | Value::Null) {
+            return i.throw("TypeError", "Object.setPrototypeOf needs an object, and an object or null for its prototype");
+        }
+        if !i.set_prototype(&o, &p)? {
+            return i.throw("TypeError", "the object's prototype can't be changed to that");
+        }
         Ok(o)
     });
     for (name, level) in [("freeze", crate::interp::FROZEN), ("seal", crate::interp::SEALED), ("preventExtensions", crate::interp::NON_EXTENSIBLE)] {
@@ -1323,19 +1308,46 @@ pub fn install(i: &mut Interp) {
         Ok(Value::Str(if class_ctor { format!("class {n} {{ }}") } else { format!("function {n}() {{ [native code] }}") }.into()))
     });
     // new Function(a, b, body): compiled from source, in the global scope.
-    let fv = i.native(|i, _t, a| {
-        let mut parts = Vec::new();
-        for v in &a {
-            parts.push(i.to_str(v)?.to_string());
+    let maker = |i: &Interp, word: &'static str| {
+        i.native(move |i, _t, a| {
+            let mut parts = Vec::new();
+            for v in &a {
+                parts.push(i.to_str(v)?.to_string());
+            }
+            let body = parts.pop().unwrap_or_default();
+            let src = format!("({word} anonymous({}\n) {{\n{body}\n}})", parts.join(","));
+            let realm = i.realm;
+            i.eval_in_realm(realm, &src, None)
+        })
+    };
+    let fv = maker(i, "function");
+    // The same for what waits; these are only reached through a function's `constructor`.
+    let made = [None, Some(i.generator_proto.clone()), Some(i.async_generator_proto.clone())];
+    for (n, (word, name)) in [("async function", "AsyncFunction"), ("function*", "GeneratorFunction"), ("async function*", "AsyncGeneratorFunction")].into_iter().enumerate() {
+        let proto = i.waiting_protos[n].clone();
+        let c = maker(i, word);
+        if let Value::Obj(co) = &c {
+            let mut co = co.borrow_mut();
+            co.set_hidden("prototype", Value::Obj(proto.clone()));
+            co.set_hidden("name", Value::Str(name.into()));
+            co.set_hidden("length", Value::Num(1.0));
+            if let Value::Obj(f) = &fv {
+                co.set_proto(Some(f.clone()));
+            }
         }
-        let body = parts.pop().unwrap_or_default();
-        let src = format!("(function anonymous({}\n) {{\n{body}\n}})", parts.join(","));
-        let realm = i.realm;
-        i.eval_in_realm(realm, &src, None)
-    });
+        let mut p = proto.borrow_mut();
+        p.set_hidden("constructor", c);
+        p.set_hidden("\0@toStringTag", Value::Str(name.into()));
+        if let Some(g) = &made[n] {
+            p.set_hidden("prototype", Value::Obj(g.clone()));
+            g.borrow_mut().set_hidden("constructor", Value::Obj(proto.clone()));
+        }
+    }
     if let Value::Obj(fo) = &fv {
         fo.borrow_mut().set_own("prototype", Value::Obj(fp.clone()));
     }
+    // (Class helpers copy members whose `constructor` is Object as plain objects.)
+    fp.borrow_mut().set_hidden("constructor", fv.clone());
     global(i, "Function", fv);
     // eval: indirect (global) eval, which is what most code needs.
     // What the code throws comes out unchanged; promise reactions wait for the caller's turn to end.
@@ -1353,7 +1365,7 @@ pub fn install(i: &mut Interp) {
     let array = ctor(i, "Array", &ap, |i, _t, a| {
         Ok(match a.as_slice() {
             [Value::Num(n)] if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 => return i.throw("RangeError", "invalid array length"),
-            [Value::Num(n)] => i.array(vec![Value::Undefined; (*n as usize).min(10_000_000)]),
+            [Value::Num(n)] => i.array(vec![Value::Undefined; (*n as usize).min(GROWTH)]),
             _ => i.array(a),
         })
     });
@@ -1396,7 +1408,8 @@ pub fn install(i: &mut Interp) {
         } else {
             // An array-like: `length`, then each index.
             let n = like_len(i, &src)?;
-            for k in 0..n {
+            for k in 0..n.min(GROWTH) {
+                i.still(k)?;
                 let x = i.get(&src, &k.to_string())?;
                 each(i, x)?;
             }
@@ -1490,7 +1503,7 @@ pub fn install(i: &mut Interp) {
             let s = rel_big(int_arg(i, &a, 0, 0.0)?, len);
             let e = rel_big(int_arg(i, &a, 1, len as f64)?, len);
             let mut out = Vec::new();
-            for k in s..e.max(s).min(s + 10_000_000) {
+            for k in s..e.max(s).min(s + GROWTH) {
                 out.push(i.get(&t, &k.to_string())?);
             }
             return Ok(i.array(out));
@@ -1581,7 +1594,7 @@ pub fn install(i: &mut Interp) {
                 return Ok(Value::Num(-1.0));
             }
             let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
-            for k in s..len.min(s + 10_000_000) {
+            for k in s..len.min(s + GROWTH) {
                 let key = k.to_string();
                 if i.has(&t, &key)? && Interp::strict_eq(&i.get(&t, &key)?, &x) {
                     return Ok(Value::Num(k as f64));
@@ -1609,7 +1622,7 @@ pub fn install(i: &mut Interp) {
                 return Ok(Value::Num(-1.0));
             }
             let start = start as usize;
-            for k in (start.saturating_sub(10_000_000)..=start).rev() {
+            for k in (start.saturating_sub(GROWTH)..=start).rev() {
                 let key = k.to_string();
                 if i.has(&t, &key)? && Interp::strict_eq(&i.get(&t, &key)?, &x) {
                     return Ok(Value::Num(k as f64));
@@ -1637,7 +1650,7 @@ pub fn install(i: &mut Interp) {
                 return Ok(Value::Bool(false));
             }
             let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
-            for k in s..len.min(s + 10_000_000) {
+            for k in s..len.min(s + GROWTH) {
                 if Interp::same_value_zero(&i.get(&t, &k.to_string())?, &x) {
                     return Ok(Value::Bool(true));
                 }
@@ -1695,7 +1708,7 @@ pub fn install(i: &mut Interp) {
             if new_len > MAX_SAFE {
                 return i.throw("TypeError", "the result would be longer than the largest array-like");
             }
-            if new_len > u32::MAX as f64 {
+            if new_len > GROWTH as f64 {
                 return i.throw("RangeError", "invalid array length");
             }
             let mut out = Vec::with_capacity(new_len as usize);
@@ -1751,6 +1764,32 @@ pub fn install(i: &mut Interp) {
     });
     // The callback methods.
     fn each(i: &mut Interp, t: &Value, a: &[Value], mut f: impl FnMut(&mut Interp, usize, &Value, Value) -> Res<bool>) -> Res<()> {
+        // An array is read as it goes: callbacks can change it.
+        if let Value::Obj(o) = t {
+            let len = match &o.borrow().kind {
+                Kind::Array(v) => Some(v.len()),
+                _ => None,
+            };
+            if let Some(len) = len {
+                let cb = arg(a, 0);
+                if !Interp::is_callable(&cb) {
+                    return i.throw("TypeError", "callback is not a function");
+                }
+                let this = arg(a, 1);
+                for k in 0..len {
+                    let x = match &o.borrow().kind {
+                        Kind::Array(v) => v.get(k).cloned(),
+                        _ => None,
+                    };
+                    let Some(x) = x else { break };
+                    let r = i.call_with(&cb, &this, [x.clone(), Value::Num(k as f64), t.clone()])?;
+                    if !f(i, k, &x, r)? {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+        }
         let v = items(i, t)?;
         let cb = arg(a, 0);
         if !Interp::is_callable(&cb) {
@@ -1758,7 +1797,7 @@ pub fn install(i: &mut Interp) {
         }
         let this = arg(a, 1);
         for (k, x) in v.iter().enumerate() {
-            let r = i.call(&cb, this.clone(), vec![x.clone(), Value::Num(k as f64), t.clone()])?;
+            let r = i.call_with(&cb, &this, [x.clone(), Value::Num(k as f64), t.clone()])?;
             if !f(i, k, x, r)? {
                 break;
             }
@@ -1808,7 +1847,7 @@ pub fn install(i: &mut Interp) {
             }
             let this = arg(&a, 1);
             for (k, x) in v.iter().enumerate().rev() {
-                let r = i.call(&cb, this.clone(), vec![x.clone(), Value::Num(k as f64), t.clone()])?;
+                let r = i.call_with(&cb, &this, [x.clone(), Value::Num(k as f64), t.clone()])?;
                 if Interp::truthy(&r) {
                     return Ok(if want_index { Value::Num(k as f64) } else { x.clone() });
                 }
@@ -1863,7 +1902,7 @@ pub fn install(i: &mut Interp) {
             for (k, x) in it {
                 // (Each element's own index: from the end, for reduceRight.)
                 let at = if right { n - 1 - k } else { k };
-                acc = i.call(&cb, Value::Undefined, vec![acc, x, Value::Num(at as f64), t.clone()])?;
+                acc = i.call_with(&cb, &Value::Undefined, [acc, x, Value::Num(at as f64), t.clone()])?;
             }
             Ok(acc)
         });
@@ -1904,7 +1943,7 @@ pub fn install(i: &mut Interp) {
             let len = like_len(i, &t)?;
             let s = rel_big(int_arg(i, &a, 1, 0.0)?, len);
             let e = rel_big(int_arg(i, &a, 2, len as f64)?, len);
-            for k in s..e.max(s).min(s + 10_000_000) {
+            for k in s..e.max(s).min(s + GROWTH) {
                 put(i, &t, &k.to_string(), x.clone())?;
             }
             return Ok(t);
@@ -2147,15 +2186,17 @@ pub fn install(i: &mut Interp) {
     def(i, &sp, "normalize", |i, t, a| {
         let s = this_str(i, &t)?;
         let form = if matches!(arg(&a, 0), Value::Undefined) { "NFC".into() } else { i.to_str(&arg(&a, 0))? };
-        let compose = match &*form {
-            "NFC" | "NFKC" => true,
-            "NFD" | "NFKD" => false,
+        let (compose, compat) = match &*form {
+            "NFC" => (true, false),
+            "NFKC" => (true, true),
+            "NFD" => (false, false),
+            "NFKD" => (false, true),
             _ => return i.throw("RangeError", "The normalization form should be one of NFC, NFD, NFKC, NFKD."),
         };
         if s.is_ascii() {
             return Ok(Value::Str(s.into()));
         }
-        Ok(Value::Str(crate::normalize::normalize(&s, compose).into()))
+        Ok(Value::Str(crate::normalize::normalize(&s, compose, compat).into()))
     });
     def(i, &sp, "isWellFormed", |i, t, _a| {
         this_str(i, &t)?;
@@ -2174,6 +2215,9 @@ pub fn install(i: &mut Interp) {
             let len = utf16_len(&s);
             if target <= len || fill.is_empty() {
                 return Ok(Value::Str(s.into()));
+            }
+            if target as f64 > 1e8 {
+                return i.throw("RangeError", "invalid string length");
             }
             // The filler repeated to exactly the missing number of UTF-16 units.
             let mut pad = String::new();
@@ -2267,7 +2311,41 @@ pub fn install(i: &mut Interp) {
     def(i, &sp, "localeCompare", |i, t, a| {
         let s = this_str(i, &t)?;
         let o = i.to_str(&arg(&a, 0))?;
-        Ok(Value::Num(match s.cmp(&o) {
+        use crate::collate::{How, Tell};
+        let mut how = How::default();
+        let locale = match arg(&a, 1) {
+            Value::Undefined => String::new(),
+            Value::Obj(l) => {
+                let first = i.get(&Value::Obj(l), "0")?;
+                if matches!(first, Value::Undefined) { String::new() } else { i.to_str(&first)?.to_string() }
+            }
+            l => i.to_str(&l)?.to_string(),
+        };
+        how.locale = locale.split(['-', '_']).next().unwrap_or("");
+        // "de-u-kn-true": options in the locale's name.
+        how.numeric = locale.contains("-kn") && !locale.contains("-kn-false");
+        let opts = arg(&a, 2);
+        if let Value::Obj(_) = &opts {
+            let word = |i: &mut Interp, k: &str| -> Res<Option<Rc<str>>> {
+                Ok(match i.get(&opts, k)? {
+                    Value::Undefined => None,
+                    v => Some(i.to_str(&v)?.to_string().into()),
+                })
+            };
+            match word(i, "sensitivity")?.as_deref() {
+                Some("base") => how.tell = Tell::Base,
+                Some("accent") => how.tell = Tell::Accent,
+                Some("case") => how.tell = Tell::Case,
+                None | Some("variant") => {}
+                Some(_) => return i.throw("RangeError", "Value out of range for Intl.Collator options property sensitivity"),
+            }
+            how.upper_first = word(i, "caseFirst")?.as_deref() == Some("upper");
+            if let Some(n) = word(i, "numeric")? {
+                how.numeric = &*n != "false";
+            }
+            how.ignore_punctuation = Interp::truthy(&i.get(&opts, "ignorePunctuation")?);
+        }
+        Ok(Value::Num(match crate::collate::compare(&s, &o, &how) {
             std::cmp::Ordering::Less => -1.0,
             std::cmp::Ordering::Equal => 0.0,
             std::cmp::Ordering::Greater => 1.0,
@@ -2641,21 +2719,16 @@ pub fn install(i: &mut Interp) {
     // ---------------------------------------------------------- JSON
     let json = i.obj(Kind::Plain);
     let Value::Obj(jo) = &json else { unreachable!() };
-    def(i, jo, "stringify", |i, _t, a| {
-        let indent = match arg(&a, 2) {
-            Value::Num(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
-            Value::Str(s) => s.chars().take(10).collect(),
-            _ => String::new(),
-        };
-        Ok(match json_stringify(i, &arg(&a, 0), &indent, "", &mut Vec::new())? {
-            Some(s) => Value::Str(s.into()),
-            None => Value::Undefined,
-        })
-    });
+    def(i, jo, "stringify", |i, _t, a| crate::json::stringify(i, arg(&a, 0), &arg(&a, 1), &arg(&a, 2)));
     def(i, jo, "parse", |i, _t, a| {
         let s = i.to_str(&arg(&a, 0))?;
-        let Some(v) = volant_core::json::parse(&s) else { return i.throw("SyntaxError", "JSON.parse: not valid JSON") };
-        let v = from_json(i, &v);
+        let v = match crate::json::parse(i, &s) {
+            Ok(v) => v,
+            Err(at) => {
+                let found = s.get(at..).and_then(|r| r.chars().next()).map_or("the end".to_string(), |c| format!("'{c}'"));
+                return i.throw("SyntaxError", &format!("JSON.parse: unexpected {found} at position {at}"));
+            }
+        };
         let reviver = arg(&a, 1);
         if !Interp::is_callable(&reviver) {
             return Ok(v);
@@ -2735,33 +2808,43 @@ pub fn install(i: &mut Interp) {
             p.borrow_mut().set_own("name", Value::Str(name.into()));
             p
         };
+        proto.borrow_mut().hide_all_props();
         let proto2 = proto.clone();
         let made = ctor(i, name, &proto, move |i, _t, a| {
             let e = i.obj(Kind::Error);
             if let Value::Obj(o) = &e {
-                o.borrow_mut().proto = Some(proto2.clone());
+                o.borrow_mut().set_proto(Some(proto2.clone()));
                 if !matches!(arg(&a, 0), Value::Undefined) {
                     let m = i.to_str(&arg(&a, 0))?;
-                    o.borrow_mut().set_own("message", Value::Str(m.into()));
+                    o.borrow_mut().set_hidden("message", Value::Str(m.into()));
                 }
                 if let Value::Obj(opts) = arg(&a, 1) {
                     if opts.borrow().get_own("cause").is_some() {
                         let c = i.get(&Value::Obj(opts.clone()), "cause")?;
-                        o.borrow_mut().set_own("cause", c);
+                        o.borrow_mut().set_hidden("cause", c);
                     }
                 }
-                o.borrow_mut().set_own("stack", Value::Str("".into()));
+                let stack = i.stack_of(&e);
+                o.borrow_mut().set_hidden("stack", stack);
             }
             Ok(e)
         });
         // TypeError and the rest inherit from Error, as constructors too.
         match &error_ctor {
             None => error_ctor = Some(made),
-            Some(base) => made.borrow_mut().proto = Some(base.clone()),
+            Some(base) => made.borrow_mut().set_proto(Some(base.clone())),
         }
     }
     // Error.isError(v): whether v was made as an error (not just inherits from one).
     if let Some(base) = &error_ctor {
+        def(i, base, "captureStackTrace", |i, _t, a| {
+            let v = arg(&a, 0);
+            let Value::Obj(o) = &v else { return i.throw("TypeError", "Error.captureStackTrace needs an object") };
+            let stack = i.stack_of(&v);
+            o.borrow_mut().set_hidden("stack", stack);
+            Ok(Value::Undefined)
+        });
+        base.borrow_mut().set_own("stackTraceLimit", Value::Num(10.0));
         def(i, base, "isError", |_i, _t, a| Ok(Value::Bool(matches!(arg(&a, 0), Value::Obj(o) if matches!(o.borrow().kind, Kind::Error)))));
     }
 
@@ -2771,11 +2854,27 @@ pub fn install(i: &mut Interp) {
         let m = i.obj(Kind::Map(Default::default()));
         if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
             let set = i.get(&m, "set")?;
-            for pair in i.iterate(&arg(&a, 0))? {
+            let plain = crate::quick::is(&set, crate::quick::map_set);
+            i.iterate_each(&arg(&a, 0), &mut |i, pair| {
+                let kv = match &pair {
+                    Value::Obj(p) if plain => match &p.borrow().kind {
+                        Kind::Array(kv) if kv.len() >= 2 => Some((kv[0].clone(), kv[1].clone())),
+                        _ => None,
+                    },
+                    Value::Obj(_) => None,
+                    _ => return i.throw("TypeError", "Map needs [key, value] pairs"),
+                };
+                if let (Some((k, v)), Value::Obj(mo)) = (kv, &m) {
+                    if let Kind::Map(t) = &mut mo.borrow_mut().kind {
+                        t.set(k, v);
+                    }
+                    return Ok(());
+                }
                 let k = i.get(&pair, "0")?;
                 let v = i.get(&pair, "1")?;
                 i.call(&set, m.clone(), vec![k, v])?;
-            }
+                Ok(())
+            })?;
         }
         Ok(m)
     });
@@ -2808,33 +2907,46 @@ pub fn install(i: &mut Interp) {
         m.clear();
         Value::Undefined
     }));
-    def(i, &mp, "forEach", |i, t, a| {
-        let entries: Vec<(Value, Value)> = map_op(i, &t, |m| m.iter().cloned().collect())?;
-        let cb = arg(&a, 0);
-        for (k, v) in entries {
-            i.call(&cb, Value::Undefined, vec![v, k, t.clone()])?;
+    // Goes through a Map or Set as it stands at each step, as browsers do.
+    fn each_entry(i: &mut Interp, t: &Value, a: &[Value]) -> Res<Value> {
+        let cb = arg(a, 0);
+        if !Interp::is_callable(&cb) {
+            return i.throw("TypeError", "callback is not a function");
+        }
+        let Value::Obj(o) = t else { unreachable!() };
+        let at = match &mut o.borrow_mut().kind {
+            Kind::Map(m) | Kind::Set(m) => m.cursor(),
+            _ => unreachable!(),
+        };
+        let this = arg(a, 1);
+        loop {
+            let (k, v) = match &o.borrow().kind {
+                Kind::Map(m) => match m.next(&at) {
+                    Some((k, v)) => (k.clone(), v.clone()),
+                    None => break,
+                },
+                Kind::Set(s) => match s.next(&at) {
+                    Some((k, _)) => (k.clone(), k.clone()),
+                    None => break,
+                },
+                _ => break,
+            };
+            i.call_with(&cb, &this, [v, k, t.clone()])?;
         }
         Ok(Value::Undefined)
-    });
-    for (name, which) in [("keys", 0), ("values", 1), ("entries", 2)] {
-        def(i, &mp, name, move |i, t, _a| {
-            let entries: Vec<(Value, Value)> = map_op(i, &t, |m| m.iter().cloned().collect())?;
-            let out = entries.into_iter().map(|(k, v)| match which {
-                0 => k,
-                1 => v,
-                _ => i.array(vec![k, v]),
-            });
-            let out: Vec<Value> = out.collect();
-            Ok(i.array(out))
-        });
     }
+    def(i, &mp, "forEach", |i, t, a| {
+        map_op(i, &t, |_| ())?;
+        each_entry(i, &t, &a)
+    });
     let setp = i.set_proto.clone();
     ctor(i, "Set", &setp, |i, _t, a| {
         let mut items = crate::table::Table::default();
         if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
-            for v in i.iterate(&arg(&a, 0))? {
+            i.iterate_each(&arg(&a, 0), &mut |_i, v| {
                 items.set(v, Value::Undefined);
-            }
+                Ok(())
+            })?;
         }
         Ok(i.obj(Kind::Set(Box::new(items))))
     });
@@ -2868,23 +2980,8 @@ pub fn install(i: &mut Interp) {
         Value::Undefined
     }));
     def(i, &setp, "forEach", |i, t, a| {
-        let items: Vec<Value> = set_op(i, &t, |s| s.keys().cloned().collect())?;
-        let cb = arg(&a, 0);
-        for v in items {
-            i.call(&cb, Value::Undefined, vec![v.clone(), v, t.clone()])?;
-        }
-        Ok(Value::Undefined)
-    });
-    for name in ["values", "keys"] {
-        def(i, &setp, name, |i, t, _a| {
-            let items: Vec<Value> = set_op(i, &t, |s| s.keys().cloned().collect())?;
-            Ok(i.array(items))
-        });
-    }
-    def(i, &setp, "entries", |i, t, _a| {
-        let items: Vec<Value> = set_op(i, &t, |s| s.keys().cloned().collect())?;
-        let pairs = items.into_iter().map(|v| i.array(vec![v.clone(), v])).collect();
-        Ok(i.array(pairs))
+        set_op(i, &t, |_| ())?;
+        each_entry(i, &t, &a)
     });
 
     // ---------------------------------------------------------- Date
@@ -3142,15 +3239,19 @@ pub fn install(i: &mut Interp) {
     ctor(i, "WeakMap", &wmp, move |i, _t, a| {
         let m = i.obj(Kind::Map(Default::default()));
         if let Value::Obj(o) = &m {
-            o.borrow_mut().proto = Some(wm_proto.clone());
+            o.borrow_mut().set_proto(Some(wm_proto.clone()));
         }
         if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
             let set = i.get(&m, "set")?;
-            for pair in i.iterate(&arg(&a, 0))? {
+            i.iterate_each(&arg(&a, 0), &mut |i, pair| {
+                if !matches!(pair, Value::Obj(_)) {
+                    return i.throw("TypeError", "WeakMap needs [key, value] pairs");
+                }
                 let k = i.get(&pair, "0")?;
                 let v = i.get(&pair, "1")?;
                 i.call(&set, m.clone(), vec![k, v])?;
-            }
+                Ok(())
+            })?;
         }
         Ok(m)
     });
@@ -3178,13 +3279,14 @@ pub fn install(i: &mut Interp) {
     ctor(i, "WeakSet", &wsp, move |i, _t, a| {
         let s = i.obj(Kind::Set(Default::default()));
         if let Value::Obj(o) = &s {
-            o.borrow_mut().proto = Some(ws_proto.clone());
+            o.borrow_mut().set_proto(Some(ws_proto.clone()));
         }
         if !matches!(arg(&a, 0), Value::Undefined | Value::Null) {
             let add = i.get(&s, "add")?;
-            for v in i.iterate(&arg(&a, 0))? {
+            i.iterate_each(&arg(&a, 0), &mut |i, v| {
                 i.call(&add, s.clone(), vec![v])?;
-            }
+                Ok(())
+            })?;
         }
         Ok(s)
     });
@@ -3229,7 +3331,7 @@ pub fn install(i: &mut Interp) {
         let groups = group(i, &a)?;
         let o = i.obj(Kind::Plain);
         if let Value::Obj(ob) = &o {
-            ob.borrow_mut().proto = None;
+            ob.borrow_mut().set_proto(None);
         }
         for (k, list) in groups {
             let k = i.key(&k)?;
@@ -3304,7 +3406,7 @@ pub fn install(i: &mut Interp) {
     }
 
     // Silence the unused-callable lint for Callable (used by interp's matches).
-    let _ = |c: &Callable| matches!(c, Callable::Native(_));
+    let _ = |c: &Callable| matches!(c, Callable::Native(..));
     let _ = to_i32;
     let _ = str_to_number;
 }
@@ -3363,7 +3465,7 @@ pub fn native_lengths(i: &mut Interp) {
             let f = t.borrow().get_own(name).and_then(|s| if let Slot::Data(v) = s { Some(v.clone()) } else { None });
             if let Some(Value::Obj(f)) = f {
                 let mut f = f.borrow_mut();
-                if matches!(f.kind, Kind::Function(Callable::Native(_))) && f.get_own("length").is_none() {
+                if matches!(f.kind, Kind::Function(Callable::Native(..))) && f.get_own("length").is_none() {
                     f.set_hidden("length", Value::Num(n.parse().unwrap_or(0.0)));
                 }
             }

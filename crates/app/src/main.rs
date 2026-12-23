@@ -5,6 +5,9 @@
 //! bundled engine). Pages render in the WebKit that ships with macOS.
 
 #[cfg(target_os = "macos")]
+#[global_allocator]
+static HEAP: volant_core::heap::Heap = volant_core::heap::Heap;
+
 mod mac;
 
 /// When the process started, for measuring how long launch takes.

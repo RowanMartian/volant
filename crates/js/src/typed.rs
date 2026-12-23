@@ -280,7 +280,7 @@ pub fn bytes_of(v: &Value) -> Option<Vec<u8>> {
 pub fn new_buffer(i: &Interp, bytes: Vec<u8>) -> Value {
     let o = i.obj(Kind::Buffer(bytes));
     if let Value::Obj(ob) = &o {
-        ob.borrow_mut().proto = Some(i.buffer_proto.clone());
+        ob.borrow_mut().set_proto(Some(i.buffer_proto.clone()));
     }
     o
 }
@@ -290,7 +290,7 @@ fn new_view(i: &Interp, view: View, proto: Option<Obj>) -> Value {
     let proto = proto.unwrap_or_else(|| if view.data_view { i.data_view_proto.clone() } else { i.typed_protos[view.elem.index()].clone() });
     let o = i.obj(Kind::Typed(view));
     if let Value::Obj(ob) = &o {
-        ob.borrow_mut().proto = Some(proto);
+        ob.borrow_mut().set_proto(Some(proto));
     }
     o
 }
@@ -357,7 +357,7 @@ fn this_view(i: &Interp, t: &Value) -> Res<View> {
 
 fn proto_of(t: &Value) -> Option<Obj> {
     match t {
-        Value::Obj(o) => o.borrow().proto.clone(),
+        Value::Obj(o) => o.borrow().proto().clone(),
         _ => None,
     }
 }
@@ -528,7 +528,7 @@ pub fn install(i: &mut Interp) {
         let values = v.values();
         let out = new_typed(i, v.elem, &values[s.min(values.len())..e.min(values.len())]);
         if let (Value::Obj(o), Some(p)) = (&out, proto_of(&t)) {
-            o.borrow_mut().proto = Some(p);
+            o.borrow_mut().set_proto(Some(p));
         }
         Ok(out)
     });
@@ -752,7 +752,7 @@ pub fn install(i: &mut Interp) {
             }
             let out = new_typed(i, v.elem, &values);
             if let (Value::Obj(o), Some(p)) = (&out, proto_of(&t)) {
-                o.borrow_mut().proto = Some(p);
+                o.borrow_mut().set_proto(Some(p));
             }
             Ok(out)
         });
@@ -768,7 +768,7 @@ pub fn install(i: &mut Interp) {
     // ---------------------------------------------------------- Int8Array … BigUint64Array
     for (name, elem) in ELEMS {
         let proto = i.typed_protos[elem.index()].clone();
-        proto.borrow_mut().proto = Some(tp.clone());
+        proto.borrow_mut().set_proto(Some(tp.clone()));
         let f = i.native(move |i, t, a| {
             if !matches!(&t, Value::Obj(o) if o.borrow().get_own("__new__").is_some()) {
                 return i.throw("TypeError", &format!("calling a builtin {name} constructor without new is forbidden"));
@@ -778,7 +778,7 @@ pub fn install(i: &mut Interp) {
         let Value::Obj(fo) = f.clone() else { unreachable!() };
         {
             let mut b = fo.borrow_mut();
-            b.proto = Some(tc.clone());
+            b.set_proto(Some(tc.clone()));
             b.set_hidden("prototype", Value::Obj(proto.clone()));
             b.set_hidden("name", Value::Str(name.into()));
             b.set_hidden("length", Value::Num(3.0));

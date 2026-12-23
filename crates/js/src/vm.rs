@@ -11,67 +11,90 @@
 //! `next()`, or the promise reaction that the awaited value settles).
 
 use crate::compile::{Code, Op};
+use crate::env::{Env, Stack};
 use crate::jsstr::JsStr;
-use crate::interp::{num_to_string, string_at, to_i32, Callable, Interp, Kind, Obj, Object, Res, Slot, Value};
+use crate::interp::{num_to_string, string_at, to_i32, Callable, Interp, Kind, Native, Obj, Object, Res, Slot, Value};
+use crate::object::{GlobalIc, Ic, Wrote};
 use crate::promise::{PState, SYM_ITERATOR};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
-
-/// A heap environment: the captured variables of a function or block.
-pub struct Env {
-    pub vars: RefCell<Vec<Value>>,
-    pub parent: Option<Rc<Env>>,
-}
-
-impl Env {
-    pub fn new(n: u32, parent: Option<Rc<Env>>) -> Self {
-        Env { vars: RefCell::new(vec![Value::Undefined; n as usize]), parent }
-    }
-}
 
 /// A function made from compiled code.
 pub struct Closure {
     pub code: Rc<Code>,
-    pub env: Option<Rc<Env>>,
+    pub env: Option<Env>,
     /// The parent class, for `super` in methods and constructors.
     pub sup: Option<Box<Value>>,
 }
 
 struct Handler {
     pc: u32,
-    sp: usize,
-    env: Option<Rc<Env>>,
+    /// How many values were on the stack.
+    sp: u32,
+    env: Option<Env>,
 }
 
+/// A running function. `this` and the function itself are on the stack just below its
+/// arguments, at `bp - 2` and `bp - 1`.
 pub struct Frame {
     code: Rc<Code>,
-    pc: usize,
-    /// Where the arguments start in the stack (this and the function are just below).
-    bp: usize,
-    argc: usize,
-    /// Where the locals start (after the arguments).
-    lp: usize,
-    env: Option<Rc<Env>>,
-    // `this` and the function itself are on the stack at bp - 2 and bp - 1.
-    handlers: Vec<Handler>,
+    env: Option<Env>,
+    pc: u32,
+    /// Where the arguments start in the stack.
+    bp: u32,
+    /// Where its variables start: the arguments it names, then its locals. (That's `bp`,
+    /// unless it wants its arguments kept as they were passed.)
+    lp: u32,
+    argc: u32,
+    /// Its `try` regions are the run's handlers from here on.
+    handlers: u32,
     /// A `new` call: an object it returns replaces `this`.
     construct: bool,
     /// `new.target` when it isn't the function itself (`Reflect.construct`, `super()`).
-    new_target: Value,
+    new_target: Option<Box<Value>>,
+}
+
+/// What a run of the VM works in.
+pub(crate) struct Run {
+    stack: Stack,
+    frames: Vec<Frame>,
+    handlers: Vec<Handler>,
+}
+
+impl Run {
+    fn new(cap: usize) -> Run {
+        Run { stack: Stack::new(cap), frames: Vec::new(), handlers: Vec::new() }
+    }
+
+    fn parts(self) -> (Stack, Vec<Frame>, Vec<Handler>) {
+        let r = std::mem::ManuallyDrop::new(self);
+        // SAFETY: moved out of something that won't be dropped.
+        unsafe { (r.stack, std::ptr::read(&r.frames), std::ptr::read(&r.handlers)) }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.stack.free();
+    }
 }
 
 /// A frame that's waiting: a generator between `next()`s, an async function
 /// at an `await`, a module linked but not yet run.
 pub struct Suspended {
     frame: Frame,
-    stack: Vec<Value>,
+    run: Run,
 }
 
 pub struct GenState {
     susp: Option<Suspended>,
     started: bool,
+    /// Its body is on the call stack, or (async) at an `await`.
     running: bool,
     is_async: bool,
+    /// An async generator's calls not answered yet: `next`, `throw` or `return` (0, 1, 2),
+    /// what was sent and the promise to settle.
+    queue: std::collections::VecDeque<(u8, Value, Value)>,
 }
 
 impl GenState {
@@ -83,14 +106,41 @@ impl GenState {
 /// The VM's own iterators over built-in collections.
 pub enum IterState {
     /// An array, live (it sees items added while it runs).
-    Array(Obj, usize),
-    /// A snapshot (string characters, Set and Map entries, `for in` keys).
+    Array(Obj, usize, Part),
+    /// A Map or Set, live, and how far it has got.
+    Table(Obj, Rc<std::cell::Cell<usize>>, Part),
+    /// A snapshot (string characters, `for in` keys).
     List(Vec<Value>, usize),
+}
+
+/// What an iterator gives of each entry.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Part {
+    Keys,
+    Values,
+    Entries,
+}
+
+/// An iterator over a Map or Set.
+pub fn table_iter(o: &Obj, part: Part) -> Option<IterState> {
+    match &mut o.borrow_mut().kind {
+        Kind::Map(t) | Kind::Set(t) => Some(IterState::Table(o.clone(), t.cursor(), part)),
+        _ => None,
+    }
+}
+
+/// What a generator gave.
+enum Step {
+    Yield(Value),
+    Result(Value),
+    Done(Value),
 }
 
 pub(crate) enum Exit {
     Return(Value),
-    Yield(Value),
+    Yield(Value, Suspended),
+    /// `yield*`: an inner iterator's result, passed on as it is.
+    YieldResult(Value, Suspended),
     Await(Value, Suspended),
     InitDone(Suspended),
 }
@@ -105,52 +155,18 @@ pub(crate) enum Input {
 
 /// The hidden property holding a class's instance-field initialiser.
 const FIELDS: &str = "\0fields";
-/// A global variable's inline cache marks a `let`/`const` binding's position with this bit.
-const IC_LEX: u32 = 1 << 31;
 
 #[inline]
 fn cstr(code: &Code, i: u32) -> &Rc<str> {
-    match &code.consts[i as usize] {
-        Value::Str(s) => s.as_rc(),
-        _ => unreachable!("a name constant"),
-    }
+    &code.names[i as usize]
 }
 
-/// The own data property `k` of a plain object (or its prototype), using the cache.
-#[inline]
-fn fast_get(o: &Obj, k: &str, ic: &Cell<u32>) -> Option<Value> {
-    let b = o.borrow();
-    match &b.kind {
-        Kind::Plain | Kind::Error | Kind::Function(_) => {}
-        // An array's length, and its methods (index keys take the slow path).
-        Kind::Array(_) if b.live => return None,
-        Kind::Array(a) => {
-            if k == "length" {
-                return Some(Value::Num(a.len() as f64));
-            }
-            if k.as_bytes().first().is_none_or(|c| c.is_ascii_digit()) {
-                return None;
-            }
-        }
-        _ => return None,
-    }
-    if let Some(i) = b.find(k, ic.get()) {
-        ic.set(i as u32);
-        return match b.slot_at(i) {
-            Slot::Data(v) => Some(v.clone()),
-            Slot::Accessor(Some(g), _) => plain_getter(g),
-            _ => None,
-        };
-    }
-    if matches!(b.kind, Kind::Function(_)) {
-        return None;
-    }
-    let p = b.proto.as_ref()?.borrow();
-    let i = p.find(k, ic.get())?;
-    ic.set(i as u32);
-    match p.slot_at(i) {
+/// A property's value if it's there to be copied: data, or a [`plain_getter`]'s.
+#[inline(always)]
+fn ready(s: &Slot) -> Option<Value> {
+    match s {
         Slot::Data(v) => Some(v.clone()),
-        _ => None,
+        Slot::Accessor(a) => plain_getter(a.get.as_ref()?),
     }
 }
 
@@ -165,16 +181,108 @@ pub(crate) fn plain_getter(g: &Obj) -> Option<Value> {
     if c.code.has_env || c.code.is_async || c.code.is_gen {
         return None;
     }
-    let v = env_at(&c.env, d)?.vars.try_borrow().ok()?.get(i as usize)?.clone();
-    Some(v)
+    Some(env_up(&c.env, d)?.get(i))
 }
 
-fn env_at(env: &Option<Rc<Env>>, depth: u32) -> Option<&Rc<Env>> {
+fn env_up(env: &Option<Env>, depth: u32) -> Option<&Env> {
     let mut e = env.as_ref()?;
     for _ in 0..depth {
-        e = e.parent.as_ref()?;
+        e = e.parent()?;
     }
     Some(e)
+}
+
+#[inline(always)]
+fn env_at(env: &Option<Env>, depth: u32) -> &Env {
+    env_up(env, depth).expect("a variable's environment")
+}
+
+/// The element `k` of an array, if it's there to be copied.
+#[inline(always)]
+fn element(o: &Value, k: &Value) -> Option<Value> {
+    let (Value::Obj(o), Value::Num(n)) = (o, k) else { return None };
+    let i = *n as usize;
+    if i as f64 != *n {
+        return None;
+    }
+    let b = o.try_borrow().ok()?;
+    match &b.kind {
+        Kind::Array(a) if !b.live => a.get(i).cloned(),
+        _ => None,
+    }
+}
+
+/// The `length` of a string or an array.
+#[inline(always)]
+fn length(v: &Value) -> Option<usize> {
+    match v {
+        Value::Str(s) => Some(s.utf16_len()),
+        Value::Obj(o) => {
+            let b = o.try_borrow().ok()?;
+            match &b.kind {
+                Kind::Array(a) if !b.live => Some(a.len()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The getter, if it's a compiled one, that a cache says a read of `v`'s property goes to.
+#[inline(always)]
+fn getter(v: &Value, ic: &Ic, epoch: u32) -> Option<(Value, Rc<Code>, Option<Env>)> {
+    let Value::Obj(o) = v else { return None };
+    let Some(Slot::Accessor(a)) = ic.read(o, epoch) else { return None };
+    let g = Value::Obj(a.get.clone()?);
+    let (code, env) = compiled(&g)?;
+    Some((g, code, env))
+}
+
+fn native_of(v: &Value) -> Option<Native> {
+    match v {
+        Value::Obj(o) => match &o.borrow().kind {
+            Kind::Function(Callable::Native(n, _)) => Some(n.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The code of a compiled function that runs as it's called (no generator or async function).
+#[inline(always)]
+pub(crate) fn compiled(v: &Value) -> Option<(Rc<Code>, Option<Env>)> {
+    match v {
+        Value::Obj(o) => match &o.borrow().kind {
+            Kind::Function(Callable::Closure(c)) if c.code.direct => Some((c.code.clone(), c.env.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+fn modulo(x: f64, y: f64) -> f64 {
+    // Integers (the usual case) skip the floating-point remainder.
+    if x.fract() == 0.0 && y.fract() == 0.0 && x.abs() < 9.0e15 && y.abs() < 9.0e15 && y != 0.0 {
+        let r = (x as i64 % y as i64) as f64;
+        if r == 0.0 && x < 0.0 {
+            -0.0
+        } else {
+            r
+        }
+    } else {
+        x % y
+    }
+}
+
+/// Names a function that hasn't got a name.
+fn name_function(f: &Value, name: impl FnOnce() -> Value) {
+    if let Value::Obj(o) = f {
+        let named = matches!(o.borrow().get_own("name"), Some(Slot::Data(Value::Str(s))) if !s.is_empty());
+        if !named {
+            o.borrow_mut().set_hidden("name", name());
+        }
+    }
 }
 
 /// `name`, `length` and `prototype` of a compiled function, made when first read.
@@ -182,15 +290,23 @@ pub(crate) fn lazy_function_prop(i: &Interp, o: &Obj, k: &str) -> Option<Value> 
     if !matches!(k, "prototype" | "name" | "length") {
         return None;
     }
+    let mut gen = None;
     let (name, nparams, wants_proto) = match &o.borrow().kind {
-        Kind::Function(Callable::Closure(c)) => (c.code.name.clone(), c.code.nparams, !c.code.arrow && !c.code.method),
+        Kind::Function(Callable::Closure(c)) => {
+            if c.code.is_gen {
+                gen = Some(if c.code.is_async { &i.async_generator_proto } else { &i.generator_proto });
+            }
+            (c.code.name.clone(), c.code.nparams, c.code.is_gen || (!c.code.arrow && !c.code.method && !c.code.is_async))
+        }
         // Built-in functions: a length (their arity isn't recorded) and an empty name if they have none.
-        Kind::Function(Callable::Native(_)) if k != "prototype" => (Some("".into()), 0, false),
+        Kind::Function(Callable::Native(..)) if k != "prototype" => (Some("".into()), 0, false),
         _ => return None,
     };
     let v = match k {
         "name" => Value::Str((name.unwrap_or_else(|| "".into())).into()),
         "length" => Value::Num(nparams as f64),
+        // What a generator function makes inherits from its prototype, which has no constructor.
+        _ if gen.is_some() => Value::Obj(Rc::new(RefCell::new(Object::new(gen.cloned(), Kind::Plain)))),
         _ if wants_proto => {
             let proto = Rc::new(RefCell::new(Object::new(Some(i.object_proto.clone()), Kind::Plain)));
             proto.borrow_mut().set_hidden("constructor", Value::Obj(o.clone()));
@@ -245,11 +361,15 @@ impl Interp {
             let slot = o.borrow().get_own(k).cloned();
             match slot {
                 Some(Slot::Data(v)) => return Ok(v),
-                Some(Slot::Accessor(Some(g), _)) => return self.call(&Value::Obj(g), this.clone(), vec![]),
-                Some(Slot::Accessor(None, _)) => return Ok(Value::Undefined),
+                Some(Slot::Accessor(a)) => {
+                    return match &a.get {
+                        Some(g) => self.call(&Value::Obj(g.clone()), this.clone(), vec![]),
+                        None => Ok(Value::Undefined),
+                    }
+                }
                 None => {}
             }
-            let next = o.borrow().proto.clone();
+            let next = o.borrow().proto().clone();
             cur = next;
         }
         Ok(Value::Undefined)
@@ -268,15 +388,16 @@ impl Interp {
             }
             let slot = o.borrow().get_own(k).cloned();
             match slot {
-                Some(Slot::Accessor(Some(_), Some(s))) | Some(Slot::Accessor(None, Some(s))) => {
-                    self.call(&Value::Obj(s), this.clone(), vec![v])?;
+                Some(Slot::Accessor(a)) => {
+                    if let Some(s) = &a.set {
+                        self.call(&Value::Obj(s.clone()), this.clone(), vec![v])?;
+                    }
                     return Ok(());
                 }
-                Some(Slot::Accessor(_, None)) => return Ok(()),
                 Some(Slot::Data(_)) => break,
                 None => {}
             }
-            let next = o.borrow().proto.clone();
+            let next = o.borrow().proto().clone();
             cur = next;
         }
         match this {
@@ -293,20 +414,23 @@ impl Interp {
         }
     }
 
-    fn take_stack(&mut self) -> Vec<Value> {
-        self.stack_pool.pop().unwrap_or_else(|| Vec::with_capacity(64))
+    fn take_run(&mut self) -> Run {
+        self.runs.pop().unwrap_or_else(|| Run::new(256))
     }
 
-    fn give_stack(&mut self, mut s: Vec<Value>) {
-        if self.stack_pool.len() < 16 && s.capacity() <= 1 << 16 {
-            s.clear();
-            self.stack_pool.push(s);
+    /// Gives back what a finished run worked in, for the next to use.
+    fn give_run(&mut self, mut stack: Stack, mut frames: Vec<Frame>, mut handlers: Vec<Handler>) {
+        stack.truncate(0);
+        frames.clear();
+        handlers.clear();
+        let run = Run { stack, frames, handlers };
+        if self.runs.len() < 16 && run.stack.capacity() <= 1 << 16 {
+            self.runs.push(run);
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn enter(&mut self, code: &Code) {
-        self.frames += 1;
         self.call_stack.push(code);
         // A function runs with the globals of the realm it was made in.
         let r = code.realm.get();
@@ -315,9 +439,8 @@ impl Interp {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn leave(&mut self) {
-        self.frames = self.frames.saturating_sub(1);
         self.call_stack.pop();
         let r = match self.call_stack.last() {
             // SAFETY: see `Interp::call_stack`.
@@ -330,11 +453,13 @@ impl Interp {
     }
 
     /// For a call of Function.prototype.call or .apply (at `fpos`, its function
-    /// as `this` below it) whose function is compiled and plain: rewrites the stack
+    /// as `this` below it) whose function is compiled and plain, or built in: rewrites the stack
     /// to a direct call of that function and gives the new argument count. None
     /// (the stack untouched) for anything else.
-    fn unwrap_call_apply(&self, stack: &mut Vec<Value>, fpos: usize, argc: usize) -> Option<usize> {
-        let Value::Obj(callee) = &stack[fpos] else { return None };
+    fn unwrap_call_apply(&self, stack: &mut Stack, fpos: usize, argc: usize) -> Option<usize> {
+        // SAFETY: values on the stack, looked at one at a time.
+        let at = |s: &Stack, i: usize| unsafe { &mut *s.at(i) };
+        let Value::Obj(callee) = &*at(stack, fpos) else { return None };
         let apply = if self.fn_call.as_ref().is_some_and(|c| Rc::ptr_eq(c, callee)) {
             false
         } else if self.fn_apply.as_ref().is_some_and(|c| Rc::ptr_eq(c, callee)) {
@@ -342,57 +467,104 @@ impl Interp {
         } else {
             return None;
         };
-        let plain = match &stack[fpos - 1] {
-            Value::Obj(o) => matches!(&o.borrow().kind, Kind::Function(Callable::Closure(c)) if !c.code.is_gen && !c.code.is_async && !c.code.class_ctor),
+        let plain = match &*at(stack, fpos - 1) {
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Function(Callable::Closure(c)) => c.code.direct && !c.code.class_ctor,
+                Kind::Function(Callable::Native(..)) => true,
+                _ => false,
+            },
             _ => false,
         };
         if !plain {
             return None;
         }
         if apply {
-            let items = match stack.get(fpos + 2).filter(|_| argc >= 2) {
-                None | Some(Value::Undefined | Value::Null) => Vec::new(),
-                Some(Value::Obj(o)) if Interp::proxy_parts(&stack[fpos + 2]).is_none() => match &o.borrow().kind {
-                    Kind::Array(a) => a.clone(),
+            let items = match argc {
+                0 | 1 => Vec::new(),
+                _ => match &*at(stack, fpos + 2) {
+                    Value::Undefined | Value::Null => Vec::new(),
+                    Value::Obj(o) => match &o.borrow().kind {
+                        Kind::Array(a) if !o.borrow().live => a.clone(),
+                        _ => return None,
+                    },
                     _ => return None,
                 },
-                _ => return None,
             };
-            let this = if argc >= 1 { stack[fpos + 1].clone() } else { Value::Undefined };
+            let this = if argc >= 1 { at(stack, fpos + 1).clone() } else { Value::Undefined };
             stack.truncate(fpos + 1);
-            stack.swap(fpos - 1, fpos);
-            stack[fpos - 1] = this;
+            let f = std::mem::replace(at(stack, fpos - 1), this);
+            *at(stack, fpos) = f;
             let n = items.len();
-            stack.extend(items);
+            stack.room(n);
+            for v in items {
+                stack.push(v);
+            }
             return Some(n);
         }
-        let this = if argc >= 1 { stack.remove(fpos + 1) } else { Value::Undefined };
-        stack.swap(fpos - 1, fpos);
-        stack[fpos - 1] = this;
+        // [f call this args…] → [this f args…]
+        let this = if argc >= 1 {
+            let this = std::mem::replace(at(stack, fpos + 1), Value::Undefined);
+            for i in fpos + 1..fpos + argc {
+                *at(stack, i) = std::mem::replace(at(stack, i + 1), Value::Undefined);
+            }
+            stack.pop();
+            this
+        } else {
+            Value::Undefined
+        };
+        let f = std::mem::replace(at(stack, fpos - 1), this);
+        *at(stack, fpos) = f;
         Some(argc.saturating_sub(1))
     }
 
-    /// A frame for `code` whose arguments are already on the stack at `bp`.
-    #[allow(clippy::too_many_arguments)]
-    /// `nullish_this`: `this` (at bp - 2) is undefined or null.
-    fn make_frame(&self, stack: &mut Vec<Value>, code: Rc<Code>, env: Option<Rc<Env>>, nullish_this: bool, bp: usize, argc: usize, construct: bool) -> Frame {
-        if nullish_this && !code.strict && !code.arrow {
-            let r = code.realm.get();
-            let g = if r == self.realm { self.global_obj.clone() } else { self.realms[r as usize].0.clone() };
-            stack[bp - 2] = Value::Obj(g);
-        }
-        let lp = bp + argc;
-        let need = lp + code.nlocals as usize;
-        if stack.len() <= need {
-            stack.reserve(need - stack.len());
-            while stack.len() < need {
-                stack.push(Value::Undefined);
+    /// Lays out the variables of a function whose `argc` arguments are the top of the stack,
+    /// and makes sure of room for all it does; where its variables start.
+    #[inline(always)]
+    fn lay_out(mut stack: Stack, code: &Code, argc: usize) -> (Stack, usize) {
+        let (nslots, nargs) = (code.nlocals as usize, code.nargs as usize);
+        // (Two more than its own, for a getter's `this` and itself.)
+        stack.room(nslots + code.max_stack as usize + 2);
+        let mut have = argc;
+        let mut lp = stack.len() - argc;
+        if code.keeps_args {
+            // The variables start as copies.
+            let bp = lp;
+            lp += argc;
+            have = argc.min(nargs);
+            for i in 0..have {
+                // SAFETY: one of the arguments.
+                stack.push(unsafe { (*stack.at(bp + i)).clone() });
             }
-        } else {
-            stack.truncate(need);
+        } else if argc > nargs {
+            stack.truncate(lp + nargs);
+            have = nargs;
         }
-        let env = if code.has_env { Some(Rc::new(Env::new(code.env_size, env))) } else { env };
-        Frame { code, pc: 0, bp, argc, lp, env, handlers: Vec::new(), construct, new_target: Value::Undefined }
+        for _ in have..nslots {
+            stack.push(Value::Undefined);
+        }
+        (stack, lp)
+    }
+
+    /// The frame of a function called from Rust, whose `this`, function and arguments are on the stack.
+    fn first_frame(&self, run: &mut Run, code: Rc<Code>, env: Option<Env>, argc: usize, construct: bool) -> Frame {
+        let bp = run.stack.len() - argc;
+        if code.sloppy_this {
+            // SAFETY: `this` is just below the function.
+            let this = unsafe { &mut *run.stack.at(bp - 2) };
+            if matches!(this, Value::Undefined | Value::Null) {
+                *this = self.global_this(&code);
+            }
+        }
+        let (stack, lp) = Self::lay_out(run.stack, &code, argc);
+        run.stack = stack;
+        let env = if code.has_env { Some(Env::new(code.env_size, env)) } else { env };
+        Frame { code, env, pc: 0, bp: bp as u32, lp: lp as u32, argc: argc as u32, handlers: 0, construct, new_target: None }
+    }
+
+    /// `this` of a sloppy function called without one.
+    fn global_this(&self, code: &Code) -> Value {
+        let r = code.realm.get();
+        Value::Obj(if r == self.realm { self.global_obj.clone() } else { self.realms[r as usize].0.clone() })
     }
 
     /// A base class's instance fields, set up on `this` before its constructor runs.
@@ -410,11 +582,12 @@ impl Interp {
 
     /// Runs a compiled script with `this`; its completion value.
     pub(crate) fn run_code(&mut self, code: Rc<Code>, this: Value) -> Res<Value> {
-        let mut stack = self.take_stack();
-        stack.push(this.clone());
-        stack.push(Value::Undefined);
-        let frame = self.make_frame(&mut stack, code, None, matches!(this, Value::Undefined | Value::Null), 2, 0, false);
-        match self.execute(stack, frame, Input::Start)? {
+        let mut run = self.take_run();
+        run.stack.room(2);
+        run.stack.push(this);
+        run.stack.push(Value::Undefined);
+        let frame = self.first_frame(&mut run, code, None, 0, false);
+        match self.execute(run, frame, Input::Start)? {
             Exit::Return(v) => Ok(v),
             _ => Ok(Value::Undefined),
         }
@@ -423,6 +596,22 @@ impl Interp {
     /// Calls a compiled function (from Rust: a native, a timer, an event).
     pub(crate) fn call_closure(&mut self, f: &Value, this: Value, args: Vec<Value>, construct: bool) -> Res<Value> {
         self.call_closure_as(f, this, args, construct, Value::Undefined)
+    }
+
+    /// Calls a compiled function that runs as it's called and isn't a class.
+    pub(crate) fn call_plain<const N: usize>(&mut self, f: &Value, code: Rc<Code>, env: Option<Env>, this: Value, args: [Value; N]) -> Res<Value> {
+        let mut run = self.take_run();
+        run.stack.room(2 + N);
+        run.stack.push(this);
+        run.stack.push(f.clone());
+        for a in args {
+            run.stack.push(a);
+        }
+        let frame = self.first_frame(&mut run, code, env, N, false);
+        match self.execute(run, frame, Input::Start)? {
+            Exit::Return(v) => Ok(v),
+            _ => Ok(Value::Undefined),
+        }
     }
 
     /// `call_closure` with an explicit `new.target`.
@@ -440,28 +629,47 @@ impl Interp {
         if base_class {
             self.run_fields(f, &this)?;
         }
-        let mut stack = if code.is_gen || code.is_async { Vec::with_capacity(16) } else { self.take_stack() };
-        stack.push(this.clone());
-        stack.push(f.clone());
         let argc = args.len();
-        stack.extend(args);
-        let mut frame = self.make_frame(&mut stack, code.clone(), env, matches!(this, Value::Undefined | Value::Null), 2, argc, construct);
-        frame.new_target = new_target;
+        // (What waits keeps its run, so it gets one that's just big enough.)
+        let waits = code.is_gen || code.is_async;
+        let mut run = if waits { Run::new(2 + argc + (code.nlocals + code.max_stack) as usize) } else { self.take_run() };
+        run.stack.room(2 + argc);
+        run.stack.push(this);
+        run.stack.push(f.clone());
+        for a in args {
+            run.stack.push(a);
+        }
+        let mut frame = self.first_frame(&mut run, code.clone(), env, argc, construct);
+        if !matches!(new_target, Value::Undefined) {
+            frame.new_target = Some(Box::new(new_target));
+        }
         if code.is_gen {
-            let st = GenState { susp: Some(Suspended { frame, stack }), started: false, running: false, is_async: code.is_async };
+            let mut susp = Suspended { frame, run };
+            if code.ready {
+                if let Exit::InitDone(s) = self.execute(susp.run, susp.frame, Input::Start)? {
+                    susp = s;
+                } else {
+                    return self.throw("SyntaxError", "a generator without a body");
+                }
+            }
+            let st = GenState { susp: Some(susp), started: false, running: false, is_async: code.is_async, queue: Default::default() };
+            let proto = match self.get(f, "prototype")? {
+                Value::Obj(p) => p,
+                _ if code.is_async => self.async_generator_proto.clone(),
+                _ => self.generator_proto.clone(),
+            };
             let g = self.obj(Kind::Generator(Rc::new(RefCell::new(st))));
             if let Value::Obj(o) = &g {
-                o.borrow_mut().proto = Some(self.generator_proto.clone());
+                o.borrow_mut().set_proto(Some(proto));
             }
             return Ok(g);
         }
         if code.is_async {
             let (p, _) = self.new_promise();
-            let _ = &code;
-            self.drive_async(Suspended { frame, stack }, Input::Start, p.clone());
+            self.drive_async(Suspended { frame, run }, Input::Start, p.clone());
             return Ok(p);
         }
-        match self.execute(stack, frame, Input::Start)? {
+        match self.execute(run, frame, Input::Start)? {
             Exit::Return(v) => Ok(v),
             _ => Ok(Value::Undefined),
         }
@@ -469,56 +677,178 @@ impl Interp {
 
     /// Runs (or resumes) an async function's frame; settles `p` when it ends.
     pub(crate) fn drive_async(&mut self, s: Suspended, input: Input, p: Value) {
-        match self.execute(s.stack, s.frame, input) {
+        match self.execute(s.run, s.frame, input) {
             Ok(Exit::Return(v)) => self.resolve_promise(&p, v),
             Err(e) => self.reject_promise(&p, e),
-            Ok(Exit::Await(v, s)) => {
-                let awaited = self.promise_resolve(v);
-                let cell = Rc::new(RefCell::new(Some(s)));
-                let (c1, p1) = (cell.clone(), p.clone());
-                let on_ok = self.native(move |i, _t, a| {
-                    if let Some(s) = c1.borrow_mut().take() {
-                        i.drive_async(s, Input::Next(a.into_iter().next().unwrap_or(Value::Undefined)), p1.clone());
-                    }
-                    Ok(Value::Undefined)
-                });
-                let on_err = self.native(move |i, _t, a| {
-                    if let Some(s) = cell.borrow_mut().take() {
-                        i.drive_async(s, Input::Throw(a.into_iter().next().unwrap_or(Value::Undefined)), p.clone());
-                    }
-                    Ok(Value::Undefined)
-                });
-                self.then_promise(&awaited, on_ok, on_err);
-            }
+            Ok(Exit::Await(v, s)) => self.when_settled(v, move |i, input| i.drive_async(s, input, p)),
             Ok(Exit::InitDone(s)) => self.drive_async(s, Input::Start, p),
-            Ok(Exit::Yield(_)) => self.resolve_promise(&p, Value::Undefined),
+            Ok(Exit::Yield(..) | Exit::YieldResult(..)) => self.resolve_promise(&p, Value::Undefined),
+        }
+    }
+
+    /// Goes on with `f` once `v` (or the promise it is) has settled.
+    fn when_settled(&mut self, v: Value, f: impl FnOnce(&mut Interp, Input) + 'static) {
+        let awaited = self.promise_resolve(v);
+        let cell = Rc::new(std::cell::Cell::new(Some(f)));
+        let other = cell.clone();
+        let on_ok = self.native(move |i, _t, a| {
+            if let Some(f) = cell.take() {
+                f(i, Input::Next(a.into_iter().next().unwrap_or(Value::Undefined)));
+            }
+            Ok(Value::Undefined)
+        });
+        let on_err = self.native(move |i, _t, a| {
+            if let Some(f) = other.take() {
+                f(i, Input::Throw(a.into_iter().next().unwrap_or(Value::Undefined)));
+            }
+            Ok(Value::Undefined)
+        });
+        self.then_promise(&awaited, on_ok, on_err);
+    }
+
+    /// Asks an async generator for its next step: the promise of its result. It takes
+    /// one request at a time, in the order they were made.
+    pub(crate) fn async_gen_call(&mut self, g: &Value, kind: u8, v: Value) -> Value {
+        let (p, _) = self.new_promise();
+        let st = match g {
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Generator(st) if st.borrow().is_async => Some(st.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match st {
+            Some(st) => {
+                st.borrow_mut().queue.push_back((kind, v, p.clone()));
+                self.async_gen_go(st);
+            }
+            None => {
+                let e = self.error("TypeError", "not an async generator");
+                self.reject_promise(&p, e);
+            }
+        }
+        p
+    }
+
+    /// Takes up its requests until it waits for something or has none left.
+    fn async_gen_go(&mut self, st: Rc<RefCell<GenState>>) {
+        loop {
+            let (kind, v, susp) = {
+                let mut b = st.borrow_mut();
+                if b.running {
+                    return;
+                }
+                let Some((kind, v, _)) = b.queue.front().cloned() else { return };
+                if !b.started && kind != 0 {
+                    // Finished before it began.
+                    b.susp = None;
+                }
+                (kind, v, b.susp.take())
+            };
+            let started = std::mem::replace(&mut st.borrow_mut().started, true);
+            let Some(s) = susp else {
+                match kind {
+                    0 => self.async_gen_answer(&st, Ok(Value::Undefined), true),
+                    1 => self.async_gen_answer(&st, Err(v), true),
+                    _ => {
+                        st.borrow_mut().running = true;
+                        self.when_settled(v, move |i, r| {
+                            st.borrow_mut().running = false;
+                            let r = match r {
+                                Input::Throw(e) => Err(e),
+                                Input::Next(v) => Ok(v),
+                                _ => Ok(Value::Undefined),
+                            };
+                            i.async_gen_answer(&st, r, true);
+                            i.async_gen_go(st);
+                        });
+                        return;
+                    }
+                }
+                continue;
+            };
+            let input = match kind {
+                1 => Input::Throw(v),
+                2 => Input::Resume(v, true),
+                _ if started => Input::Resume(v, false),
+                _ => Input::Start,
+            };
+            st.borrow_mut().running = true;
+            self.async_gen_run(&st, s, input);
+        }
+    }
+
+    /// Runs its body to the next `yield`, `await` or its end.
+    fn async_gen_run(&mut self, st: &Rc<RefCell<GenState>>, s: Suspended, input: Input) {
+        let r = self.execute(s.run, s.frame, input);
+        if let Ok(Exit::Await(v, s)) = r {
+            let st = st.clone();
+            return self.when_settled(v, move |i, input| {
+                i.async_gen_run(&st, s, input);
+                i.async_gen_go(st);
+            });
+        }
+        st.borrow_mut().running = false;
+        let (r, done) = match r {
+            Ok(Exit::Yield(v, s) | Exit::YieldResult(v, s)) => {
+                st.borrow_mut().susp = Some(s);
+                (Ok(v), false)
+            }
+            Ok(Exit::Return(v)) => (Ok(v), true),
+            Ok(_) => (Ok(Value::Undefined), true),
+            Err(e) => (Err(e), true),
+        };
+        self.async_gen_answer(st, r, done);
+    }
+
+    /// Settles its oldest request's promise.
+    fn async_gen_answer(&mut self, st: &Rc<RefCell<GenState>>, r: Res<Value>, done: bool) {
+        let Some((_, _, p)) = st.borrow_mut().queue.pop_front() else { return };
+        match r {
+            Ok(v) => {
+                let r = result_obj(self, v, done);
+                self.resolve_promise(&p, r);
+            }
+            Err(e) => self.reject_promise(&p, e),
         }
     }
 
     /// `gen.next(v)` / `gen.throw(e)` / `gen.return(v)` (`kind` 0, 1, 2).
     pub(crate) fn gen_resume(&mut self, g: &Value, kind: u8, v: Value) -> Res<Value> {
-        let Value::Obj(o) = g else {
-            return self.throw("TypeError", "not a generator");
+        Ok(match self.gen_step(g, kind, v)? {
+            Step::Yield(v) => result_obj(self, v, false),
+            Step::Result(r) => r,
+            Step::Done(v) => result_obj(self, v, true),
+        })
+    }
+
+    /// The same, without an object around the value.
+    fn gen_step(&mut self, g: &Value, kind: u8, v: Value) -> Res<Step> {
+        let st = match g {
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Generator(st) if !st.borrow().is_async => Some(st.clone()),
+                _ => None,
+            },
+            _ => None,
         };
-        let st = match &o.borrow().kind {
-            Kind::Generator(st) => st.clone(),
-            _ => return self.throw("TypeError", "not a generator"),
+        let Some(st) = st else {
+            return self.throw("TypeError", "not a generator");
         };
         if st.borrow().running {
             return self.throw("TypeError", "the generator is already running");
         }
         let susp = st.borrow_mut().susp.take();
-        let Some(mut susp) = susp else {
+        let Some(susp) = susp else {
             return match kind {
                 1 => Err(v),
-                2 => Ok(result_obj(self, v, true)),
-                _ => Ok(result_obj(self, Value::Undefined, true)),
+                2 => Ok(Step::Done(v)),
+                _ => Ok(Step::Done(Value::Undefined)),
             };
         };
         let started = std::mem::replace(&mut st.borrow_mut().started, true);
         let input = match kind {
             // return() before the first next() finishes without running the body.
-            2 if !started => return Ok(result_obj(self, v, true)),
+            2 if !started => return Ok(Step::Done(v)),
             2 => Input::Resume(v, true),
             1 => Input::Throw(v),
             _ if started => Input::Resume(v, false),
@@ -526,45 +856,33 @@ impl Interp {
         };
         st.borrow_mut().running = true;
         // The generator's frame runs on its own stack; it comes back on `yield`.
-        let stack = std::mem::take(&mut susp.stack);
-        let r = self.execute_gen(stack, susp.frame, input);
+        let r = self.execute(susp.run, susp.frame, input);
         let mut b = st.borrow_mut();
         b.running = false;
-        match r {
-            Ok((Exit::Yield(y), s)) => {
-                b.susp = s;
-                drop(b);
-                Ok(result_obj(self, y, false))
+        match r? {
+            Exit::Yield(y, s) => {
+                b.susp = Some(s);
+                Ok(Step::Yield(y))
             }
-            Ok((Exit::Return(r), _)) => {
-                drop(b);
-                Ok(result_obj(self, r, true))
+            Exit::YieldResult(r, s) => {
+                b.susp = Some(s);
+                Ok(Step::Result(r))
             }
-            Ok(_) => {
-                drop(b);
-                Ok(result_obj(self, Value::Undefined, true))
-            }
-            Err(e) => Err(e),
+            Exit::Return(r) => Ok(Step::Done(r)),
+            _ => Ok(Step::Done(Value::Undefined)),
         }
-    }
-
-    /// Like [`execute`](Self::execute), keeping the frame when it yields.
-    fn execute_gen(&mut self, stack: Vec<Value>, frame: Frame, input: Input) -> Res<(Exit, Option<Suspended>)> {
-        self.yielded = None;
-        let r = self.execute(stack, frame, input)?;
-        Ok((r, self.yielded.take()))
     }
 
     // ------------------------------------------------------------ modules
 
     /// A module's top-level frame, run up to its `InitDone` (functions hoisted).
-    pub(crate) fn module_frame(&mut self, code: Rc<Code>) -> Res<(Suspended, Rc<Env>)> {
-        let mut stack = Vec::with_capacity(32);
-        stack.push(Value::Undefined);
-        stack.push(Value::Undefined);
-        let frame = self.make_frame(&mut stack, code, None, true, 2, 0, false);
+    pub(crate) fn module_frame(&mut self, code: Rc<Code>) -> Res<(Suspended, Env)> {
+        let mut run = Run::new(32);
+        run.stack.push(Value::Undefined);
+        run.stack.push(Value::Undefined);
+        let frame = self.first_frame(&mut run, code, None, 0, false);
         let env = frame.env.clone().expect("a module environment");
-        match self.execute(stack, frame, Input::Start)? {
+        match self.execute(run, frame, Input::Start)? {
             Exit::InitDone(s) => Ok((s, env)),
             _ => self.throw("SyntaxError", "module without a body"),
         }
@@ -604,33 +922,58 @@ impl Interp {
 
     // ------------------------------------------------------------ the loop
 
-    pub(crate) fn execute(&mut self, mut stack: Vec<Value>, mut f: Frame, input: Input) -> Res<Exit> {
-        let mut frames: Vec<Frame> = Vec::new();
+    pub(crate) fn execute(&mut self, run: Run, mut f: Frame, input: Input) -> Res<Exit> {
+        let (mut stack, mut frames, mut handlers) = run.parts();
         self.enter(&f.code);
         // A call from native code (a callback, a getter) counts against the budget too.
+        // (Time is looked at here as well: a built-in may be what's looping.)
         self.steps += 1;
-        if self.steps > self.max_steps {
+        if self.steps > self.max_steps || (self.steps & 1023 == 0 && self.out_of_time()) {
             self.leave();
+            self.give_run(stack, frames, handlers);
             return Err(self.error("RangeError", "the script ran too long and was stopped"));
         }
+        // SAFETY: this thread's, which outlives the call.
+        let epoch = unsafe { &*crate::object::epoch_cell() };
         // SAFETY: `f` (or the frame it's in) holds the code for as long as it runs here;
-        // `code` changes whenever `f` does.
+        // `code` and what's in it change whenever `f` does.
         let mut code: &Code = unsafe { &*Rc::as_ptr(&f.code) };
-        // The running function's instructions, read without a bounds check: every
-        // function ends in a Return and every jump lands inside it.
+        // The running function's instructions and caches, read without a bounds check: every
+        // function ends in a Return, every jump lands inside it and every cache was counted.
         let mut ops: *const Op = code.ops.as_ptr();
-        let mut pc = f.pc;
+        let mut ics: *const Ic = code.ics().as_ptr();
+        let mut ip = unsafe { ops.add(f.pc as usize) };
+        // Its variables. (Stale once the stack grows: only a call can make it.)
+        let mut lp: *mut Value = stack.at(f.lp as usize);
         let mut pending = None;
         match input {
             Input::Start => {}
             Input::Next(v) => stack.push(v),
+            // (A `yield*` passes it on to the iterator it's going through.)
+            Input::Throw(e) if f.pc > 0 && matches!(code.ops[f.pc as usize - 1], Op::YieldFrom(_)) => {
+                stack.push(e);
+                stack.push(Value::Null);
+            }
             Input::Throw(e) => pending = Some(e),
             Input::Resume(v, ret) => {
                 stack.push(v);
                 stack.push(Value::Bool(ret));
             }
         }
-        let frame_limit = self.max_depth.saturating_mul(16).max(1000);
+        let frame_limit = self.max_depth.saturating_mul(16).max(1000) as usize;
+        // Takes up `f`, the frame now running, at its `pc`.
+        macro_rules! resume {
+            () => {
+                // SAFETY: as above.
+                unsafe {
+                    code = &*Rc::as_ptr(&f.code);
+                    ops = code.ops.as_ptr();
+                    ics = code.ics().as_ptr();
+                    ip = ops.add(f.pc as usize);
+                    lp = stack.at(f.lp as usize);
+                }
+            };
+        }
         'outer: loop {
             let err: Value = match pending.take() {
                 Some(e) => e,
@@ -643,59 +986,67 @@ impl Interp {
                             }
                         };
                     }
-                    macro_rules! pop {
+                    // The i'th variable.
+                    macro_rules! local {
+                        ($i:expr) => {{
+                            debug_assert!(($i as u32) < code.nlocals);
+                            // SAFETY: one of the frame's variables, which are all set.
+                            unsafe { &mut *lp.add($i as usize) }
+                        }};
+                    }
+                    macro_rules! this {
                         () => {
-                            stack.pop().unwrap_or(Value::Undefined)
+                            // SAFETY: there for as long as the frame is.
+                            unsafe { &mut *stack.at(f.bp as usize - 2) }
                         };
                     }
-                    macro_rules! top {
+                    macro_rules! callee {
                         () => {
-                            stack.last_mut().expect("an operand")
+                            // SAFETY: there for as long as the frame is.
+                            unsafe { &*stack.at(f.bp as usize - 1) }
                         };
                     }
-                    // Numbers take the fast path; anything else becomes a Number or a
-                    // BigInt first (two BigInts use BigInt arithmetic).
+                    macro_rules! cell {
+                        ($ic:expr) => {{
+                            debug_assert!($ic < code.nics);
+                            // SAFETY: see `ics` above.
+                            unsafe { &*ics.add($ic as usize) }
+                        }};
+                    }
                     // The two numbers on top of the stack, if they are numbers.
                     macro_rules! nums2 {
-                        () => {{
-                            let n = stack.len();
-                            match (stack.get(n.wrapping_sub(2)), stack.get(n.wrapping_sub(1))) {
-                                (Some(Value::Num(x)), Some(Value::Num(y))) => Some((*x, *y)),
+                        () => {
+                            match (&*stack.top(1), &*stack.top(0)) {
+                                (Value::Num(x), Value::Num(y)) => Some((*x, *y)),
                                 _ => None,
                             }
-                        }};
+                        };
                     }
                     // Replaces the two numbers on top (just checked by nums2!) with one value.
                     macro_rules! put2 {
                         ($v:expr) => {{
                             let v: Value = $v;
-                            let n = stack.len();
                             // SAFETY: both slots hold numbers, which need no drop.
                             unsafe {
-                                stack.set_len(n - 1);
-                                std::ptr::write(stack.as_mut_ptr().add(n - 2), v);
+                                stack.sp = stack.sp.sub(1);
+                                stack.sp.sub(1).write(v);
                             }
                         }};
                     }
+                    // Numbers take the fast path; anything else becomes a Number or a
+                    // BigInt first (two BigInts use BigInt arithmetic).
                     macro_rules! num2 {
                         ($op:expr, $a:ident, $b:ident, $body:expr) => {{
                             if let Some(($a, $b)) = nums2!() {
                                 put2!(Value::Num($body));
                                 continue;
                             }
-                            let rb = pop!();
-                            let ra = pop!();
-                            let r = match (&ra, &rb) {
-                                (Value::Num(x), Value::Num(y)) => {
-                                    let ($a, $b) = (*x, *y);
-                                    Value::Num($body)
-                                }
-                                _ => match (tri!(self.to_numeric(&ra)), tri!(self.to_numeric(&rb))) {
-                                    (Value::Num($a), Value::Num($b)) => Value::Num($body),
-                                    (x, y) => tri!(self.big_op($op, &x, &y)),
-                                },
-                            };
-                            stack.push(r);
+                            let rb = stack.pop();
+                            let ra = stack.pop();
+                            stack.push(match (tri!(self.to_numeric(&ra)), tri!(self.to_numeric(&rb))) {
+                                (Value::Num($a), Value::Num($b)) => Value::Num($body),
+                                (x, y) => tri!(self.big_op($op, &x, &y)),
+                            });
                         }};
                     }
                     macro_rules! int2 {
@@ -705,22 +1056,15 @@ impl Interp {
                                 put2!(Value::Num($body));
                                 continue;
                             }
-                            let rb = pop!();
-                            let ra = pop!();
-                            let r = match (&ra, &rb) {
+                            let rb = stack.pop();
+                            let ra = stack.pop();
+                            stack.push(match (tri!(self.to_numeric(&ra)), tri!(self.to_numeric(&rb))) {
                                 (Value::Num(x), Value::Num(y)) => {
-                                    let ($a, $b) = (to_i32(*x), to_i32(*y));
+                                    let ($a, $b) = (to_i32(x), to_i32(y));
                                     Value::Num($body)
                                 }
-                                _ => match (tri!(self.to_numeric(&ra)), tri!(self.to_numeric(&rb))) {
-                                    (Value::Num(x), Value::Num(y)) => {
-                                        let ($a, $b) = (to_i32(x), to_i32(y));
-                                        Value::Num($body)
-                                    }
-                                    (x, y) => tri!(self.big_op($op, &x, &y)),
-                                },
-                            };
-                            stack.push(r);
+                                (x, y) => tri!(self.big_op($op, &x, &y)),
+                            });
                         }};
                     }
                     // The budget is counted at each loop's backward jump and each call
@@ -735,11 +1079,13 @@ impl Interp {
                     }
                     macro_rules! jump {
                         ($to:expr) => {{
-                            let to = $to as usize;
-                            if to < pc {
+                            debug_assert!(($to as usize) < code.ops.len());
+                            // SAFETY: jumps land inside the function.
+                            let to = unsafe { ops.add($to as usize) };
+                            if to < ip {
                                 tick!();
                             }
-                            pc = to
+                            ip = to
                         }};
                     }
                     // A comparison and the conditional jump after it, taken together:
@@ -747,21 +1093,20 @@ impl Interp {
                     macro_rules! branch {
                         ($b:expr) => {{
                             let b: bool = $b;
-                            debug_assert!(pc < code.ops.len());
                             // SAFETY: a comparison is never a function's last instruction.
-                            match Some(unsafe { &*ops.add(pc) }) {
-                                Some(Op::JumpIfFalse(to)) => {
+                            match unsafe { &*ip } {
+                                Op::JumpIfFalse(to) => {
                                     if b {
-                                        pc += 1
+                                        ip = unsafe { ip.add(1) };
                                     } else {
                                         jump!(*to)
                                     }
                                 }
-                                Some(Op::JumpIfTrue(to)) => {
+                                Op::JumpIfTrue(to) => {
                                     if b {
                                         jump!(*to)
                                     } else {
-                                        pc += 1
+                                        ip = unsafe { ip.add(1) };
                                     }
                                 }
                                 _ => stack.push(Value::Bool(b)),
@@ -769,285 +1114,430 @@ impl Interp {
                         }};
                     }
                     macro_rules! cmp {
-                        ($test:expr) => {{
-                            let t: fn(std::cmp::Ordering) -> bool = $test;
-                            if let Some((x, y)) = nums2!() {
-                                let n = stack.len();
+                        ($a:ident, $b:ident, $fast:expr, $test:expr) => {{
+                            if let Some(($a, $b)) = nums2!() {
                                 // SAFETY: both slots hold numbers, which need no drop.
-                                unsafe { stack.set_len(n - 2) };
-                                branch!(x.partial_cmp(&y).map(t).unwrap_or(false));
+                                unsafe { stack.sp = stack.sp.sub(2) };
+                                branch!($fast);
                                 continue;
                             }
-                            let rb = pop!();
-                            let ra = pop!();
+                            let rb = stack.pop();
+                            let ra = stack.pop();
+                            let t: fn(std::cmp::Ordering) -> bool = $test;
                             let r = match (&ra, &rb) {
-                                (Value::Num(x), Value::Num(y)) => x.partial_cmp(y),
                                 (Value::Str(x), Value::Str(y)) => Some(str_cmp(x, y)),
                                 _ => tri!(self.compare(&ra, &rb)),
                             };
-                            branch!(r.map(t).unwrap_or(false));
+                            branch!(r.is_some_and(t));
                         }};
                     }
-                    debug_assert!(pc < code.ops.len());
+                    // Two variables compared, without going through the stack.
+                    macro_rules! cmp_locals {
+                        ($a:expr, $b:expr, $x:ident, $y:ident, $fast:expr, $test:expr) => {{
+                            let (a, b) = (local!($a), local!($b));
+                            if let (Value::Num($x), Value::Num($y)) = (&*a, &*b) {
+                                branch!($fast);
+                                continue;
+                            }
+                            let (a, b) = (a.clone(), b.clone());
+                            let t: fn(std::cmp::Ordering) -> bool = $test;
+                            branch!(tri!(self.compare(&a, &b)).is_some_and(t));
+                        }};
+                    }
+                    // A property read: of a value that stays where it is.
+                    macro_rules! prop {
+                        ($v:expr, $k:expr, $ic:expr) => {{
+                            let v: &Value = $v;
+                            let cell = cell!($ic);
+                            let fast = match v {
+                                Value::Obj(o) => cell.read(o, epoch.get()).and_then(ready),
+                                _ => None,
+                            };
+                            match fast {
+                                Some(v) => v,
+                                None => {
+                                    let v = v.clone();
+                                    tri!(self.get_missed(&v, cstr(code, $k), cell))
+                                }
+                            }
+                        }};
+                    }
+                    macro_rules! length {
+                        ($v:expr, $ic:expr) => {{
+                            let v: &Value = $v;
+                            match length(v) {
+                                Some(n) => Value::Num(n as f64),
+                                None => {
+                                    let v = v.clone();
+                                    let cell = cell!($ic);
+                                    match &v {
+                                        Value::Obj(o) => match cell.read(o, epoch.get()).and_then(ready) {
+                                            Some(v) => v,
+                                            None => tri!(self.get_hint(&v, "length", Some(cell))),
+                                        },
+                                        _ => tri!(self.get_hint(&v, "length", None)),
+                                    }
+                                }
+                            }
+                        }};
+                    }
+                    // Starts a compiled function, whose `this`, itself and `argc` arguments are
+                    // the top of the stack: its frame is next to run.
+                    macro_rules! begin {
+                        ($code:expr, $env:expr, $argc:expr, $construct:expr) => {{
+                            let (c2, env2, argc): (Rc<Code>, Option<Env>, usize) = ($code, $env, $argc);
+                            tick!();
+                            if self.call_stack.len() >= frame_limit {
+                                break 'inner self.recursion_error();
+                            }
+                            let bp = stack.len() - argc;
+                            if c2.sloppy_this {
+                                // SAFETY: `this` is just below the function.
+                                let this = unsafe { &mut *stack.at(bp - 2) };
+                                if matches!(this, Value::Undefined | Value::Null) {
+                                    *this = self.global_this(&c2);
+                                }
+                            }
+                            let (s, at) = Self::lay_out(stack, &c2, argc);
+                            stack = s;
+                            // SAFETY: into the same function.
+                            f.pc = unsafe { ip.offset_from(ops) } as u32;
+                            let env = if c2.has_env { Some(Env::new(c2.env_size, env2)) } else { env2 };
+                            let new = Frame { code: c2, env, pc: 0, bp: bp as u32, lp: at as u32, argc: argc as u32, handlers: handlers.len() as u32, construct: $construct, new_target: None };
+                            frames.push(std::mem::replace(&mut f, new));
+                            resume!();
+                            self.enter(code);
+                        }};
+                    }
+                    // Ends the running function with a value.
+                    macro_rules! finish {
+                        ($v:expr) => {{
+                            let mut v: Value = $v;
+                            if f.construct && !matches!(v, Value::Obj(_)) {
+                                v = this!().clone();
+                            }
+                            if handlers.len() > f.handlers as usize {
+                                handlers.truncate(f.handlers as usize);
+                            }
+                            self.leave();
+                            match frames.pop() {
+                                Some(prev) => {
+                                    stack.truncate(f.bp as usize - 2);
+                                    stack.push(v);
+                                    f = prev;
+                                    resume!();
+                                }
+                                None => {
+                                    self.give_run(stack, frames, handlers);
+                                    return Ok(Exit::Return(v));
+                                }
+                            }
+                        }};
+                    }
+                    debug_assert!(ip < unsafe { ops.add(code.ops.len()) });
                     // SAFETY: see `ops` above.
-                    let op = unsafe { *ops.add(pc) };
-                    pc += 1;
-                    match op {
-                        Op::Nop => {}
+                    let op = unsafe { &*ip };
+                    ip = unsafe { ip.add(1) };
+                    match *op {
+                        Op::Nop | Op::ArgLocal(..) | Op::Arg(_) => {}
                         Op::Undef => stack.push(Value::Undefined),
                         Op::Null => stack.push(Value::Null),
                         Op::True => stack.push(Value::Bool(true)),
                         Op::False => stack.push(Value::Bool(false)),
                         Op::Int(n) => stack.push(Value::Num(n as f64)),
                         Op::Const(c) => stack.push(code.consts[c as usize].clone()),
-                        Op::Pop => {
-                            stack.pop();
-                        }
+                        Op::Pop => drop(stack.pop()),
                         Op::Dup => {
-                            let v = top!().clone();
+                            let v = stack.top(0).clone();
                             stack.push(v);
                         }
                         Op::Dup2 => {
-                            let n = stack.len();
-                            let (a, b) = (stack[n - 2].clone(), stack[n - 1].clone());
+                            let (a, b) = (stack.top(1).clone(), stack.top(0).clone());
                             stack.push(a);
                             stack.push(b);
                         }
-                        Op::Swap => {
-                            let n = stack.len();
-                            stack.swap(n - 1, n - 2);
-                        }
+                        Op::Swap => std::mem::swap(stack.top(0), stack.top(1)),
                         Op::Over => {
-                            let v = stack[stack.len() - 2].clone();
+                            let v = stack.top(1).clone();
                             stack.push(v);
                         }
                         Op::Rot3 => {
-                            let n = stack.len();
-                            stack[n - 3..].rotate_left(1);
+                            // [a b c] → [b c a]
+                            std::mem::swap(stack.top(2), stack.top(1));
+                            std::mem::swap(stack.top(1), stack.top(0));
                         }
                         Op::Nip => {
-                            let v = pop!();
-                            *top!() = v;
+                            let v = stack.pop();
+                            *stack.top(0) = v;
                         }
-                        Op::IncLocal(i, d) => {
-                            let slot = f.lp + i as usize;
-                            match &mut stack[slot] {
+                        Op::GetLocal(i) => {
+                            let v = local!(i).clone();
+                            stack.push(v);
+                        }
+                        Op::GetLocal2(a, b) => {
+                            let v = local!(a).clone();
+                            stack.push(v);
+                            let v = local!(b).clone();
+                            stack.push(v);
+                        }
+                        Op::UndefLocal(i) => {
+                            stack.push(Value::Undefined);
+                            let v = local!(i).clone();
+                            stack.push(v);
+                        }
+                        Op::SetLocal(i) => *local!(i) = stack.top(0).clone(),
+                        Op::PutLocal(i) => *local!(i) = stack.pop(),
+                        Op::IncLocal(i, d) => match local!(i) {
+                            Value::Num(n) => *n += d as f64,
+                            v => {
+                                let v = v.clone();
+                                *local!(i) = tri!(self.step(&v, d));
+                            }
+                        },
+                        Op::IncLocalJump(i, d, to) => {
+                            match local!(i) {
                                 Value::Num(n) => *n += d as f64,
                                 v => {
                                     let v = v.clone();
-                                    stack[slot] = match tri!(self.to_numeric(&v)) {
-                                        Value::BigInt(b) => Value::BigInt(Rc::new(b.add(&crate::bigint::BigInt::from_i64(d as i64)).unwrap_or_default())),
-                                        n => Value::Num(tri!(self.to_number(&n)) + d as f64),
-                                    };
+                                    *local!(i) = tri!(self.step(&v, d as i32));
                                 }
                             }
-                        }
-                        Op::GetLocal(i) => stack.push(stack[f.lp + i as usize].clone()),
-                        Op::SetLocal(i) => {
-                            let v = top!().clone();
-                            stack[f.lp + i as usize] = v;
-                        }
-                        Op::PutLocal(i) => {
-                            let v = pop!();
-                            stack[f.lp + i as usize] = v;
+                            jump!(to);
                         }
                         Op::GetEnv(d, i) => {
-                            let v = match env_at(&f.env, d) {
-                                Some(e) => e.vars.borrow()[i as usize].clone(),
-                                None => break 'inner self.error("ReferenceError", "a variable's environment is missing"),
+                            let v = env_at(&f.env, d).get(i);
+                            stack.push(v);
+                        }
+                        Op::UndefEnv(d, i) => {
+                            stack.push(Value::Undefined);
+                            let v = env_at(&f.env, d).get(i);
+                            stack.push(v);
+                        }
+                        Op::SetEnv(d, i) => env_at(&f.env, d).set(i, stack.top(0).clone()),
+                        Op::PutEnv(d, i) => env_at(&f.env, d).set(i, stack.pop()),
+                        Op::GetGlobal(k, ic) => {
+                            let ic = &code.global_ics()[ic as usize];
+                            let v = match ic.read(&self.global_lex, &self.global_obj) {
+                                Some(v) => v,
+                                None => tri!(self.get_global(cstr(code, k), Some(ic))),
                             };
                             stack.push(v);
                         }
-                        Op::SetEnv(d, i) | Op::PutEnv(d, i) => {
-                            let v = if matches!(op, Op::PutEnv(..)) { pop!() } else { top!().clone() };
-                            match env_at(&f.env, d) {
-                                Some(e) => e.vars.borrow_mut()[i as usize] = v,
-                                None => break 'inner self.error("ReferenceError", "a variable's environment is missing"),
-                            }
+                        Op::SetGlobal(k, _) => {
+                            let v = stack.top(0).clone();
+                            tri!(self.set_global(cstr(code, k), v));
                         }
-                        Op::GetGlobal(k, ic) => {
-                            let v = tri!(self.get_global(cstr(code, k), &code.ics[ic as usize..ic as usize + 2]));
-                            stack.push(v);
-                        }
-                        Op::SetGlobal(k, ic) => {
-                            let v = top!().clone();
-                            tri!(self.set_global(cstr(code, k), v, &code.ics[ic as usize..ic as usize + 2]));
-                        }
-                        Op::PutGlobal(k, ic) => {
-                            let v = pop!();
-                            tri!(self.set_global(cstr(code, k), v, &code.ics[ic as usize..ic as usize + 2]));
+                        Op::PutGlobal(k, _) => {
+                            let v = stack.pop();
+                            tri!(self.set_global(cstr(code, k), v));
                         }
                         Op::TypeofGlobal(k) => {
                             let k = cstr(code, k);
-                            let v = if self.global_lex.borrow().get_own(k).is_some() || self.has_property(&self.global_obj.clone(), k) {
-                                let v = tri!(self.get_global(k, &[Cell::new(0), Cell::new(u32::MAX)]));
-                                Interp::typeof_(&v)
-                            } else {
-                                "undefined"
-                            };
-                            stack.push(Value::Str(v.into()));
+                            let v = if self.global_lex.borrow().get_own(k).is_some() || self.has_property(&self.global_obj.clone(), k) { tri!(self.get_global(k, None)) } else { Value::Undefined };
+                            stack.push(self.typeof_value(&v));
                         }
                         Op::DeclareLex(k, constant) => {
-                            let v = pop!();
+                            let v = stack.pop();
                             let k = cstr(code, k);
                             let mut lex = self.global_lex.borrow_mut();
-                            lex.set_own_rc(k, v, 0);
+                            lex.set_own_rc(k, v);
                             lex.set_readonly(k, constant);
                         }
                         Op::DeclareVar(k) => {
                             let k = cstr(code, k);
                             if self.global_lex.borrow().get_own(k).is_none() && self.global_obj.borrow().get_own(k).is_none() {
-                                self.global_obj.borrow_mut().set_own_rc(k, Value::Undefined, 0);
+                                self.global_obj.borrow_mut().set_own_rc(k, Value::Undefined);
                             }
                         }
                         Op::ConstAssign(k) => break 'inner self.error("TypeError", &format!("assignment to constant '{}'", cstr(code, k))),
-                        Op::PushEnv(n) => f.env = Some(Rc::new(Env::new(n, f.env.take()))),
-                        Op::PopEnv => f.env = f.env.take().and_then(|e| e.parent.clone()),
-                        Op::CloneEnv => {
-                            if let Some(e) = &f.env {
-                                let copy = Env { vars: RefCell::new(e.vars.borrow().clone()), parent: e.parent.clone() };
-                                f.env = Some(Rc::new(copy));
-                            }
-                        }
-                        Op::WithGet(k, skip) => {
-                            let w = pop!();
+                        Op::PushEnv(n) => f.env = Some(Env::new(n, f.env.take())),
+                        Op::PopEnv => f.env = f.env.take().and_then(|e| e.parent().cloned()),
+                        Op::CloneEnv => f.env = f.env.as_ref().map(Env::copy),
+                        Op::WithGet(k, to) => {
+                            let w = stack.pop();
                             let k = cstr(code, k);
                             if tri!(self.has(&w, k)) {
                                 let v = tri!(self.get(&w, k));
                                 stack.push(v);
-                                pc += skip as usize;
+                                jump!(to);
                             }
                         }
                         Op::WithSet(k, flags) => {
-                            let w = pop!();
+                            let w = stack.pop();
                             let k = cstr(code, k);
                             if tri!(self.has(&w, k)) {
-                                let v = top!().clone();
+                                let v = stack.top(0).clone();
                                 tri!(self.set(&w, k, v));
                                 if flags & 0x8000_0000 != 0 {
-                                    stack.pop();
+                                    drop(stack.pop());
                                 }
-                                pc += (flags & 0x7fff_ffff) as usize;
+                                jump!(flags & 0x7fff_ffff);
                             }
                         }
                         Op::GetProp(k, ic) => {
-                            let key = cstr(code, k);
-                            let cell = &code.ics[ic as usize];
-                            let fast = match stack.last() {
-                                Some(Value::Obj(o)) => fast_get(o, key, cell),
-                                Some(Value::Str(s)) if &**key == "length" => Some(Value::Num(s.utf16_len() as f64)),
-                                _ => None,
-                            };
-                            let v = match fast {
-                                Some(v) => v,
-                                None => {
-                                    let o = pop!();
-                                    let v = tri!(self.get_hint(&o, key, Some(cell)));
-                                    stack.push(v);
-                                    continue;
-                                }
-                            };
-                            *top!() = v;
+                            if let Some((g, c2, env2)) = getter(stack.top(0), cell!(ic), epoch.get()) {
+                                stack.push(g);
+                                begin!(c2, env2, 0, false);
+                                continue;
+                            }
+                            let v = prop!(stack.top(0), k, ic);
+                            *stack.top(0) = v;
                         }
                         Op::GetMethod(k, ic) => {
-                            let key = cstr(code, k);
-                            let cell = &code.ics[ic as usize];
-                            let fast = match stack.last() {
-                                Some(Value::Obj(o)) => fast_get(o, key, cell),
-                                _ => None,
-                            };
-                            let v = match fast {
-                                Some(v) => v,
-                                None => {
-                                    let o = top!().clone();
-                                    tri!(self.get_hint(&o, key, Some(cell)))
-                                }
-                            };
+                            if let Some((g, c2, env2)) = getter(stack.top(0), cell!(ic), epoch.get()) {
+                                let this = stack.top(0).clone();
+                                stack.push(this);
+                                stack.push(g);
+                                begin!(c2, env2, 0, false);
+                                continue;
+                            }
+                            let v = prop!(stack.top(0), k, ic);
+                            stack.push(v);
+                        }
+                        Op::GetLocalProp(l, k, ic) => {
+                            if let Some((g, c2, env2)) = getter(local!(l), cell!(ic), epoch.get()) {
+                                let this = local!(l).clone();
+                                stack.push(this);
+                                stack.push(g);
+                                begin!(c2, env2, 0, false);
+                                continue;
+                            }
+                            let v = prop!(local!(l), k, ic);
+                            stack.push(v);
+                        }
+                        Op::ThisProp(k, ic) => {
+                            if let Some((g, c2, env2)) = getter(this!(), cell!(ic), epoch.get()) {
+                                let this = this!().clone();
+                                stack.push(this);
+                                stack.push(g);
+                                begin!(c2, env2, 0, false);
+                                continue;
+                            }
+                            let v = prop!(this!(), k, ic);
+                            stack.push(v);
+                        }
+                        Op::GetEnvProp(d, i, k, ic) => {
+                            let v = env_at(&f.env, d as u32).get(i as u32);
+                            let v = prop!(&v, k, ic);
+                            stack.push(v);
+                        }
+                        Op::Length(ic) => {
+                            let v = length!(stack.top(0), ic);
+                            *stack.top(0) = v;
+                        }
+                        Op::LocalLength(l, ic) => {
+                            let v = length!(local!(l), ic);
                             stack.push(v);
                         }
                         Op::PutProp(k, ic) => {
-                            let v = pop!();
-                            let o = pop!();
+                            let v = stack.pop();
+                            let o = stack.pop();
+                            let cell = cell!(ic);
+                            let v = match &o {
+                                Value::Obj(ob) => match cell.write(ob, v, epoch.get()) {
+                                    Wrote::Done => continue,
+                                    Wrote::Missed(v) => v,
+                                },
+                                _ => v,
+                            };
                             self.set_refused = false;
-                            tri!(self.set_hint(&o, cstr(code, k), v, Some(&code.ics[ic as usize])));
+                            tri!(self.set_named(&o, cstr(code, k), v, Some(cell)));
                             if self.set_refused {
                                 self.set_refused = false;
                                 if code.strict {
-                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                    break 'inner self.read_only();
                                 }
                             }
-                        }
-                        Op::GetLocalProp(l, k, ic) => {
-                            let key = cstr(code, k);
-                            let cell = &code.ics[ic as usize];
-                            let slot = f.lp + l as usize;
-                            let fast = match &stack[slot] {
-                                Value::Obj(o) => fast_get(o, key, cell),
-                                _ => None,
-                            };
-                            let v = match fast {
-                                Some(v) => v,
-                                None => {
-                                    let o = stack[slot].clone();
-                                    tri!(self.get_hint(&o, key, Some(cell)))
-                                }
-                            };
-                            stack.push(v);
                         }
                         Op::SetProp(k, ic) => {
-                            let v = pop!();
-                            let o = pop!();
+                            let v = stack.pop();
+                            let o = stack.pop();
+                            let cell = cell!(ic);
+                            stack.push(v.clone());
+                            let v = match &o {
+                                Value::Obj(ob) => match cell.write(ob, v, epoch.get()) {
+                                    Wrote::Done => continue,
+                                    Wrote::Missed(v) => v,
+                                },
+                                _ => v,
+                            };
                             self.set_refused = false;
-                            tri!(self.set_hint(&o, cstr(code, k), v.clone(), Some(&code.ics[ic as usize])));
+                            tri!(self.set_named(&o, cstr(code, k), v, Some(cell)));
                             if self.set_refused {
                                 self.set_refused = false;
                                 if code.strict {
-                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                    break 'inner self.read_only();
                                 }
                             }
-                            stack.push(v);
                         }
                         Op::GetElem => {
-                            let k = pop!();
-                            let o = pop!();
+                            if let Some(v) = element(stack.top(1), stack.top(0)) {
+                                stack.sp = unsafe { stack.sp.sub(1) }; // (the key was a number)
+                                *stack.top(0) = v;
+                                continue;
+                            }
+                            let k = stack.pop();
+                            let o = stack.pop();
                             let v = tri!(self.get_elem(&o, &k));
                             stack.push(v);
+                        }
+                        Op::LocalElem(o, k) => {
+                            let (o, k) = (local!(o), local!(k));
+                            let v = match element(o, k) {
+                                Some(v) => v,
+                                None => {
+                                    let (o, k) = (o.clone(), k.clone());
+                                    tri!(self.get_elem(&o, &k))
+                                }
+                            };
+                            stack.push(v);
+                        }
+                        Op::ElemLocal(k) => {
+                            let k = local!(k);
+                            let v = match element(stack.top(0), k) {
+                                Some(v) => v,
+                                None => {
+                                    let (o, k) = (stack.top(0).clone(), k.clone());
+                                    tri!(self.get_elem(&o, &k))
+                                }
+                            };
+                            *stack.top(0) = v;
+                        }
+                        Op::ElemInt(k) => {
+                            let k = Value::Num(k as f64);
+                            let v = match element(stack.top(0), &k) {
+                                Some(v) => v,
+                                None => {
+                                    let o = stack.top(0).clone();
+                                    tri!(self.get_elem(&o, &k))
+                                }
+                            };
+                            *stack.top(0) = v;
                         }
                         Op::GetElemMethod => {
-                            let k = pop!();
-                            let o = top!().clone();
+                            let k = stack.pop();
+                            let o = stack.top(0).clone();
                             let v = tri!(self.get_elem(&o, &k));
                             stack.push(v);
                         }
-                        Op::PutElem => {
-                            let v = pop!();
-                            let k = pop!();
-                            let o = pop!();
+                        Op::PutElem | Op::SetElem => {
+                            let v = stack.pop();
+                            let k = stack.pop();
+                            let o = stack.pop();
+                            if matches!(op, Op::SetElem) {
+                                stack.push(v.clone());
+                            }
                             self.set_refused = false;
                             tri!(self.set_elem(&o, &k, v));
                             if self.set_refused {
                                 self.set_refused = false;
                                 if code.strict {
-                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
+                                    break 'inner self.read_only();
                                 }
                             }
-                        }
-                        Op::SetElem => {
-                            let v = pop!();
-                            let k = pop!();
-                            let o = pop!();
-                            self.set_refused = false;
-                            tri!(self.set_elem(&o, &k, v.clone()));
-                            if self.set_refused {
-                                self.set_refused = false;
-                                if code.strict {
-                                    break 'inner self.error("TypeError", "can't assign to a read-only property or a frozen object");
-                                }
-                            }
-                            stack.push(v);
                         }
                         Op::DelProp(k) => {
-                            let o = pop!();
+                            let o = stack.pop();
                             let r = tri!(self.delete_property(&o, cstr(code, k)));
                             if !r && code.strict {
                                 break 'inner self.error("TypeError", "can't delete a non-configurable property");
@@ -1055,8 +1545,8 @@ impl Interp {
                             stack.push(Value::Bool(r));
                         }
                         Op::DelElem => {
-                            let k = pop!();
-                            let o = pop!();
+                            let k = stack.pop();
+                            let o = stack.pop();
                             let k = tri!(self.key(&k));
                             let r = tri!(self.delete_property(&o, &k));
                             if !r && code.strict {
@@ -1069,8 +1559,8 @@ impl Interp {
                             stack.push(Value::Bool(true));
                         }
                         Op::In => {
-                            let o = pop!();
-                            let k = pop!();
+                            let o = stack.pop();
+                            let k = stack.pop();
                             if !matches!(o, Value::Obj(_)) {
                                 break 'inner self.error("TypeError", "'in' needs an object");
                             }
@@ -1081,23 +1571,22 @@ impl Interp {
                                     tri!(self.has(&o, &k))
                                 }
                             };
-                            stack.push(Value::Bool(r));
+                            branch!(r);
                         }
                         Op::InstanceOf => {
-                            let c = pop!();
-                            let v = pop!();
+                            let c = stack.pop();
+                            let v = stack.pop();
                             let r = tri!(self.instance_of(&v, &c));
-                            stack.push(Value::Bool(r));
+                            branch!(r);
                         }
                         Op::Add => {
                             if let Some((x, y)) = nums2!() {
                                 put2!(Value::Num(x + y));
                                 continue;
                             }
-                            let b = pop!();
-                            let a = pop!();
+                            let b = stack.pop();
+                            let a = stack.pop();
                             let r = match (&a, &b) {
-                                (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
                                 (Value::Str(x), Value::Str(y)) => Value::Str(JsStr::concat(x, y)),
                                 _ => tri!(self.add_slow(&a, &b)),
                             };
@@ -1106,19 +1595,7 @@ impl Interp {
                         Op::Sub => num2!(Op::Sub, x, y, x - y),
                         Op::Mul => num2!(Op::Mul, x, y, x * y),
                         Op::Div => num2!(Op::Div, x, y, x / y),
-                        Op::Mod => num2!(Op::Mod, x, y, {
-                            // Integers (the usual case) skip the floating-point remainder.
-                            if x.fract() == 0.0 && y.fract() == 0.0 && x.abs() < 9.0e15 && y.abs() < 9.0e15 && y != 0.0 {
-                                let r = (x as i64 % y as i64) as f64;
-                                if r == 0.0 && x < 0.0 {
-                                    -0.0
-                                } else {
-                                    r
-                                }
-                            } else {
-                                x % y
-                            }
-                        }),
+                        Op::Mod => num2!(Op::Mod, x, y, modulo(x, y)),
                         Op::Exp => num2!(Op::Exp, x, y, x.powf(y)),
                         Op::BitAnd => int2!(Op::BitAnd, x, y, (x & y) as f64),
                         Op::BitOr => int2!(Op::BitOr, x, y, (x | y) as f64),
@@ -1127,31 +1604,55 @@ impl Interp {
                         Op::Shr => int2!(Op::Shr, x, y, x.wrapping_shr(y as u32 & 31) as f64),
                         Op::UShr => int2!(Op::UShr, x, y, (x as u32).wrapping_shr(y as u32 & 31) as f64),
                         Op::Eq | Op::Ne => {
-                            let b = pop!();
-                            let a = pop!();
+                            let b = stack.pop();
+                            let a = stack.pop();
                             let r = match (&a, &b) {
                                 (Value::Num(x), Value::Num(y)) => x == y,
                                 (Value::Str(x), Value::Str(y)) => x == y,
                                 _ => tri!(self.loose_eq(&a, &b)),
                             };
-                            stack.push(Value::Bool(r == matches!(op, Op::Eq)));
+                            branch!(r == matches!(op, Op::Eq));
                         }
                         Op::StrictEq | Op::StrictNe => {
-                            let b = pop!();
-                            let a = pop!();
-                            let r = Interp::strict_eq(&a, &b);
-                            branch!(r == matches!(op, Op::StrictEq));
+                            let b = stack.pop();
+                            let a = stack.pop();
+                            branch!(Interp::strict_eq(&a, &b) == matches!(op, Op::StrictEq));
                         }
-                        Op::Lt => cmp!(|o| o.is_lt()),
-                        Op::Gt => cmp!(|o| o.is_gt()),
-                        Op::Le => cmp!(|o| o.is_le()),
-                        Op::Ge => cmp!(|o| o.is_ge()),
+                        Op::EqK(c, neg) => {
+                            let v = stack.pop();
+                            branch!(Interp::strict_eq(&v, &code.consts[c as usize]) != neg);
+                        }
+                        Op::TopEqK(c, neg) => branch!(Interp::strict_eq(stack.top(0), &code.consts[c as usize]) != neg),
+                        Op::EqInt(c, neg) => {
+                            let v = stack.pop();
+                            branch!(matches!(v, Value::Num(n) if n == c as f64) != neg);
+                        }
+                        Op::TopEqInt(c, neg) => branch!(matches!(stack.top(0), Value::Num(n) if *n == c as f64) != neg),
+                        Op::IsNull(what, neg) => {
+                            let v = stack.pop();
+                            let is = match v {
+                                Value::Undefined => what != crate::fuse::NULL,
+                                Value::Null => what != crate::fuse::UNDEFINED,
+                                _ => false,
+                            };
+                            branch!(is != neg);
+                        }
+                        Op::TypeofIs(kind, neg) => {
+                            let v = stack.pop();
+                            branch!((Interp::typeof_(&v) == crate::fuse::TYPES[kind as usize]) != neg);
+                        }
+                        Op::Lt => cmp!(x, y, x < y, |o| o.is_lt()),
+                        Op::Gt => cmp!(x, y, x > y, |o| o.is_gt()),
+                        Op::Le => cmp!(x, y, x <= y, |o| o.is_le()),
+                        Op::Ge => cmp!(x, y, x >= y, |o| o.is_ge()),
+                        Op::LocalsLt(a, b) => cmp_locals!(a, b, x, y, x < y, |o| o.is_lt()),
+                        Op::LocalsGt(a, b) => cmp_locals!(a, b, x, y, x > y, |o| o.is_gt()),
                         Op::Not => {
-                            let t = top!();
+                            let t = stack.top(0);
                             *t = Value::Bool(!Interp::truthy(t));
                         }
                         Op::Neg => {
-                            let v = pop!();
+                            let v = stack.pop();
                             let r = match v {
                                 Value::Num(n) => Value::Num(-n),
                                 v => match tri!(self.to_numeric(&v)) {
@@ -1162,21 +1663,21 @@ impl Interp {
                             stack.push(r);
                         }
                         Op::ToNum => {
-                            if !matches!(stack.last(), Some(Value::Num(_))) {
-                                let v = pop!();
+                            if !matches!(stack.top(0), Value::Num(_)) {
+                                let v = stack.pop();
                                 let n = tri!(self.to_number(&v));
                                 stack.push(Value::Num(n));
                             }
                         }
                         Op::ToNumeric => {
-                            if !matches!(stack.last(), Some(Value::Num(_))) {
-                                let v = pop!();
+                            if !matches!(stack.top(0), Value::Num(_)) {
+                                let v = stack.pop();
                                 let n = tri!(self.to_numeric(&v));
                                 stack.push(n);
                             }
                         }
                         Op::BitNot => {
-                            let v = pop!();
+                            let v = stack.pop();
                             match tri!(self.to_numeric(&v)) {
                                 Value::BigInt(b) => stack.push(Value::BigInt(Rc::new(b.not()))),
                                 v => {
@@ -1186,12 +1687,12 @@ impl Interp {
                             }
                         }
                         Op::Typeof => {
-                            let v = pop!();
-                            stack.push(Value::Str(Interp::typeof_(&v).into()));
+                            let v = stack.pop();
+                            stack.push(self.typeof_value(&v));
                         }
-                        Op::Inc | Op::Dec => match stack.last_mut() {
-                            Some(Value::Num(n)) => *n += if matches!(op, Op::Inc) { 1.0 } else { -1.0 },
-                            Some(Value::BigInt(b)) => {
+                        Op::Inc | Op::Dec => match stack.top(0) {
+                            Value::Num(n) => *n += if matches!(op, Op::Inc) { 1.0 } else { -1.0 },
+                            Value::BigInt(b) => {
                                 let one = crate::bigint::BigInt::from_i64(if matches!(op, Op::Inc) { 1 } else { -1 });
                                 *b = Rc::new(b.add(&one).unwrap_or_default());
                             }
@@ -1199,82 +1700,131 @@ impl Interp {
                         },
                         Op::Jump(to) => jump!(to),
                         Op::JumpIfFalse(to) => {
-                            if !Interp::truthy(&pop!()) {
+                            if !Interp::truthy(&stack.pop()) {
                                 jump!(to);
                             }
                         }
                         Op::JumpIfTrue(to) => {
-                            if Interp::truthy(&pop!()) {
+                            if Interp::truthy(&stack.pop()) {
                                 jump!(to);
                             }
                         }
                         Op::JumpIfFalseKeep(to) => {
-                            if !Interp::truthy(top!()) {
+                            if !Interp::truthy(stack.top(0)) {
                                 jump!(to);
                             } else {
-                                stack.pop();
+                                drop(stack.pop());
                             }
                         }
                         Op::JumpIfTrueKeep(to) => {
-                            if Interp::truthy(top!()) {
+                            if Interp::truthy(stack.top(0)) {
                                 jump!(to);
                             } else {
-                                stack.pop();
+                                drop(stack.pop());
                             }
                         }
                         Op::JumpIfNotNullishKeep(to) => {
-                            if !matches!(top!(), Value::Undefined | Value::Null) {
+                            if !matches!(stack.top(0), Value::Undefined | Value::Null) {
                                 jump!(to);
                             } else {
-                                stack.pop();
+                                drop(stack.pop());
                             }
                         }
                         Op::JumpIfNullish(to) => {
-                            if matches!(top!(), Value::Undefined | Value::Null) {
-                                *top!() = Value::Undefined;
+                            if matches!(stack.top(0), Value::Undefined | Value::Null) {
+                                *stack.top(0) = Value::Undefined;
                                 jump!(to);
                             }
                         }
                         Op::JumpIfNullishCall(to) => {
-                            if matches!(top!(), Value::Undefined | Value::Null) {
-                                stack.pop();
-                                *top!() = Value::Undefined;
+                            if matches!(stack.top(0), Value::Undefined | Value::Null) {
+                                drop(stack.pop());
+                                *stack.top(0) = Value::Undefined;
                                 jump!(to);
                             }
                         }
-                        Op::Return => {
-                            let mut v = pop!();
-                            if f.construct && !matches!(v, Value::Obj(_)) {
-                                v = stack[f.bp - 2].clone();
-                            }
-                            self.leave();
-                            match frames.pop() {
-                                Some(prev) => {
-                                    stack.truncate(f.bp - 2);
-                                    stack.push(v);
-                                    f = prev;
-                                    code = unsafe { &*Rc::as_ptr(&f.code) };
-                                    ops = code.ops.as_ptr();
-                                    pc = f.pc;
-                                }
-                                None => {
-                                    self.give_stack(stack);
-                                    return Ok(Exit::Return(v));
-                                }
+                        Op::Return => finish!(stack.pop()),
+                        Op::ReturnUndef => finish!(Value::Undefined),
+                        // (Its variables go with the frame, so the value moves.)
+                        Op::ReturnLocal(i) => finish!(std::mem::replace(local!(i), Value::Undefined)),
+                        Op::Throw => break 'inner stack.pop(),
+                        Op::TryStart(to) => handlers.push(Handler { pc: to, sp: stack.len() as u32, env: f.env.clone() }),
+                        Op::TryStartUnder(to) => handlers.push(Handler { pc: to, sp: stack.len() as u32 - 1, env: f.env.clone() }),
+                        Op::TryEnd => drop(handlers.pop()),
+                        Op::TryLeave(_) => {
+                            if let Some(h) = handlers.pop() {
+                                stack.truncate(h.sp as usize);
                             }
                         }
-                        Op::Throw => break 'inner pop!(),
-                        Op::TryStart(to) => f.handlers.push(Handler { pc: to, sp: stack.len(), env: f.env.clone() }),
-                        Op::TryEnd => {
-                            f.handlers.pop();
+                        Op::Call(argc) => {
+                            let mut argc = argc as usize;
+                            enum To {
+                                Compiled(Rc<Code>, Option<Env>),
+                                Quick(crate::quick::Quick),
+                                Native(Native),
+                                Other,
+                            }
+                            // (Around again when it turns out to be f.call(…) or f.apply(…).)
+                            let native = loop {
+                                let to = match stack.top(argc) {
+                                    Value::Obj(o) => match &o.borrow().kind {
+                                        Kind::Function(Callable::Closure(c)) if c.code.direct && !c.code.class_ctor => To::Compiled(c.code.clone(), c.env.clone()),
+                                        Kind::Function(Callable::Native(_, Some(q))) => To::Quick(*q),
+                                        Kind::Function(Callable::Native(n, None)) => To::Native(n.clone()),
+                                        _ => To::Other,
+                                    },
+                                    _ => To::Other,
+                                };
+                                match to {
+                                    To::Compiled(c2, env2) => {
+                                        begin!(c2, env2, argc, false);
+                                        continue 'inner;
+                                    }
+                                    To::Quick(q) => {
+                                        // SAFETY: `this`, below the function, and the arguments, above it on
+                                        // the stack, which the shortcut has no way to change.
+                                        let (this, args) = unsafe { (&*stack.at(stack.len() - argc - 2), std::slice::from_raw_parts(stack.sp.sub(argc), argc)) };
+                                        if let Some(v) = q(self, this, args) {
+                                            stack.truncate(stack.len() - argc - 1);
+                                            *stack.top(0) = v;
+                                            continue 'inner;
+                                        }
+                                        break native_of(stack.top(argc));
+                                    }
+                                    To::Native(n) => {
+                                        let fpos = stack.len() - argc - 1;
+                                        match self.unwrap_call_apply(&mut stack, fpos, argc) {
+                                            Some(k) => {
+                                                // (The stack may have grown.)
+                                                lp = stack.at(f.lp as usize);
+                                                argc = k;
+                                            }
+                                            None => break Some(n),
+                                        }
+                                    }
+                                    To::Other => break None,
+                                }
+                            };
+                            if native.is_none() && !Interp::is_callable(stack.top(argc)) {
+                                break 'inner self.not_callable(code, unsafe { ip.offset_from(ops) } as u32 - 1, false);
+                            }
+                            tick!();
+                            let args = stack.take(argc);
+                            let func = stack.pop();
+                            let this = stack.pop();
+                            let r = match native {
+                                Some(n) => tri!(self.call_native(&n, this, args)),
+                                None => tri!(self.call(&func, this, args)),
+                            };
+                            stack.push(r);
                         }
-                        Op::Call(_) | Op::CallSpread | Op::New(_) | Op::NewSpread => {
-                            let is_new = matches!(op, Op::New(_) | Op::NewSpread);
-                            let argc = match op {
-                                Op::Call(n) | Op::New(n) => n as usize,
+                        Op::CallSpread | Op::New(..) | Op::NewSpread => {
+                            let is_new = !matches!(op, Op::CallSpread);
+                            let mut argc = match *op {
+                                Op::New(n, _) => n as usize,
                                 _ => {
                                     // The arguments array (made just now by the spread) goes onto the stack.
-                                    let list = pop!();
+                                    let list = stack.pop();
                                     let items = match &list {
                                         Value::Obj(o) => match &mut o.borrow_mut().kind {
                                             Kind::Array(a) => std::mem::take(a),
@@ -1283,92 +1833,72 @@ impl Interp {
                                         _ => Vec::new(),
                                     };
                                     let n = items.len();
-                                    stack.extend(items);
+                                    stack.room(n);
+                                    lp = stack.at(f.lp as usize);
+                                    for v in items {
+                                        stack.push(v);
+                                    }
                                     n
                                 }
                             };
-                            let mut argc = argc;
-                            let mut fpos = stack.len() - argc - 1;
-                            // f.call(t, ...) and f.apply(t, list) to a compiled function:
-                            // the stack becomes what f(...) with `this` t would have, so f
-                            // runs as an ordinary frame instead of through the built-in.
-            let plain = |v: &Value| match v {
-                                Value::Obj(o) => match &o.borrow().kind {
-                                    Kind::Function(Callable::Closure(c)) if !c.code.is_gen && !c.code.is_async && !(is_new && c.code.arrow) => {
-                                        Some((c.code.clone(), c.env.clone(), c.code.class_ctor && c.sup.is_none()))
-                                    }
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
-                            let mut inline = plain(&stack[fpos]);
-                            if inline.is_none() && !is_new {
+                            let mut to = compiled(stack.top(argc));
+                            if to.is_none() && !is_new {
+                                let fpos = stack.len() - argc - 1;
                                 if let Some(n) = self.unwrap_call_apply(&mut stack, fpos, argc) {
+                                    // (The stack may have grown.)
+                                    lp = stack.at(f.lp as usize);
                                     argc = n;
-                                    fpos = stack.len() - argc - 1;
-                                    inline = plain(&stack[fpos]);
+                                    to = compiled(stack.top(argc));
                                 }
                             }
-                            tick!();
-                            if let Some((c2, env2, base_class)) = inline {
-                                if self.frames >= frame_limit {
-                                    break 'inner self.recursion_error();
-                                }
+                            if let Some((c2, env2)) = to.filter(|(c, _)| !(is_new && (c.arrow || (c.method && !c.class_ctor)))) {
                                 if c2.class_ctor && !is_new {
                                     break 'inner self.error("TypeError", &format!("class constructor {} can't be called without 'new'", c2.name.as_deref().unwrap_or("")));
                                 }
-                                let bp = if is_new || base_class {
-                                    let func = stack[fpos].clone();
-                                    let (this, bp) = if is_new {
-                                        let this = tri!(self.new_this(&func));
-                                        stack.insert(fpos, this.clone());
-                                        (this, fpos + 2)
-                                    } else {
-                                        (stack[fpos - 1].clone(), fpos + 1)
+                                if is_new {
+                                    let func = stack.top(argc).clone();
+                                    let cell = match *op {
+                                        Op::New(_, ic) => Some(cell!(ic)),
+                                        _ => None,
                                     };
-                                    if base_class {
+                                    let known = match (&func, cell) {
+                                        (Value::Obj(o), Some(c)) => c.read(o, epoch.get()).and_then(ready),
+                                        _ => None,
+                                    };
+                                    let proto = match known {
+                                        Some(p) => p,
+                                        None => tri!(self.get_hint(&func, "prototype", cell)),
+                                    };
+                                    let this = self.child_of(proto);
+                                    if c2.class_ctor && sup_of(&func).is_none() {
                                         tri!(self.run_fields(&func, &this));
                                     }
-                                    bp
-                                } else {
-                                    fpos + 1
-                                };
-                                f.pc = pc;
-                                let sloppy = matches!(stack[bp - 2], Value::Undefined | Value::Null);
-                                let nf = self.make_frame(&mut stack, c2, env2, sloppy, bp, argc, is_new);
-                                frames.push(std::mem::replace(&mut f, nf));
-                                code = unsafe { &*Rc::as_ptr(&f.code) };
-                                    ops = code.ops.as_ptr();
-                                pc = 0;
-                                self.enter(code);
+                                    *stack.top(argc + 1) = this;
+                                }
+                                begin!(c2, env2, argc, is_new);
                                 continue;
                             }
-                            if !Interp::is_callable(&stack[fpos]) {
-                                let at = (pc - 1) as u32;
-                                let what = code.call_names.iter().find(|(p, _)| *p == at).map(|(_, d)| d.to_string()).unwrap_or_else(|| "expression".into());
-                                break 'inner self.error("TypeError", &format!("{what} is not a {}", if is_new { "constructor" } else { "function" }));
+                            if !Interp::is_callable(stack.top(argc)) {
+                                break 'inner self.not_callable(code, unsafe { ip.offset_from(ops) } as u32 - 1, is_new);
                             }
-                            let args: Vec<Value> = stack.drain(fpos + 1..).collect();
-                            let func = pop!();
-                            let r = if is_new {
-                                tri!(self.construct(&func, args))
-                            } else {
-                                let this = pop!();
-                                tri!(self.call(&func, this, args))
-                            };
+                            tick!();
+                            let args = stack.take(argc);
+                            let func = stack.pop();
+                            let this = stack.pop();
+                            let r = if is_new { tri!(self.construct(&func, args)) } else { tri!(self.call(&func, this, args)) };
                             stack.push(r);
                         }
                         Op::SuperCall(_) | Op::SuperCallSpread => {
-                            let args: Vec<Value> = match op {
-                                Op::SuperCall(n) => stack.drain(stack.len() - n as usize..).collect(),
+                            let args: Vec<Value> = match *op {
+                                Op::SuperCall(n) => stack.take(n as usize),
                                 _ => {
-                                    let list = pop!();
+                                    let list = stack.pop();
                                     tri!(self.iterate(&list))
                                 }
                             };
-                            let parent = sup_of(&stack[f.bp - 1]).unwrap_or(Value::Undefined);
-                            let this = stack[f.bp - 2].clone();
-                            let native = matches!(&parent, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(Callable::Native(_))));
+                            let parent = sup_of(callee!()).unwrap_or(Value::Undefined);
+                            let this = this!().clone();
+                            let native = matches!(&parent, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(Callable::Native(..))));
                             if native {
                                 // A built-in parent (Promise, Map, Error...): what it makes
                                 // becomes `this`, with the subclass's prototype, so it keeps
@@ -1376,46 +1906,61 @@ impl Interp {
                                 let made = tri!(self.construct(&parent, args));
                                 if let (Value::Obj(src), Value::Obj(dst)) = (&made, &this) {
                                     if !Rc::ptr_eq(src, dst) {
-                                        let proto = dst.borrow().proto.clone();
-                                        src.borrow_mut().proto = proto;
-                                        stack[f.bp - 2] = made.clone();
+                                        let proto = dst.borrow().proto().clone();
+                                        src.borrow_mut().set_proto(proto);
+                                        *this!() = made.clone();
                                     }
                                 }
                             } else if Interp::is_callable(&parent) {
                                 if matches!(&parent, Value::Obj(o) if matches!(o.borrow().kind, Kind::Proxy(..))) {
                                     tri!(self.call(&parent, this.clone(), args));
                                 } else {
-                                    let nt = if matches!(f.new_target, Value::Undefined) { stack[f.bp - 1].clone() } else { f.new_target.clone() };
+                                    let nt = match &f.new_target {
+                                        Some(nt) => (**nt).clone(),
+                                        None => callee!().clone(),
+                                    };
                                     let made = tri!(self.call_closure_as(&parent, this.clone(), args, true, nt));
                                     // A parent constructor that returns an object makes it `this`.
                                     if let (Value::Obj(m), Value::Obj(t)) = (&made, &this) {
                                         if !Rc::ptr_eq(m, t) {
-                                            stack[f.bp - 2] = made.clone();
+                                            *this!() = made.clone();
                                         }
                                     }
                                 }
                             } else {
                                 break 'inner self.error("TypeError", "super() outside a derived class");
                             }
-                            let ctor = stack[f.bp - 1].clone();
-                            let this = stack[f.bp - 2].clone();
+                            let ctor = callee!().clone();
+                            let this = this!().clone();
                             tri!(self.run_fields(&ctor, &this));
                             stack.push(Value::Undefined);
                         }
                         Op::Closure(i) => {
                             let c = code.funcs[i as usize].clone();
-                            let fo = Object::new(Some(self.function_proto.clone()), Kind::Function(Callable::Closure(Closure { code: c, env: f.env.clone(), sup: None })));
+                            let proto = match (c.is_async, c.is_gen) {
+                                (false, false) => &self.function_proto,
+                                (true, false) => &self.waiting_protos[0],
+                                (a, true) => &self.waiting_protos[1 + a as usize],
+                            };
+                            let fo = Object::new(Some(proto.clone()), Kind::Function(Callable::Closure(Closure { code: c, env: f.env.clone(), sup: None })));
                             stack.push(Value::Obj(Rc::new(RefCell::new(fo))));
                         }
-                        Op::This => stack.push(stack[f.bp - 2].clone()),
+                        Op::This => {
+                            let v = this!().clone();
+                            stack.push(v);
+                        }
                         Op::NewTarget => stack.push(match (f.construct, &f.new_target) {
                             (false, _) => Value::Undefined,
-                            (true, Value::Undefined) => stack[f.bp - 1].clone(),
-                            (true, nt) => nt.clone(),
+                            (true, None) => callee!().clone(),
+                            (true, Some(nt)) => (**nt).clone(),
                         }),
-                        Op::Callee => stack.push(stack[f.bp - 1].clone()),
+                        Op::Callee => {
+                            let v = callee!().clone();
+                            stack.push(v);
+                        }
                         Op::Arguments => {
-                            let a = stack[f.bp..f.bp + f.argc].to_vec();
+                            // SAFETY: the arguments as they were passed, kept below the variables.
+                            let a = unsafe { std::slice::from_raw_parts(stack.at(f.bp as usize), f.argc as usize) }.to_vec();
                             let args = self.array(a);
                             if let Value::Obj(o) = &args {
                                 // An ordinary object to scripts, iterable like an array.
@@ -1425,20 +1970,26 @@ impl Interp {
                                 };
                                 let mut o = o.borrow_mut();
                                 o.arguments = true;
-                                o.proto = Some(self.object_proto.clone());
+                                o.set_proto(Some(self.object_proto.clone()));
                                 if let Some(v) = values {
                                     o.set_hidden("\0@iterator", v);
                                 }
                                 // Sloppy-mode `arguments.callee`: the function running.
-                                o.set_hidden("callee", stack[f.bp - 1].clone());
+                                o.set_hidden("callee", callee!().clone());
                             }
                             stack.push(args);
                         }
-                        Op::LoadSuper => stack.push(sup_of(&stack[f.bp - 1]).unwrap_or(Value::Undefined)),
+                        Op::ArgsRest(i) => {
+                            // SAFETY: as above.
+                            let a = unsafe { std::slice::from_raw_parts(stack.at(f.bp as usize), f.argc as usize) };
+                            let rest = a.get(i as usize..).unwrap_or_default().to_vec();
+                            stack.push(self.array(rest));
+                        }
+                        Op::LoadSuper => stack.push(sup_of(callee!()).unwrap_or(Value::Undefined)),
                         Op::SuperGet => {
-                            let k = pop!();
-                            let base = pop!();
-                            let this = pop!();
+                            let k = stack.pop();
+                            let base = stack.pop();
+                            let this = stack.pop();
                             let k = tri!(self.key(&k));
                             let v = tri!(self.super_get(&base, &k, &this));
                             stack.push(v);
@@ -1446,12 +1997,11 @@ impl Interp {
                         Op::SetHome(depth) => {
                             // `super` in an object literal's method: the object's
                             // prototype at the time of each use.
-                            let n = stack.len();
-                            let (fv, home) = (stack[n - 1].clone(), stack[n - 1 - depth as usize].clone());
+                            let (fv, home) = (stack.top(0).clone(), stack.top(depth as usize).clone());
                             let base = self.obj(Kind::Plain);
                             let getter = self.native(move |_i, _t, _a| {
                                 Ok(match &home {
-                                    Value::Obj(h) => h.borrow().proto.clone().map(Value::Obj).unwrap_or(Value::Null),
+                                    Value::Obj(h) => h.borrow().proto().clone().map(Value::Obj).unwrap_or(Value::Null),
                                     _ => Value::Undefined,
                                 })
                             });
@@ -1461,116 +2011,107 @@ impl Interp {
                             set_sup(&fv, Some(base));
                         }
                         Op::SuperSet => {
-                            let v = pop!();
-                            let k = pop!();
-                            let base = pop!();
-                            let this = pop!();
+                            let v = stack.pop();
+                            let k = stack.pop();
+                            let base = stack.pop();
+                            let this = stack.pop();
                             let k = tri!(self.key(&k));
                             tri!(self.super_set(&base, &k, v.clone(), &this));
                             stack.push(v);
                         }
-                        Op::ArgLocal(i, l) => {
-                            let v = if (i as usize) < f.argc { stack[f.bp + i as usize].clone() } else { Value::Undefined };
-                            stack[f.lp + l as usize] = v;
+                        Op::NewObject(n) => {
+                            let mut o = Object::new(Some(self.object_proto.clone()), Kind::Plain);
+                            o.expect(n as usize);
+                            stack.push(Value::Obj(Rc::new(RefCell::new(o))));
                         }
-                        Op::Arg(i) => {
-                            let v = if (i as usize) < f.argc { stack[f.bp + i as usize].clone() } else { Value::Undefined };
-                            stack.push(v);
-                        }
-                        Op::ArgsRest(i) => {
-                            let from = (f.bp + i as usize).min(f.bp + f.argc);
-                            let a = stack[from..f.bp + f.argc].to_vec();
-                            stack.push(self.array(a));
-                        }
-                        Op::NewObject => stack.push(self.obj(Kind::Plain)),
                         Op::NewArray(n) => {
-                            let items: Vec<Value> = stack.drain(stack.len() - n as usize..).collect();
+                            let items = stack.take(n as usize);
                             stack.push(self.array(items));
                         }
                         Op::ArrayPush => {
-                            let v = pop!();
-                            if let Value::Obj(o) = top!() {
+                            let v = stack.pop();
+                            if let Value::Obj(o) = stack.top(0) {
                                 if let Kind::Array(a) = &mut o.borrow_mut().kind {
                                     a.push(v);
                                 }
                             }
                         }
                         Op::ArraySpread => {
-                            let it = pop!();
+                            let it = stack.pop();
                             let items = tri!(self.iterate(&it));
-                            if let Value::Obj(o) = top!() {
+                            if let Value::Obj(o) = stack.top(0) {
                                 if let Kind::Array(a) = &mut o.borrow_mut().kind {
                                     a.extend(items);
                                 }
                             }
                         }
-                        Op::AddProp(k) => {
-                            let v = pop!();
-                            if let Value::Obj(o) = top!() {
-                                o.borrow_mut().append(cstr(code, k).clone(), v);
+                        Op::AddProp(k, ic) => {
+                            let v = stack.pop();
+                            if let Value::Obj(o) = stack.top(0) {
+                                cell!(ic).append(o, cstr(code, k), v);
                             }
                         }
                         Op::InitProp(k) => {
-                            let v = pop!();
-                            if let Value::Obj(o) = top!() {
-                                o.borrow_mut().set_own_rc(cstr(code, k), v, 0);
+                            let v = stack.pop();
+                            if let Value::Obj(o) = stack.top(0) {
+                                o.borrow_mut().set_own_rc(cstr(code, k), v);
                             }
                         }
                         Op::InitElem => {
-                            let v = pop!();
-                            let k = pop!();
+                            let v = stack.pop();
+                            let k = stack.pop();
                             let k = tri!(self.key(&k));
-                            if let Value::Obj(o) = top!() {
-                                o.borrow_mut().set_own(&k, v);
+                            if let Value::Obj(o) = stack.top(0) {
+                                o.borrow_mut().set_own_rc(&k, v);
                             }
                         }
                         Op::InitAccessor(k, getter) => {
-                            let fv = pop!();
-                            if let Value::Obj(o) = top!() {
+                            let fv = stack.pop();
+                            if let Value::Obj(o) = stack.top(0) {
                                 define_accessor(o, cstr(code, k), fv, getter, true);
                             }
                         }
                         Op::InitAccessorElem(getter) => {
-                            let fv = pop!();
-                            let k = pop!();
+                            let fv = stack.pop();
+                            let k = stack.pop();
                             let k = tri!(self.key(&k));
-                            if let Value::Obj(o) = top!() {
+                            if let Value::Obj(o) = stack.top(0) {
                                 define_accessor(o, &k, fv, getter, true);
                             }
                         }
                         Op::ObjSpread => {
-                            let src = pop!();
-                            let dst = top!().clone();
+                            let src = stack.pop();
+                            let dst = stack.top(0).clone();
                             tri!(self.copy_props(&dst, &src, &[]));
                         }
                         Op::InitProto => {
-                            let p = pop!();
-                            if let Value::Obj(o) = top!() {
+                            let p = stack.pop();
+                            if let Value::Obj(o) = stack.top(0) {
                                 match p {
-                                    Value::Obj(p) => o.borrow_mut().proto = Some(p),
-                                    Value::Null => o.borrow_mut().proto = None,
+                                    Value::Obj(p) => o.borrow_mut().set_proto(Some(p)),
+                                    Value::Null => o.borrow_mut().set_proto(None),
                                     _ => {}
                                 }
                             }
                         }
                         Op::MakeClass(has_sup) => {
-                            let ctor = pop!();
-                            let sup = if has_sup { Some(pop!()) } else { None };
+                            let ctor = stack.pop();
+                            let sup = if has_sup { Some(stack.pop()) } else { None };
                             let proto = tri!(self.get(&ctor, "prototype"));
                             if let Some(s) = &sup {
                                 match s {
                                     Value::Null => {
                                         if let Value::Obj(p) = &proto {
-                                            p.borrow_mut().proto = None;
+                                            p.borrow_mut().set_proto(None);
                                         }
                                     }
                                     s if Interp::is_callable(s) => {
                                         let pp = tri!(self.get(s, "prototype"));
                                         if let (Value::Obj(p), Value::Obj(pp)) = (&proto, &pp) {
-                                            p.borrow_mut().proto = Some(pp.clone());
+                                            p.borrow_mut().set_proto(Some(pp.clone()));
                                         }
                                         if let (Value::Obj(c), Value::Obj(so)) = (&ctor, s) {
-                                            c.borrow_mut().proto = Some(so.clone());
+                                            c.borrow_mut().set_proto(Some(so.clone()));
                                         }
                                         set_sup(&ctor, Some(s.clone()));
                                     }
@@ -1581,16 +2122,15 @@ impl Interp {
                             stack.push(proto);
                         }
                         Op::DefMethod(_, flags) | Op::DefMethodElem(flags) => {
-                            let fv = pop!();
-                            let key = match op {
+                            let fv = stack.pop();
+                            let key = match *op {
                                 Op::DefMethod(k, _) => cstr(code, k).clone(),
                                 _ => {
-                                    let k = pop!();
+                                    let k = stack.pop();
                                     tri!(self.key(&k))
                                 }
                             };
-                            let n = stack.len();
-                            let (ctor, proto) = (stack[n - 2].clone(), stack[n - 1].clone());
+                            let (ctor, proto) = (stack.top(1).clone(), stack.top(0).clone());
                             set_sup(&fv, sup_of(&ctor));
                             let target = if flags & 1 != 0 { ctor } else { proto };
                             if let Value::Obj(t) = &target {
@@ -1602,43 +2142,53 @@ impl Interp {
                             }
                         }
                         Op::SetFields => {
-                            let fv = pop!();
-                            let ctor = stack[stack.len() - 2].clone();
+                            let fv = stack.pop();
+                            let ctor = stack.top(1).clone();
                             set_sup(&fv, sup_of(&ctor));
                             if let Value::Obj(c) = &ctor {
                                 c.borrow_mut().set_hidden(FIELDS, fv);
                             }
                         }
                         Op::RunStatic => {
-                            let fv = pop!();
-                            let ctor = stack[stack.len() - 2].clone();
+                            let fv = stack.pop();
+                            let ctor = stack.top(1).clone();
                             set_sup(&fv, sup_of(&ctor));
                             tri!(self.call(&fv, ctor, vec![]));
                         }
                         Op::GetIter => {
-                            let v = pop!();
+                            let v = stack.pop();
                             let it = tri!(self.get_iter(v));
                             stack.push(it);
                         }
                         Op::GetAsyncIter => {
-                            let v = pop!();
+                            let v = stack.pop();
                             let it = tri!(self.async_iter(v));
                             stack.push(it);
                         }
                         Op::IterNext(exit) => {
-                            let it = top!().clone();
-                            match tri!(self.iter_next(&it)) {
-                                Some(v) => stack.push(v),
-                                None => jump!(exit),
+                            let it = stack.top(0).clone();
+                            match self.iter_next(&it) {
+                                Ok(Some(v)) => stack.push(v),
+                                Ok(None) => jump!(exit),
+                                // (An iterator that fails isn't closed as well.)
+                                Err(e) => {
+                                    *stack.top(0) = Value::Undefined;
+                                    break 'inner e;
+                                }
                             }
                         }
                         Op::IterValue => {
-                            let it = top!().clone();
-                            let v = tri!(self.iter_next(&it)).unwrap_or(Value::Undefined);
-                            stack.push(v);
+                            let it = stack.top(0).clone();
+                            let r = self.iter_next(&it);
+                            if !matches!(r, Ok(Some(_))) {
+                                // Done with: nothing to close later.
+                                *stack.top(0) = Value::Undefined;
+                            }
+                            stack.push(tri!(r).unwrap_or(Value::Undefined));
                         }
                         Op::IterRest => {
-                            let it = top!().clone();
+                            let it = stack.top(0).clone();
+                            *stack.top(0) = Value::Undefined;
                             let mut out = Vec::new();
                             while let Some(v) = tri!(self.iter_next(&it)) {
                                 out.push(v);
@@ -1646,16 +2196,37 @@ impl Interp {
                             stack.push(self.array(out));
                         }
                         Op::IterClose => {
-                            let it = pop!();
+                            let it = stack.pop();
                             tri!(self.iter_close(&it));
                         }
+                        Op::IterCloseThrow => {
+                            let e = stack.pop();
+                            let it = stack.pop();
+                            let _ = self.iter_close(&it);
+                            break 'inner e;
+                        }
+                        Op::AsyncIterClose => {
+                            // (It stays on the stack for a handler that counts on it.)
+                            let it = stack.top(0).clone();
+                            let ret = tri!(self.get(&it, "return"));
+                            let r = match ret {
+                                Value::Undefined | Value::Null => self.obj(Kind::Plain),
+                                f => tri!(self.call(&f, it, vec![])),
+                            };
+                            *stack.top(0) = r;
+                        }
+                        Op::NeedObject => {
+                            if !matches!(stack.top(0), Value::Obj(_)) {
+                                break 'inner self.error("TypeError", "the iterator's result isn't an object");
+                            }
+                        }
                         Op::ForInKeys => {
-                            let v = pop!();
+                            let v = stack.pop();
                             let keys = tri!(self.for_in_keys(&v));
                             stack.push(self.obj(Kind::Iter(IterState::List(keys, 0))));
                         }
                         Op::ObjRest(c) => {
-                            let src = top!().clone();
+                            let src = stack.top(0).clone();
                             let names: Vec<&str> = match &code.consts[c as usize] {
                                 Value::Str(s) if !s.is_empty() => s.split('\0').collect(),
                                 _ => Vec::new(),
@@ -1665,64 +2236,70 @@ impl Interp {
                             stack.push(rest);
                         }
                         Op::RequireObject => {
-                            if matches!(top!(), Value::Undefined | Value::Null) {
-                                let what = if matches!(top!(), Value::Null) { "null" } else { "undefined" };
+                            if matches!(stack.top(0), Value::Undefined | Value::Null) {
+                                let what = if matches!(stack.top(0), Value::Null) { "null" } else { "undefined" };
                                 break 'inner self.error("TypeError", &format!("can't destructure {what}"));
                             }
                         }
                         Op::Template(n) => {
-                            let parts: Vec<Value> = stack.drain(stack.len() - n as usize..).collect();
-                            // Short parts are copied together; a long string part is joined
-                            // on without copying (`html = `${html}<li>…</li>`` in a loop).
-                            let mut done: Option<JsStr> = None;
-                            let mut s = String::new();
-                            let flush = |done: &mut Option<JsStr>, s: &mut String| {
-                                if !s.is_empty() {
-                                    let piece = JsStr::from(std::mem::take(s));
-                                    *done = Some(match done.take() {
-                                        Some(d) => JsStr::concat(&d, &piece),
-                                        None => piece,
-                                    });
-                                }
-                            };
-                            for p in &parts {
-                                match p {
-                                    Value::Str(x) if x.len() >= 256 => {
-                                        flush(&mut done, &mut s);
-                                        done = Some(match done.take() {
-                                            Some(d) => JsStr::concat(&d, x),
-                                            None => x.clone(),
-                                        });
-                                    }
-                                    Value::Str(x) => s.push_str(x),
-                                    Value::Num(x) => s.push_str(&num_to_string(*x)),
-                                    p => s.push_str(&tri!(self.to_str(p))),
-                                }
-                            }
-                            flush(&mut done, &mut s);
-                            stack.push(Value::Str(done.unwrap_or_default()));
+                            let parts = stack.take(n as usize);
+                            stack.push(tri!(self.template(&parts)));
                         }
                         Op::Regex(c) => {
-                            let (Value::Str(body), Value::Str(flags)) = (code.consts[c as usize].clone(), code.consts[c as usize + 1].clone()) else { unreachable!() };
-                            let r = tri!(self.regexp(body.as_rc(), flags.as_rc()));
+                            let r = tri!(self.regexp(cstr(code, c), cstr(code, c + 1)));
                             stack.push(r);
                         }
-                        Op::Yield => {
-                            let v = pop!();
+                        Op::Yield | Op::YieldFrom(_) => {
+                            let from = unsafe { *ip.sub(1) };
+                            let v = stack.pop();
                             if !frames.is_empty() || !code.is_gen {
                                 break 'inner self.error("SyntaxError", "yield outside a generator");
                             }
-                            f.pc = pc;
+                            f.pc = unsafe { ip.offset_from(ops) } as u32;
                             self.leave();
-                            self.yielded = Some(Suspended { frame: f, stack });
-                            return Ok(Exit::Yield(v));
+                            let s = Suspended { frame: f, run: Run { stack, frames, handlers } };
+                            return Ok(if matches!(from, Op::YieldFrom(true)) { Exit::YieldResult(v, s) } else { Exit::Yield(v, s) });
+                        }
+                        Op::DelegateCall => {
+                            let mode = stack.pop();
+                            let v = stack.pop();
+                            let it = stack.top(0).clone();
+                            let (mode, r) = tri!(self.delegate(&it, mode, v));
+                            stack.push(mode);
+                            stack.push(r);
+                        }
+                        Op::DelegateDone(exit) => {
+                            let r = stack.pop();
+                            let mode = stack.pop();
+                            if matches!(mode, Value::Num(_)) {
+                                // It had no return(): that's what was asked, then.
+                                *stack.top(0) = r;
+                                stack.push(Value::Bool(true));
+                                jump!(exit);
+                            } else {
+                                if !matches!(r, Value::Obj(_)) {
+                                    break 'inner self.error("TypeError", "the iterator's result isn't an object");
+                                }
+                                let done = Interp::truthy(&tri!(self.get(&r, "done")));
+                                if done {
+                                    let v = tri!(self.get(&r, "value"));
+                                    *stack.top(0) = v;
+                                    stack.push(Value::Bool(matches!(mode, Value::Bool(true))));
+                                    jump!(exit);
+                                } else if code.is_async {
+                                    let v = tri!(self.get(&r, "value"));
+                                    stack.push(v);
+                                } else {
+                                    stack.push(r);
+                                }
+                            }
                         }
                         Op::Await => {
-                            let v = pop!();
-                            if frames.is_empty() && code.is_async && !code.is_gen {
-                                f.pc = pc;
+                            let v = stack.pop();
+                            if frames.is_empty() && code.is_async {
+                                f.pc = unsafe { ip.offset_from(ops) } as u32;
                                 self.leave();
-                                return Ok(Exit::Await(v, Suspended { frame: f, stack }));
+                                return Ok(Exit::Await(v, Suspended { frame: f, run: Run { stack, frames, handlers } }));
                             }
                             // Not suspendable here: run the event loop until it settles.
                             let r = tri!(self.await_value(v));
@@ -1730,13 +2307,13 @@ impl Interp {
                         }
                         Op::InitDone => {
                             if frames.is_empty() {
-                                f.pc = pc;
+                                f.pc = unsafe { ip.offset_from(ops) } as u32;
                                 self.leave();
-                                return Ok(Exit::InitDone(Suspended { frame: f, stack }));
+                                return Ok(Exit::InitDone(Suspended { frame: f, run: Run { stack, frames, handlers } }));
                             }
                         }
                         Op::Import => {
-                            let spec = pop!();
+                            let spec = stack.pop();
                             let spec = tri!(self.to_str(&spec));
                             let base = code.url.clone().unwrap_or_else(|| self.base_url.clone());
                             let p = self.dynamic_import(&spec, &base);
@@ -1747,38 +2324,21 @@ impl Interp {
                             stack.push(self.import_meta(base));
                         }
                         Op::DefField => {
-                            let v = pop!();
-                            let k = pop!();
+                            let v = stack.pop();
+                            let k = stack.pop();
                             let k = tri!(self.key(&k));
-                            if let Value::Obj(o) = top!() {
+                            if let Value::Obj(o) = stack.top(0) {
                                 let o = o.clone();
-                                let plain = { let b = o.borrow(); b.lock == 0 && !matches!(b.kind, Kind::Proxy(..)) && b.is_configurable(&k) };
-                                if plain {
-                                    o.borrow_mut().set_own(&k, v);
-                                } else {
-                                    // A non-extensible object, a fixed property or a proxy: the full definition.
-                                    let d = self.obj(Kind::Plain);
-                                    if let Value::Obj(dob) = &d {
-                                        let mut b = dob.borrow_mut();
-                                        b.set_own("value", v);
-                                        for f in ["writable", "enumerable", "configurable"] {
-                                            b.set_own(f, Value::Bool(true));
-                                        }
-                                    }
-                                    if !tri!(crate::builtins::define_own(self, &o, &k, &d)) {
-                                        break 'inner self.error("TypeError", &format!("can't define the field \"{}\"", crate::promise::symbol_description(&k).unwrap_or_else(|| k.to_string())));
-                                    }
-                                }
+                                tri!(self.define_field(&o, &k, v));
                             }
                         }
                         Op::ToKey => {
-                            let k = pop!();
+                            let k = stack.pop();
                             let k = tri!(self.key(&k));
                             stack.push(Value::Str(k.into()));
                         }
                         Op::SetNameDyn(prefix) => {
-                            let n = stack.len();
-                            let k = tri!(self.key(&stack[n - 2]));
+                            let k = tri!(self.key(&stack.top(1).clone()));
                             let base = match crate::promise::symbol_description(&k) {
                                 Some(d) if d.is_empty() && !k.starts_with("\0@for:") => String::new(),
                                 Some(d) => format!("[{d}]"),
@@ -1789,22 +2349,10 @@ impl Interp {
                                 2 => format!("set {base}"),
                                 _ => base,
                             };
-                            stack[n - 2] = Value::Str(k.into());
-                            if let Value::Obj(o) = &stack[n - 1] {
-                                let named = matches!(o.borrow().get_own("name"), Some(Slot::Data(Value::Str(s))) if !s.is_empty());
-                                if !named {
-                                    o.borrow_mut().set_hidden("name", Value::Str(name.into()));
-                                }
-                            }
+                            *stack.top(1) = Value::Str(k.into());
+                            name_function(stack.top(0), || Value::Str(name.into()));
                         }
-                        Op::SetName(c) => {
-                            if let Some(Value::Obj(o)) = stack.last() {
-                                let named = matches!(o.borrow().get_own("name"), Some(Slot::Data(Value::Str(s))) if !s.is_empty());
-                                if !named {
-                                    o.borrow_mut().set_hidden("name", code.consts[c as usize].clone());
-                                }
-                            }
-                        }
+                        Op::SetName(c) => name_function(stack.top(0), || code.consts[c as usize].clone()),
                     }
                 },
             };
@@ -1812,25 +2360,26 @@ impl Interp {
             // The step budget can't be caught.
             let uncatchable = self.steps > self.max_steps;
             loop {
-                if !uncatchable {
-                    if let Some(h) = f.handlers.pop() {
-                        stack.truncate(h.sp);
+                if handlers.len() > f.handlers as usize {
+                    if uncatchable {
+                        handlers.truncate(f.handlers as usize);
+                    } else if let Some(h) = handlers.pop() {
+                        stack.truncate(h.sp as usize);
                         f.env = h.env;
                         stack.push(err);
-                        pc = h.pc as usize;
+                        f.pc = h.pc;
+                        resume!();
                         continue 'outer;
                     }
                 }
                 self.leave();
                 match frames.pop() {
                     Some(prev) => {
-                        stack.truncate(f.bp.saturating_sub(2));
+                        stack.truncate((f.bp as usize).saturating_sub(2));
                         f = prev;
-                        code = unsafe { &*Rc::as_ptr(&f.code) };
-                                    ops = code.ops.as_ptr();
                     }
                     None => {
-                        self.give_stack(stack);
+                        self.give_run(stack, frames, handlers);
                         return Err(err);
                     }
                 }
@@ -1840,31 +2389,126 @@ impl Interp {
 
     // ------------------------------------------------------------ helpers
 
-    /// `ics` is two cells: the slot last found, and (for a global-object slot) how many
-    /// lexical globals there were then: while that is unchanged none can shadow it.
-    fn get_global(&mut self, k: &Rc<str>, ics: &[Cell<u32>]) -> Res<Value> {
-        let (ic, ep) = (&ics[0], &ics[1]);
-        let c = ic.get();
+    /// A property a cache hadn't: found the long way (and remembered).
+    #[inline(never)]
+    fn get_missed(&mut self, v: &Value, k: &Rc<str>, ic: &Ic) -> Res<Value> {
+        if let Value::Str(s) = v {
+            // A string's methods. (A cache filled from the prototype isn't for an index.)
+            let proto = if s.starts_with("\0@") { &self.symbol_proto } else { &self.string_proto };
+            let known = ic.read(proto, crate::object::epoch());
+            if let Some(v) = known.and_then(ready) {
+                return Ok(v);
+            }
+        }
+        self.get_hint(v, k, Some(ic))
+    }
+
+    #[cold]
+    fn read_only(&self) -> Value {
+        self.error("TypeError", "can't assign to a read-only property or a frozen object")
+    }
+
+    /// The error of calling something at `at` that can't be.
+    #[cold]
+    fn not_callable(&self, code: &Code, at: u32, is_new: bool) -> Value {
+        let what = code.call_names.iter().find(|(p, _)| *p == at).map(|(_, d)| d.to_string()).unwrap_or_else(|| "expression".into());
+        self.error("TypeError", &format!("{what} is not a {}", if is_new { "constructor" } else { "function" }))
+    }
+
+    /// `v++` or `v--` of something that isn't a number.
+    #[cold]
+    fn step(&mut self, v: &Value, d: i32) -> Res<Value> {
+        Ok(match self.to_numeric(v)? {
+            Value::BigInt(b) => Value::BigInt(Rc::new(b.add(&crate::bigint::BigInt::from_i64(d as i64)).unwrap_or_default())),
+            n => Value::Num(self.to_number(&n)? + d as f64),
+        })
+    }
+
+    /// `typeof v`, as a string.
+    fn typeof_value(&self, v: &Value) -> Value {
+        let t = Self::typeof_(v);
+        let k = crate::fuse::TYPES.iter().position(|x| *x == t).expect("a type");
+        Value::Str(self.type_names[k].clone())
+    }
+
+    /// The parts of a template string, joined.
+    fn template(&mut self, parts: &[Value]) -> Res<Value> {
+        // Short parts are copied together; a long string part is joined
+        // on without copying (`html = `${html}<li>…</li>`` in a loop).
+        let mut done: Option<JsStr> = None;
+        let mut s = String::new();
+        let flush = |done: &mut Option<JsStr>, s: &mut String| {
+            if !s.is_empty() {
+                let piece = JsStr::from(std::mem::take(s));
+                *done = Some(match done.take() {
+                    Some(d) => JsStr::concat(&d, &piece),
+                    None => piece,
+                });
+            }
+        };
+        for p in parts {
+            match p {
+                Value::Str(x) if x.len() >= 256 => {
+                    flush(&mut done, &mut s);
+                    done = Some(match done.take() {
+                        Some(d) => JsStr::concat(&d, x),
+                        None => x.clone(),
+                    });
+                }
+                Value::Str(x) => s.push_str(x),
+                Value::Num(x) => s.push_str(&num_to_string(*x)),
+                p => s.push_str(&self.to_str(p)?),
+            }
+        }
+        flush(&mut done, &mut s);
+        Ok(Value::Str(done.unwrap_or_default()))
+    }
+
+    /// A class field: an own data property of `o`.
+    fn define_field(&mut self, o: &Obj, k: &Rc<str>, v: Value) -> Res<()> {
+        let plain = {
+            let b = o.borrow();
+            b.lock == 0 && !matches!(b.kind, Kind::Proxy(..)) && b.is_configurable(k)
+        };
+        if plain {
+            o.borrow_mut().set_own_rc(k, v);
+            return Ok(());
+        }
+        // A non-extensible object, a fixed property or a proxy: the full definition.
+        let d = self.obj(Kind::Plain);
+        if let Value::Obj(dob) = &d {
+            let mut b = dob.borrow_mut();
+            b.set_own("value", v);
+            for f in ["writable", "enumerable", "configurable"] {
+                b.set_own(f, Value::Bool(true));
+            }
+        }
+        if !crate::builtins::define_own(self, o, k, &d)? {
+            return self.throw("TypeError", &format!("can't define the field \"{}\"", crate::promise::symbol_description(k).unwrap_or_else(|| k.to_string())));
+        }
+        Ok(())
+    }
+
+    /// A global variable the cache didn't have (`typeof` asks without one).
+    fn get_global(&mut self, k: &Rc<str>, ic: Option<&GlobalIc>) -> Res<Value> {
+        if let Some(v) = ic.and_then(|ic| ic.read(&self.global_lex, &self.global_obj)) {
+            return Ok(v);
+        }
         {
             let lex = self.global_lex.borrow();
-            let n = lex.len() as u32;
-            if c & IC_LEX == 0 && ep.get() == n {
-                if let Some(v) = self.global_obj.borrow().data_at(k, c) {
+            if let Some(i) = lex.find(k) {
+                if let Some(ic) = ic {
+                    ic.fill_lex(&lex, i);
+                }
+                if let Slot::Data(v) = lex.slot_at(i) {
                     return Ok(v.clone());
                 }
             }
-            if n != 0 {
-                if let Some(i) = lex.find(k, if c & IC_LEX != 0 { c & !IC_LEX } else { u32::MAX }) {
-                    ic.set(i as u32 | IC_LEX);
-                    if let Slot::Data(v) = lex.slot_at(i) {
-                        return Ok(v.clone());
-                    }
-                }
-            }
             let g = self.global_obj.borrow();
-            if let Some(i) = g.find(k, if c & IC_LEX == 0 { c } else { 0 }) {
-                ic.set(i as u32);
-                ep.set(n);
+            if let Some(i) = g.find(k) {
+                if let Some(ic) = ic {
+                    ic.fill_global(&lex, &g, i);
+                }
                 if let Slot::Data(v) = g.slot_at(i) {
                     return Ok(v.clone());
                 }
@@ -1882,45 +2526,22 @@ impl Interp {
         self.throw("ReferenceError", &format!("{k} is not defined"))
     }
 
-    fn set_global(&mut self, k: &Rc<str>, v: Value, ics: &[Cell<u32>]) -> Res<()> {
-        let (ic, ep) = (&ics[0], &ics[1]);
-        let c = ic.get();
-        let n = self.global_lex.borrow().len() as u32;
-        if c & IC_LEX == 0 && ep.get() == n {
-            if let Some(d) = self.global_obj.borrow_mut().data_at_mut(k, c) {
-                *d = v;
+    fn set_global(&mut self, k: &Rc<str>, v: Value) -> Res<()> {
+        {
+            let mut lex = self.global_lex.borrow_mut();
+            if let Some(i) = lex.find(k) {
+                if lex.readonly_at(i) {
+                    drop(lex);
+                    return self.throw("TypeError", &format!("assignment to constant '{k}'"));
+                }
+                let old = std::mem::replace(lex.slot_at_mut(i), Slot::Data(v));
+                drop(lex);
+                drop(old);
                 return Ok(());
             }
         }
-        {
-            let mut lex = self.global_lex.borrow_mut();
-            if n != 0 {
-                if let Some(i) = lex.find(k, if c & IC_LEX != 0 { c & !IC_LEX } else { u32::MAX }) {
-                    if lex.readonly_at(i) {
-                        drop(lex);
-                        return self.throw("TypeError", &format!("assignment to constant '{k}'"));
-                    }
-                    ic.set(i as u32 | IC_LEX);
-                    *lex.slot_at_mut(i) = Slot::Data(v);
-                    return Ok(());
-                }
-            }
-        }
-        {
-            let mut g = self.global_obj.borrow_mut();
-            if let Some(i) = g.find(k, if c & IC_LEX == 0 { c } else { 0 }) {
-                ic.set(i as u32);
-                if !g.readonly_at(i) {
-                    ep.set(n);
-                }
-                if let Slot::Data(d) = g.slot_at_mut(i) {
-                    *d = v;
-                    return Ok(());
-                }
-            }
-        }
         let g = Value::Obj(self.global_obj.clone());
-        self.set(&g, k, v)
+        self.set_named(&g, k, v, None)
     }
 
     fn get_elem(&mut self, o: &Value, k: &Value) -> Res<Value> {
@@ -1938,7 +2559,12 @@ impl Interp {
                         Kind::Typed(t) if !t.data_view => return Ok(t.get_value(i).unwrap_or(Value::Undefined)),
                         _ => {}
                     },
-                    Value::Str(s) => return Ok(string_at(s.as_rc(), i)),
+                    Value::Str(s) => {
+                        return Ok(match s.ascii() {
+                            Some(s) => s.as_bytes().get(i).map_or(Value::Undefined, |&b| crate::quick::letter(self, b)),
+                            None => string_at(&s.as_rc(), i),
+                        })
+                    }
                     _ => {}
                 }
             }
@@ -2060,7 +2686,10 @@ impl Interp {
     fn copy_props(&mut self, dst: &Value, src: &Value, except: &[&str]) -> Res<()> {
         let Value::Obj(d) = dst else { return Ok(()) };
         match src {
-            Value::Obj(_) => {
+            Value::Obj(so) => {
+                if !Rc::ptr_eq(so, d) && d.borrow_mut().copy_from(&so.borrow(), except) {
+                    return Ok(());
+                }
                 for k in self.enumerable_keys_of(src)? {
                     if except.contains(&&*k) {
                         continue;
@@ -2105,44 +2734,119 @@ impl Interp {
             }
         }
         let sync = self.get_iter(v)?;
-        let step = |i: &mut Interp, v: Option<Value>| {
-            let r = i.obj(Kind::Plain);
-            if let Value::Obj(o) = &r {
-                let mut b = o.borrow_mut();
-                b.set_own("value", v.clone().unwrap_or(Value::Undefined));
-                b.set_own("done", Value::Bool(v.is_none()));
-            }
-            r
+        // Its values are awaited on the way. (`kind` 0, 1, 2: next, throw, return.)
+        let step = |i: &mut Interp, it: &Value, kind: u8, a: Vec<Value>| -> Res<Value> {
+            let r = match kind {
+                0 if matches!(it, Value::Obj(o) if matches!(o.borrow().kind, Kind::Iter(_))) => {
+                    let v = i.iter_next(it)?;
+                    let done = v.is_none();
+                    (v.unwrap_or(Value::Undefined), done)
+                }
+                _ => {
+                    let f = i.get(it, ["next", "throw", "return"][kind as usize])?;
+                    let r = if kind != 0 && matches!(f, Value::Undefined | Value::Null) {
+                        if kind == 1 {
+                            i.iter_close(it)?;
+                            return i.throw("TypeError", "the iterator has no throw method");
+                        }
+                        result_obj(i, a.into_iter().next().unwrap_or(Value::Undefined), true)
+                    } else {
+                        i.call(&f, it.clone(), a)?
+                    };
+                    if !matches!(r, Value::Obj(_)) {
+                        return i.throw("TypeError", "the iterator's result isn't an object");
+                    }
+                    let done = Interp::truthy(&i.get(&r, "done")?);
+                    (i.get(&r, "value")?, done)
+                }
+            };
+            let (v, done) = r;
+            let (p, _) = i.new_promise();
+            let (p1, it) = (p.clone(), it.clone());
+            i.when_settled(v, move |i, r| match r {
+                Input::Throw(e) => {
+                    if !done && kind != 2 {
+                        let _ = i.iter_close(&it);
+                    }
+                    i.reject_promise(&p1, e)
+                }
+                Input::Next(v) => {
+                    let r = result_obj(i, v, done);
+                    i.resolve_promise(&p1, r)
+                }
+                _ => {}
+            });
+            Ok(p)
         };
-        let s1 = sync.clone();
-        let next = self.native(move |i, _t, _a| {
-            let v = i.iter_next(&s1)?;
-            Ok(step(i, v))
-        });
-        let s2 = sync;
-        let ret = self.native(move |i, _t, _a| {
-            i.iter_close(&s2)?;
-            Ok(step(i, None))
-        });
         let w = self.obj(Kind::Plain);
-        if let Value::Obj(o) = &w {
-            let mut b = o.borrow_mut();
-            b.set_own("next", next);
-            b.set_own("return", ret);
+        for (kind, name) in ["next", "throw", "return"].into_iter().enumerate() {
+            let it = sync.clone();
+            let f = self.native(move |i, _t, a| {
+                let r = step(i, &it, kind as u8, a);
+                r.or_else(|e| {
+                    let (p, _) = i.new_promise();
+                    i.reject_promise(&p, e);
+                    Ok(p)
+                })
+            });
+            if let Value::Obj(o) = &w {
+                o.borrow_mut().set_own(name, f);
+            }
         }
         Ok(w)
+    }
+
+    /// One step of `yield*`: passes on what the generator was sent (`mode` false: next,
+    /// true: return, null: throw) to the iterator it goes through. The result, and the
+    /// mode again (3 when the iterator has no `return`).
+    fn delegate(&mut self, it: &Value, mode: Value, v: Value) -> Res<(Value, Value)> {
+        if let Value::Obj(o) = it {
+            if matches!(mode, Value::Bool(false)) {
+                if matches!(o.borrow().kind, Kind::Iter(_)) {
+                    let v = self.iter_next(it)?;
+                    let done = v.is_none();
+                    return Ok((mode, result_obj(self, v.unwrap_or(Value::Undefined), done)));
+                }
+                if matches!(&o.borrow().kind, Kind::Generator(st) if !st.borrow().is_async) {
+                    let r = self.gen_resume(it, 0, v)?;
+                    return Ok((mode, r));
+                }
+            }
+        }
+        let ours = matches!(it, Value::Obj(o) if matches!(o.borrow().kind, Kind::Iter(_)));
+        let name = match mode {
+            Value::Null => "throw",
+            Value::Bool(true) => "return",
+            _ => "next",
+        };
+        let f = if ours { Value::Undefined } else { self.get(it, name)? };
+        if matches!(f, Value::Undefined | Value::Null) {
+            if name == "return" {
+                return Ok((Value::Num(3.0), v));
+            }
+            if name == "throw" {
+                self.iter_close(it)?;
+                return self.throw("TypeError", "the iterator has no throw method");
+            }
+        }
+        let r = self.call(&f, it.clone(), vec![v])?;
+        Ok((mode, r))
     }
 
     fn get_iter(&mut self, v: Value) -> Res<Value> {
         let list = match &v {
             Value::Str(s) => Some(s.chars().map(|c| Value::Str(c.to_string().into())).collect()),
-            Value::Obj(o) => match &o.borrow().kind {
-                Kind::Array(_) => return Ok(self.obj(Kind::Iter(IterState::Array(o.clone(), 0)))),
-                Kind::Typed(t) if !t.data_view => Some(t.value_list()),
-                Kind::Set(s) => Some(s.keys().cloned().collect()),
-                Kind::Map(m) => Some(m.iter().map(|(k, v)| self.array(vec![k.clone(), v.clone()])).collect()),
-                _ => None,
-            },
+            Value::Obj(o) => {
+                // (A subclass can bring its own iterator: those are asked below.)
+                let plain = |p: &Obj| o.borrow().proto().as_ref().is_some_and(|q| Rc::ptr_eq(p, q));
+                match &o.borrow().kind {
+                    Kind::Array(_) if plain(&self.array_proto) => return Ok(self.obj(Kind::Iter(IterState::Array(o.clone(), 0, Part::Values)))),
+                    Kind::Typed(t) if !t.data_view => Some(t.value_list()),
+                    // One of our own iterators.
+                    Kind::Iter(_) => return Ok(v.clone()),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         if let Some(l) = list {
@@ -2150,6 +2854,16 @@ impl Interp {
         }
         if matches!(v, Value::Undefined | Value::Null) {
             return self.throw("TypeError", &format!("{v:?} is not iterable"));
+        }
+        if let Value::Obj(o) = &v {
+            let part = match &o.borrow().kind {
+                Kind::Set(_) if o.borrow().proto().as_ref().is_some_and(|p| Rc::ptr_eq(p, &self.set_proto)) => Some(Part::Values),
+                Kind::Map(_) if o.borrow().proto().as_ref().is_some_and(|p| Rc::ptr_eq(p, &self.map_proto)) => Some(Part::Entries),
+                _ => None,
+            };
+            if let Some(state) = part.and_then(|p| table_iter(o, p)) {
+                return Ok(self.obj(Kind::Iter(state)));
+            }
         }
         let f = self.get(&v, SYM_ITERATOR)?;
         if !Interp::is_callable(&f) {
@@ -2171,24 +2885,45 @@ impl Interp {
     pub(crate) fn iter_next(&mut self, it: &Value) -> Res<Option<Value>> {
         let Value::Obj(o) = it else { return Ok(None) };
         let list = match &o.borrow().kind {
-            Kind::Iter(IterState::Array(a, _)) if a.borrow().live => Some(Value::Obj(a.clone())),
+            Kind::Iter(IterState::Array(a, ..)) if a.borrow().live => Some(Value::Obj(a.clone())),
             _ => None,
         };
         if let Some(l) = list {
             self.freshen(&l);
         }
-        {
+        let pair = {
             let mut b = o.borrow_mut();
             match &mut b.kind {
-                Kind::Iter(IterState::Array(a, i)) => {
+                Kind::Iter(IterState::Array(a, i, part)) => {
                     let v = match &a.borrow().kind {
                         Kind::Array(items) => items.get(*i).cloned(),
                         _ => None,
                     };
-                    if v.is_some() {
-                        *i += 1;
+                    let Some(v) = v else {
+                        // (Once done, done for good.)
+                        *i = usize::MAX;
+                        return Ok(None);
+                    };
+                    let at = Value::Num(*i as f64);
+                    *i += 1;
+                    match part {
+                        Part::Values => return Ok(Some(v)),
+                        Part::Keys => return Ok(Some(at)),
+                        Part::Entries => Some((at, v)),
                     }
-                    return Ok(v);
+                }
+                Kind::Iter(IterState::Table(t, at, part)) => {
+                    let e = match &t.borrow().kind {
+                        Kind::Map(t) => t.next(at).cloned(),
+                        Kind::Set(t) => t.next(at).map(|e| (e.0.clone(), e.0.clone())),
+                        _ => None,
+                    };
+                    let Some((k, v)) = e else { return Ok(None) };
+                    match part {
+                        Part::Values => return Ok(Some(v)),
+                        Part::Keys => return Ok(Some(k)),
+                        Part::Entries => Some((k, v)),
+                    }
                 }
                 Kind::Iter(IterState::List(l, i)) => {
                     let v = l.get(*i).cloned();
@@ -2197,12 +2932,19 @@ impl Interp {
                     }
                     return Ok(v);
                 }
-                _ => {}
+                _ => None,
             }
+        };
+        if let Some((k, v)) = pair {
+            return Ok(Some(self.array(vec![k, v])));
         }
-        let is_gen = matches!(o.borrow().kind, Kind::Generator(_));
+        let is_gen = matches!(&o.borrow().kind, Kind::Generator(st) if !st.borrow().is_async);
         let r = if is_gen {
-            self.gen_resume(it, 0, Value::Undefined)?
+            match self.gen_step(it, 0, Value::Undefined)? {
+                Step::Yield(v) => return Ok(Some(v)),
+                Step::Done(_) => return Ok(None),
+                Step::Result(r) => r,
+            }
         } else {
             let next = self.get(it, "next")?;
             self.call(&next, it.clone(), vec![])?
@@ -2222,10 +2964,13 @@ impl Interp {
             return Ok(());
         }
         let ret = self.get(it, "return")?;
-        if Interp::is_callable(&ret) {
-            self.call(&ret, it.clone(), vec![])?;
+        if matches!(ret, Value::Undefined | Value::Null) {
+            return Ok(());
         }
-        Ok(())
+        match self.call(&ret, it.clone(), vec![])? {
+            Value::Obj(_) => Ok(()),
+            _ => self.throw("TypeError", "the iterator's result isn't an object"),
+        }
     }
 
     /// `for (k in v)`: own enumerable keys, then inherited ones (not the built-in prototypes').
@@ -2233,10 +2978,14 @@ impl Interp {
         Ok(match v {
             Value::Obj(_) if Interp::proxy_parts(v).is_some() => self.enumerable_keys_of(v)?.into_iter().map(|s| Value::Str(s.into())).collect(),
             Value::Obj(o) => {
+                let base = |p: &Obj| [&self.object_proto, &self.array_proto, &self.function_proto].iter().any(|b| Rc::ptr_eq(b, p));
+                if o.borrow().proto().as_ref().is_none_or(base) {
+                    return Ok(o.borrow().key_values());
+                }
                 let mut keys = o.borrow().own_keys();
-                let mut cur = o.borrow().proto.clone();
+                let mut cur = o.borrow().proto().clone();
                 while let Some(p) = cur {
-                    if [&self.object_proto, &self.array_proto, &self.function_proto].iter().any(|b| Rc::ptr_eq(b, &p)) {
+                    if base(&p) {
                         break;
                     }
                     for k in p.borrow().own_keys() {
@@ -2244,7 +2993,7 @@ impl Interp {
                             keys.push(k);
                         }
                     }
-                    cur = p.borrow().proto.clone();
+                    cur = p.borrow().proto().clone();
                 }
                 keys.into_iter().map(|s| Value::Str(s.into())).collect()
             }
@@ -2258,7 +3007,7 @@ impl Interp {
 fn define_accessor(o: &Obj, k: &str, f: Value, getter: bool, enumerable: bool) {
     let old = o.borrow().get_own(k).cloned();
     let (mut g, mut s) = match old {
-        Some(Slot::Accessor(g, s)) => (g.map(Value::Obj), s.map(Value::Obj)),
+        Some(Slot::Accessor(a)) => (a.get.clone().map(Value::Obj), a.set.clone().map(Value::Obj)),
         _ => (None, None),
     };
     if getter {

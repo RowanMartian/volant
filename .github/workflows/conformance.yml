@@ -6,7 +6,7 @@ name: Engine conformance
 on:
   push:
     branches: [main]
-    paths: ["crates/core/**", "crates/engine/**", "crates/js/**", "crates/tools/**", "scripts/wpt/**", "scripts/compat/**", ".github/workflows/conformance.yml"]
+    paths: ["crates/core/**", "crates/engine/**", "crates/js/**", "crates/tools/**", "scripts/wpt/**", "scripts/test262/**", "scripts/compat/**", ".github/workflows/conformance.yml"]
   pull_request:
   schedule:
     - cron: "17 4 * * 1"
@@ -48,6 +48,28 @@ jobs:
         with:
           name: wpt-results
           path: wpt-results/
+
+  # test262: the JavaScript engine against the language's own suite.
+  test262:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build volant-tools
+        run: cargo build --locked --release -p volant-tools
+
+      - name: Fetch test262 (pinned)
+        run: |
+          git init -q test262
+          cd test262
+          git remote add origin https://github.com/tc39/test262.git
+          git fetch -q --depth 1 origin "$(cat ../scripts/test262/COMMIT)"
+          git checkout -q FETCH_HEAD
+
+      - name: Run it against the baseline
+        run: target/release/volant-tools test262 test262 test262.tsv --jobs 4 --baseline scripts/test262/failing.txt --tolerance 10 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # CSS reftests: each test page and its reference rendered by the engine and
   # compared in pixels (see crates/tools/src/reftest.rs).

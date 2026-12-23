@@ -23,6 +23,7 @@
 //! * [`cookies`]: the cookie jar (domains, paths, expiry, Secure, HttpOnly), saved as plain lines.
 //! * [`deflate`], [`hash`], [`zip`]: DEFLATE both ways, gzip, SHA-256, CRC-32 and
 //!   zip archives, for updates, downloads and packaging.
+//! * [`heap`]: the memory allocator (small blocks from per-thread lists).
 //! * [`macho`]: universal (fat) Mach-O binaries, as `lipo -create` makes them.
 
 
@@ -36,6 +37,7 @@ pub mod ws;
 pub mod xml;
 pub mod favicon;
 pub mod hash;
+pub mod heap;
 pub mod fuzzy;
 pub mod history;
 pub mod json;

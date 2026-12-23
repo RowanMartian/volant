@@ -17,6 +17,8 @@
 //!                                              (then JS, typing into the focused field, more JS)
 //!                                              (other files fetched with curl; console printed)
 //! volant-tools js FILE.js                      run a script with Volant's own JavaScript engine
+//! volant-tools test262 DIR OUT.tsv [--jobs N] [--only TEXT] [--baseline FILE [--write-baseline]]
+//!                                              the ECMAScript conformance suite (see test262.rs)
 //! volant-tools survey SITES.txt OUT_DIR [--jobs N] [--only TEXT] [--apps]
 //!                                              run each site through Canard's steps and
 //!                                              report what shows, what falls back, errors and timings
@@ -27,8 +29,12 @@
 //! volant-tools shot DIR PATH OUT.png             draw DIR/PATH as reftests do (800×600), into a PNG
 //! ```
 
+#[global_allocator]
+static HEAP: volant_core::heap::Heap = volant_core::heap::Heap;
+
 mod site;
 mod survey;
+mod test262;
 mod reftest;
 mod wpt;
 mod html5lib;
@@ -240,6 +246,8 @@ fn run(args: &[String]) -> Result<(), String> {
             result.map_err(|e| format!("uncaught {e}"))?;
             eprintln!("(ran in {ms:.1} ms)");
         }
+        "test262" => test262::run(&args[1..])?,
+        "test262-batch" => test262::batch(arg(1)?),
         "js-compile" => {
             // Parse and compile each file (no running): where script start-up time goes.
             let (mut tp, mut tc, mut bytes) = (0.0, 0.0, 0);

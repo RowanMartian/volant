@@ -1258,6 +1258,8 @@ struct Ctx<'a> {
     fonts: &'a dyn Fonts,
     images: &'a dyn Images,
     pictures: std::cell::RefCell<HashMap<String, std::sync::Arc<crate::canvas::Canvas>>>,
+    /// Only where things go is wanted (see [`measure`]): no pictures are drawn.
+    measuring: bool,
     hrefs: Vec<String>,
     items: Vec<Item>,
     links: Vec<Link>,
@@ -1594,7 +1596,7 @@ impl<'r> Ctx<'_> {
             if drawn {
                 return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
             }
-            if let Some(c) = crate::vector::draw(self.dom, id, pw, ph, self.styles) {
+            if let Some(c) = (!self.measuring).then(|| crate::vector::draw(self.dom, id, pw, ph, self.styles)).flatten() {
                 self.pictures.borrow_mut().insert(src.to_string(), std::sync::Arc::new(c));
             }
             return vec![Item::Image { x, y, w, h, src: src.to_string(), radius: radius(s, w, h) }];
@@ -1604,7 +1606,7 @@ impl<'r> Ctx<'_> {
             let k = crate::vector::scale();
             let (pw, ph) = ((w * k).round() as u32, (h * k).round() as u32);
             let key = format!("{src}#{pw}x{ph}");
-            if !self.pictures.borrow().contains_key(&key) {
+            if !self.measuring && !self.pictures.borrow().contains_key(&key) {
                 if let Some(c) = v.draw(pw, ph) {
                     self.pictures.borrow_mut().insert(key.clone(), std::sync::Arc::new(c));
                 }
@@ -3050,7 +3052,7 @@ impl<'r> Ctx<'_> {
                     Some(c) => format!("{src}#{pw}x{ph}#mask{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a),
                     None => format!("{src}#{pw}x{ph}"),
                 };
-                if !self.pictures.borrow().contains_key(&key) {
+                if !self.measuring && !self.pictures.borrow().contains_key(&key) {
                     if let Some(mut c) = v.draw(pw, ph) {
                         if let Some(t) = tint {
                             // (Premultiplied: the colour scaled by the mask's alpha.)
@@ -5000,6 +5002,16 @@ const CANVAS_H: f32 = 4096.0;
 
 /// Lays out `dom` (styled by `styles`) for a viewport `width` px wide.
 pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fonts: &dyn Fonts, images: &dyn Images) -> Page {
+    laid_out(dom, styled, width, view_h, fonts, images, false)
+}
+
+/// [`layout`] for scripts that ask where things are: the same boxes, but the
+/// pictures the engine draws itself (SVG, masks) aren't drawn.
+pub fn measure(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fonts: &dyn Fonts, images: &dyn Images) -> Page {
+    laid_out(dom, styled, width, view_h, fonts, images, true)
+}
+
+fn laid_out(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fonts: &dyn Fonts, images: &dyn Images, measuring: bool) -> Page {
     let styles = &styled.styles;
     let mut builder = Builder { dom, styles, before: &styled.before, after: &styled.after, first_letter: &styled.first_letter, anon: Vec::new(), hrefs: Vec::new() };
     let root = builder.block(0, 0);
@@ -5018,7 +5030,7 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
         (_, Some(b)) if painted(b) => b,
         _ => NodeId::MAX,
     };
-    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], cb_hs: vec![(view_h > 0.0).then_some(view_h)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), abs: Vec::new(), scroll_areas: HashMap::new(), line_dx: 0.0, seq: 1, para_rtl: None, last_para_rtl: None, static_rtl: false, canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
+    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), measuring, hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], cb_hs: vec![(view_h > 0.0).then_some(view_h)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), abs: Vec::new(), scroll_areas: HashMap::new(), line_dx: 0.0, seq: 1, para_rtl: None, last_para_rtl: None, static_rtl: false, canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
     // The canvas takes the root's background, or else the body's.
     let background = styles.get(canvas_node as usize).map(|s| s.background).filter(|c| c.a > 0).unwrap_or(Color::rgb(255, 255, 255));
     let height = ctx.block(&root, 0.0, 0.0, width, Opts { bfc: true, ..Default::default() });

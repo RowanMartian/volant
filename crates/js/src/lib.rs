@@ -20,12 +20,19 @@
 //! The DOM lives with the web engine (volant-engine's `script` module).
 
 pub mod builtins;
+pub mod collate;
 pub mod compile;
+pub mod env;
+pub(crate) mod fuse;
+mod quick;
+mod json;
 pub mod interp;
 pub mod jsstr;
 pub mod module;
 pub mod bigint;
 pub mod normalize;
+pub mod props;
+pub mod object;
 pub mod parse;
 pub mod promise;
 pub mod proxy;

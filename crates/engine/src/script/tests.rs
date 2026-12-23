@@ -1474,3 +1474,81 @@ fn storage_outlives_the_page() {
     let mut c = open("https://other.com/");
     assert_eq!(get(&mut c, "localStorage.length + String(localStorage.token)"), "0undefined");
 }
+
+#[test]
+fn scripts_and_modules_load_from_blobs() {
+    let mut rt = page(r#"<body><script>
+        const out = [], blob = t => URL.createObjectURL(new Blob([t], { type: 'text/javascript' }))
+        const s = document.createElement('script'), u = blob('out.push("classic")')
+        s.src = u; s.onload = () => { URL.revokeObjectURL(u); const t = document.createElement('script'); t.src = u; t.onerror = () => out.push('gone'); document.body.append(t) }
+        document.body.append(s)
+        import(blob('export default 5')).then(m => out.push(m.default))
+        import('data:text/javascript,export const q = 6').then(m => out.push(m.q))
+        setTimeout(() => console.log(out.sort().join()), 50)
+    </script>"#);
+    for _ in 0..5 {
+        rt.tick();
+    }
+    assert!(console(&mut rt).starts_with("5,6,classic,gone"));
+}
+
+#[test]
+fn interfaces_have_their_members() {
+    let mut rt = page(r#"<body><form id=f><input id=n required><input id=e type=email value=x></form><svg><path id=p d="M0 0L10 0"/></svg><script>
+        const d = k => Object.getOwnPropertyDescriptor(window, k), out = []
+        out.push(d('document').get.call(window) === document, d('top').configurable, 'dataset' in SVGElement.prototype)
+        out.push(f.checkValidity(), n.validity.valueMissing, e.validity.typeMismatch, p.getTotalLength())
+        const entry = Object.assign(Object.create(ResizeObserverEntry.prototype), { target: 1 })
+        out.push(entry.target, new Response(new URLSearchParams('a=1')).headers.get('content-type').split(';')[0])
+        console.log(out.join())
+    </script>"#);
+    assert_eq!(console(&mut rt), "true,false,true,false,true,true,10,1,application/x-www-form-urlencoded");
+}
+
+#[test]
+fn compression_streams_round_trip() {
+    let mut rt = page(r#"<body><script>
+        const through = (b, s) => new Response(new Blob([b]).stream().pipeThrough(s)).bytes(), out = []
+        ;(async () => {
+            for (const f of ['gzip', 'deflate', 'deflate-raw']) {
+                const text = 'abc '.repeat(50000), packed = await through(text, new CompressionStream(f))
+                out.push(packed.length < 2000 && new TextDecoder().decode(await through(packed, new DecompressionStream(f))) === text)
+                await through(packed.slice(0, -2), new DecompressionStream(f)).catch(e => out.push(e.name))
+            }
+            try { new DecompressionStream('zip') } catch (e) { out.push(e.name) }
+            console.log(out.join())
+        })()
+    </script>"#);
+    for _ in 0..200 {
+        rt.tick();
+    }
+    assert_eq!(console(&mut rt), "true,TypeError,true,TypeError,true,TypeError,TypeError");
+}
+
+#[test]
+fn the_cache_api_keeps_responses() {
+    let mut rt = page(r#"<body><script>
+        const out = []
+        ;(async () => {
+            const c = await caches.open('v1'), u = 'https://example.com/a?x=1'
+            await c.put(u, new Response('one', { headers: { 'x-k': 'v' }, status: 201 }))
+            await c.put(u + '#frag', new Response('two', { headers: { 'x-k': 'w' } }))
+            await c.put('/b', new Response(new Uint8Array([1, 2, 3])))
+            const m = await c.match(u)
+            out.push(m.status, m.headers.get('x-k'), await m.text(), (await c.keys()).map(r => new URL(r.url).pathname).join('|'))
+            out.push(await c.match('/a'), (await (await c.match('/a', { ignoreSearch: true })).text()), (await (await caches.match('/b')).bytes()).length)
+            out.push(await caches.has('v1'), await caches.has('v2'), (await caches.keys()).join('|'), (await (await caches.open('v1')).matchAll()).length)
+            await c.put(new Request('/c', { headers: { lang: 'en' } }), new Response('en', { headers: { vary: 'Lang' } }))
+            out.push(await c.match('/c'), await (await c.match(new Request('/c', { headers: { lang: 'en' } }))).text())
+            await c.put(new Request('/d', { method: 'POST' }), new Response('')).catch(e => out.push(e.name))
+            out.push(await c.delete(u), await c.delete(u), await caches.delete('v1'), await caches.delete('v1'), (await caches.keys()).length)
+            out.push((await indexedDB.databases()).length, String(caches), c instanceof Cache)
+            console.log(out.join())
+        })().catch(e => console.log(out.join(), e))
+    </script>"#);
+    for _ in 0..400 {
+        rt.tick();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(console(&mut rt), "200,w,two,/a|/b,,two,3,true,false,v1,2,,en,TypeError,true,false,true,false,0,0,[object CacheStorage],true");
+}

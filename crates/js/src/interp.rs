@@ -1,9 +1,16 @@
 //! Values, objects with prototypes, conversions, property access and calls:
 //! what the bytecode VM ([`crate::vm`]) and the built-ins share.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// The most a script may add to the program's memory in one go: past it, it's stopped, as
+/// one that never ends is (otherwise the whole browser would be).
+const MEMORY_LIMIT: usize = 3 << 30;
+/// The most elements an array gains by its length alone, or a built-in reads from
+/// something that only says it's that long.
+pub(crate) const GROWTH: usize = 10_000_000;
 
 pub type Obj = Rc<RefCell<Object>>;
 
@@ -40,7 +47,8 @@ pub type Native = Rc<dyn Fn(&mut Interp, Value, Vec<Value>) -> Res<Value>>;
 pub enum Callable {
     /// Compiled JavaScript, with the environment it closes over.
     Closure(crate::vm::Closure),
-    Native(Native),
+    /// (With its shortcut, if it has one.)
+    Native(Native, Option<crate::quick::Quick>),
 }
 
 pub enum Kind {
@@ -69,345 +77,11 @@ pub enum Kind {
     Typed(crate::typed::View),
 }
 
-#[derive(Clone)]
-pub enum Slot {
-    Data(Value),
-    /// A getter and a setter (functions, so objects).
-    Accessor(Option<Obj>, Option<Obj>),
-}
-
-impl Slot {
-    /// An accessor from getter and setter values (anything but an object counts as none).
-    pub fn accessor(get: Option<Value>, set: Option<Value>) -> Slot {
-        let obj = |v: Option<Value>| match v {
-            Some(Value::Obj(o)) => Some(o),
-            _ => None,
-        };
-        Slot::Accessor(obj(get), obj(set))
-    }
-}
-
-/// An own property: its key, its value (or accessors) and flags.
-pub struct PropEntry {
-    pub key: Rc<str>,
-    pub slot: Slot,
-    flags: u8,
-}
-
-/// Left out of `Object.keys` and `for in` (defineProperty's default).
-const HIDDEN: u8 = 1;
-/// Can't be assigned to (a global `const`, or a frozen property).
-const READONLY: u8 = 2;
-/// Can't be deleted or redefined (defineProperty's default, and sealed objects').
-const NOCONFIG: u8 = 4;
-
-/// [`Object::lock`]: how far an object has been locked down.
-pub const NON_EXTENSIBLE: u8 = 1;
-pub const SEALED: u8 = 2;
-pub const FROZEN: u8 = 3;
-
-/// Objects with more own properties than this keep a hash index of them.
-const INDEX_AT: usize = 12;
-
-pub struct Object {
-    /// Own properties in insertion order; property lookups remember the
-    /// position they found a name at (an inline cache) and look there first.
-    props: Vec<PropEntry>,
-    index: Option<Box<HashMap<Rc<str>, u32, FxBuild>>>,
-    pub proto: Option<Obj>,
-    pub kind: Kind,
-    /// Bumped by every change to its own properties, so a host can tell
-    /// cheaply whether an object it mirrors (an `el.style`) was written since.
-    pub writes: u32,
-    /// 0, or [`NON_EXTENSIBLE`], [`SEALED`] or [`FROZEN`] (`Object.freeze` and
-    /// friends); for an array, its elements are locked to the same degree.
-    pub lock: u8,
-    /// An array whose `length` was made read-only: it can't grow or shrink.
-    pub fixed_len: bool,
-    /// A function's `arguments`: kept as an array inside (so indexing and the
-    /// array methods stay fast), but not an Array to scripts (`Array.isArray`,
-    /// `concat`, JSON and `Object.prototype.toString` see an ordinary object).
-    pub arguments: bool,
-    /// An array the host keeps up to date with something else (a DOM list):
-    /// [`Interp::freshen`] is called before it's read.
-    pub live: bool,
-}
-
-impl Object {
-    pub fn new(proto: Option<Obj>, kind: Kind) -> Self {
-        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false, arguments: false, live: false }
-    }
-    /// An Array exotic object (what `Array.isArray` answers).
-    #[inline]
-    pub fn is_array(&self) -> bool {
-        matches!(self.kind, Kind::Array(_)) && !self.arguments
-    }
-
-    /// Own property `k` and whether it's read-only (one lookup).
-    pub fn get_own_flagged(&self, k: &str) -> Option<(&Slot, bool)> {
-        self.find(k, 0).map(|i| (&self.props[i].slot, self.props[i].flags & READONLY != 0))
-    }
-    /// Whether own property `k` (if there is one) can't be assigned to.
-    pub fn is_readonly(&self, k: &str) -> bool {
-        self.find(k, 0).map(|i| self.props[i].flags & READONLY != 0).unwrap_or(false)
-    }
-    /// Whether own property `k` (if there is one) can be deleted and redefined.
-    pub fn is_configurable(&self, k: &str) -> bool {
-        self.find(k, 0).map(|i| self.props[i].flags & NOCONFIG == 0).unwrap_or(true)
-    }
-    pub fn set_configurable(&mut self, k: &str, yes: bool) {
-        if let Some(i) = self.find(k, 0) {
-            let f = &mut self.props[i].flags;
-            *f = if yes { *f & !NOCONFIG } else { *f | NOCONFIG };
-        }
-    }
-    /// `Object.preventExtensions`, `seal` or `freeze` (by `level`). Internal
-    /// slots (keys starting with a NUL, symbols aside) stay as they are.
-    pub fn lock_down(&mut self, level: u8) {
-        self.lock = self.lock.max(level);
-        if level < SEALED {
-            return;
-        }
-        for e in &mut self.props {
-            if e.key.starts_with('\0') && !e.key.starts_with("\0@") {
-                continue;
-            }
-            e.flags |= NOCONFIG;
-            if level >= FROZEN && matches!(e.slot, Slot::Data(_)) {
-                e.flags |= READONLY;
-            }
-        }
-    }
-    /// `Object.isSealed` (`level` [`SEALED`]) or `isFrozen` ([`FROZEN`]).
-    pub fn is_locked(&self, level: u8) -> bool {
-        if self.lock == 0 {
-            return false;
-        }
-        let elements = match &self.kind {
-            // An array's length stays writable until it is frozen.
-            Kind::Array(_) if level >= FROZEN => self.lock >= FROZEN,
-            Kind::Array(a) => a.is_empty() || self.lock >= level,
-            Kind::Typed(t) if !t.data_view => t.len == 0 || level < FROZEN,
-            _ => true,
-        };
-        elements
-            && self.props.iter().filter(|e| !e.key.starts_with('\0') || e.key.starts_with("\0@")).all(|e| {
-                e.flags & NOCONFIG != 0 && (level < FROZEN || e.flags & READONLY != 0 || !matches!(e.slot, Slot::Data(_)))
-            })
-    }
-
-    /// Where the own property `k` is: `hint` first (where it was last time).
-    #[inline]
-    pub fn find(&self, k: &str, hint: u32) -> Option<usize> {
-        if let Some(e) = self.props.get(hint as usize) {
-            if std::ptr::eq(e.key.as_ptr(), k.as_ptr()) || key_eq(&e.key, k) {
-                return Some(hint as usize);
-            }
-        }
-        match &self.index {
-            Some(ix) => ix.get(k).map(|&i| i as usize),
-            None => self.props.iter().position(|e| key_eq(&e.key, k)),
-        }
-    }
-    /// The data property `k` if it is at `hint` (no search).
-    #[inline]
-    pub fn data_at(&self, k: &str, hint: u32) -> Option<&Value> {
-        match self.props.get(hint as usize) {
-            Some(PropEntry { key, slot: Slot::Data(v), .. }) if std::ptr::eq(key.as_ptr(), k.as_ptr()) || key_eq(key, k) => Some(v),
-            _ => None,
-        }
-    }
-    /// The writable data property `k` if it is at `hint` (no search).
-    #[inline]
-    pub fn data_at_mut(&mut self, k: &str, hint: u32) -> Option<&mut Value> {
-        self.writes = self.writes.wrapping_add(1);
-        match self.props.get_mut(hint as usize) {
-            Some(PropEntry { key, slot: Slot::Data(v), flags }) if *flags & READONLY == 0 && (std::ptr::eq(key.as_ptr(), k.as_ptr()) || key_eq(key, k)) => Some(v),
-            _ => None,
-        }
-    }
-    #[inline]
-    pub fn slot_at(&self, i: usize) -> &Slot {
-        &self.props[i].slot
-    }
-    #[inline]
-    pub fn slot_at_mut(&mut self, i: usize) -> &mut Slot {
-        self.writes = self.writes.wrapping_add(1);
-        &mut self.props[i].slot
-    }
-    pub fn readonly_at(&self, i: usize) -> bool {
-        self.props[i].flags & READONLY != 0
-    }
-    pub fn set_readonly(&mut self, k: &str, yes: bool) {
-        if let Some(i) = self.find(k, 0) {
-            let f = &mut self.props[i].flags;
-            *f = if yes { *f | READONLY } else { *f & !READONLY };
-        }
-    }
-    pub fn len(&self) -> usize {
-        self.props.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.props.is_empty()
-    }
-    /// Marks an own property enumerable or not.
-    pub fn set_enumerable(&mut self, k: &str, yes: bool) {
-        if let Some(i) = self.find(k, 0) {
-            let f = &mut self.props[i].flags;
-            *f = if yes { *f & !HIDDEN } else { *f | HIDDEN };
-        }
-    }
-    /// Makes every own property non-enumerable (as built-ins' all are).
-    pub fn hide_all_props(&mut self) {
-        for e in &mut self.props {
-            e.flags |= HIDDEN;
-        }
-    }
-    pub fn is_enumerable(&self, k: &str) -> bool {
-        self.find(k, 0).map(|i| self.props[i].flags & HIDDEN == 0).unwrap_or(true)
-    }
-    /// Every own property key in order, internals (`\0…`) included.
-    pub fn raw_keys(&self) -> Vec<Rc<str>> {
-        self.props.iter().map(|e| e.key.clone()).collect()
-    }
-    /// Every own key, enumerable or not (hidden internals excepted).
-    pub fn all_keys(&self) -> Vec<Rc<str>> {
-        let mut out: Vec<Rc<str>> = match &self.kind {
-            Kind::Array(a) => (0..a.len()).map(|i| i.to_string().into()).collect(),
-            Kind::Typed(t) if !t.data_view => (0..t.len).map(|i| i.to_string().into()).collect(),
-            _ => Vec::new(),
-        };
-        let start = out.len();
-        out.extend(self.props.iter().filter(|e| !e.key.starts_with('\0')).map(|e| e.key.clone()));
-        indices_first(&mut out, start);
-        if matches!(self.kind, Kind::Array(_)) {
-            out.push("length".into());
-        }
-        out
-    }
-    pub fn get_own(&self, k: &str) -> Option<&Slot> {
-        self.find(k, 0).map(|i| &self.props[i].slot)
-    }
-    fn push(&mut self, key: Rc<str>, slot: Slot, flags: u8) -> usize {
-        self.writes = self.writes.wrapping_add(1);
-        let at = self.props.len();
-        if let Some(ix) = &mut self.index {
-            ix.insert(key.clone(), at as u32);
-        }
-        self.props.push(PropEntry { key, slot, flags });
-        if self.index.is_none() && self.props.len() > INDEX_AT {
-            let mut ix: HashMap<Rc<str>, u32, FxBuild> = HashMap::with_capacity_and_hasher(self.props.len() * 2, FxBuild);
-            for (i, e) in self.props.iter().enumerate() {
-                ix.insert(e.key.clone(), i as u32);
-            }
-            self.index = Some(Box::new(ix));
-        }
-        at
-    }
-    /// Adds a data property the object is known not to have.
-    pub fn append(&mut self, k: Rc<str>, v: Value) {
-        debug_assert!(self.find(&k, 0).is_none());
-        self.push(k, Slot::Data(v), 0);
-    }
-    pub fn set_own(&mut self, k: &str, v: Value) {
-        self.writes = self.writes.wrapping_add(1);
-        match self.find(k, 0) {
-            Some(i) => self.props[i].slot = Slot::Data(v),
-            None => {
-                let flags = self.lazy_hidden(k);
-                self.push(k.into(), Slot::Data(v), flags);
-            }
-        }
-    }
-    /// A function's `prototype`, `name` and `length` are made lazily, but
-    /// they're never enumerable, even when assigned before first read.
-    fn lazy_hidden(&self, k: &str) -> u8 {
-        if matches!(k, "prototype" | "name" | "length") && matches!(self.kind, Kind::Function(_)) {
-            HIDDEN
-        } else {
-            0
-        }
-    }
-    /// Like [`set_own`](Self::set_own) with a key already shared; where it went.
-    pub fn set_own_rc(&mut self, k: &Rc<str>, v: Value, hint: u32) -> usize {
-        self.writes = self.writes.wrapping_add(1);
-        match self.find(k, hint) {
-            Some(i) => {
-                self.props[i].slot = Slot::Data(v);
-                i
-            }
-            None => {
-                let flags = self.lazy_hidden(k);
-                self.push(k.clone(), Slot::Data(v), flags)
-            }
-        }
-    }
-    /// A non-enumerable own data property (methods, internals).
-    pub fn set_hidden(&mut self, k: &str, v: Value) {
-        match self.find(k, 0) {
-            Some(i) => {
-                self.props[i].slot = Slot::Data(v);
-                self.props[i].flags |= HIDDEN;
-            }
-            None => {
-                self.push(k.into(), Slot::Data(v), HIDDEN);
-            }
-        }
-    }
-    pub fn set_slot(&mut self, k: &str, s: Slot) {
-        self.writes = self.writes.wrapping_add(1);
-        match self.find(k, 0) {
-            Some(i) => self.props[i].slot = s,
-            None => {
-                self.push(k.into(), s, 0);
-            }
-        }
-    }
-    pub fn delete(&mut self, k: &str) -> bool {
-        self.writes = self.writes.wrapping_add(1);
-        if let Some(i) = self.find(k, 0) {
-            self.props.remove(i);
-            if let Some(ix) = &mut self.index {
-                ix.remove(k);
-                for v in ix.values_mut() {
-                    if *v as usize > i {
-                        *v -= 1;
-                    }
-                }
-            }
-        }
-        true
-    }
-    /// Own enumerable keys, in order (array indices first).
-    pub fn own_keys(&self) -> Vec<Rc<str>> {
-        let mut out: Vec<Rc<str>> = match &self.kind {
-            Kind::Array(a) => (0..a.len()).map(|i| i.to_string().into()).collect(),
-            Kind::Boxed(Value::Str(s)) => (0..s.chars().count()).map(|i| i.to_string().into()).collect(),
-            Kind::Typed(t) if !t.data_view => (0..t.len).map(|i| i.to_string().into()).collect(),
-            _ => Vec::new(),
-        };
-        let start = out.len();
-        out.extend(self.props.iter().filter(|e| e.flags & HIDDEN == 0 && !e.key.starts_with('\0')).map(|e| e.key.clone()));
-        indices_first(&mut out, start);
-        out
-    }
-    /// The own properties, in order (for copying).
-    pub fn entries(&self) -> impl Iterator<Item = (&Rc<str>, &Slot, bool)> {
-        self.props.iter().map(|e| (&e.key, &e.slot, e.flags & HIDDEN == 0))
-    }
-}
+pub use crate::object::{Ic, Object, Slot, FROZEN, NON_EXTENSIBLE, SEALED};
 
 /// Whether `k` is an array index ("0", "7", not "07" or "4294967295").
 pub fn is_index(k: &str) -> bool {
     !k.is_empty() && k.len() <= 10 && k.bytes().all(|b| b.is_ascii_digit()) && (k == "0" || !k.starts_with('0')) && k.parse::<u64>().is_ok_and(|n| n < u32::MAX as u64)
-}
-
-/// Puts integer keys first, ascending, as OrdinaryOwnPropertyKeys does.
-fn indices_first(keys: &mut [Rc<str>], start: usize) {
-    let tail = &mut keys[start..];
-    if tail.iter().any(|k| is_index(k)) {
-        tail.sort_by_key(|k| if is_index(k) { (0, k.parse::<u64>().unwrap_or(0)) } else { (1, 0) });
-    }
 }
 
 /// Whether two property names are the same. Minified code's names are short
@@ -546,6 +220,8 @@ pub struct Interp {
     pub base_realm: u32,
     pub object_proto: Obj,
     pub function_proto: Obj,
+    /// What async functions, generators and async generators inherit from.
+    pub(crate) waiting_protos: [Obj; 3],
     pub array_proto: Obj,
     pub string_proto: Obj,
     pub number_proto: Obj,
@@ -562,6 +238,7 @@ pub struct Interp {
     /// The intrinsic Array (to tell when an array's species is just Array).
     pub array_ctor: Value,
     pub generator_proto: Obj,
+    pub async_generator_proto: Obj,
     pub iterator_proto: Obj,
     /// What the built-in collections' iterators share (`next`), under %IteratorPrototype%.
     pub list_iter_proto: Obj,
@@ -595,12 +272,13 @@ pub struct Interp {
     /// Asked for a global name that isn't defined, before it's a ReferenceError
     /// (a browser's window finds elements by id this way).
     pub global_fallback: Option<Rc<dyn Fn(&mut Interp, &str) -> Option<Value>>>,
-    /// Operand stacks to reuse (each run of the VM takes one).
-    pub(crate) stack_pool: Vec<Vec<Value>>,
-    /// JS frames active across all runs (a recursion limit independent of the native stack).
-    pub(crate) frames: u32,
+    /// What finished runs of the VM worked in, for the next ones.
+    pub(crate) runs: Vec<crate::vm::Run>,
+    /// The one-letter ASCII strings, once one's needed.
+    pub(crate) letters: Vec<crate::jsstr::JsStr>,
+    /// What `typeof` says (in [`crate::fuse::TYPES`]' order).
+    pub(crate) type_names: [crate::jsstr::JsStr; 8],
     /// A generator's frame as it yields (handed back to its `next()`).
-    pub(crate) yielded: Option<crate::vm::Suspended>,
     regex_cache: HashMap<(Rc<str>, Rc<str>), Rc<crate::regex::Regex>>,
     pub(crate) steps: u64,
     pub max_steps: u64,
@@ -611,6 +289,8 @@ pub struct Interp {
     /// whatever the step count says: steps differ a lot in cost.
     pub time_limit: Option<std::time::Duration>,
     pub(crate) deadline: Option<std::time::Instant>,
+    /// What the program had in use when the task began (see [`MEMORY_LIMIT`]).
+    memory_at: usize,
     pub(crate) depth: u32,
     /// How deep JS calls may nest. Each level costs native stack, so callers
     /// that raise it run the interpreter on a thread with a large stack.
@@ -645,7 +325,7 @@ impl Interp {
         let object_proto = Rc::new(RefCell::new(Object::new(None, Kind::Plain)));
         let mk = |kind: Kind| Rc::new(RefCell::new(Object::new(Some(object_proto.clone()), kind)));
         // (A function itself, one that does nothing: some libraries call it.)
-        let function_proto = mk(Kind::Function(Callable::Native(Rc::new(|_, _, _| Ok(Value::Undefined)))));
+        let function_proto = mk(Kind::Function(Callable::Native(Rc::new(|_, _, _| Ok(Value::Undefined)), None)));
         let global_obj = mk(Kind::Plain);
         let global_lex = Rc::new(RefCell::new(Object::new(None, Kind::Plain)));
         let mut i = Interp {
@@ -667,6 +347,7 @@ impl Interp {
             promise_ctor: Value::Undefined,
             array_ctor: Value::Undefined,
             generator_proto: mk(Kind::Plain),
+            async_generator_proto: mk(Kind::Plain),
             iterator_proto: mk(Kind::Plain),
             list_iter_proto: mk(Kind::Plain),
             buffer_proto: mk(Kind::Plain),
@@ -678,6 +359,7 @@ impl Interp {
             fn_apply: None,
             global_obj,
             object_proto,
+            waiting_protos: std::array::from_fn(|_| Rc::new(RefCell::new(Object::new(Some(function_proto.clone()), Kind::Plain)))),
             function_proto,
             output: Vec::new(),
             errors: Vec::new(),
@@ -688,15 +370,16 @@ impl Interp {
             now: 0.0,
             timer_seq: 0,
             global_fallback: None,
-            stack_pool: Vec::new(),
-            frames: 0,
-            yielded: None,
+            runs: Vec::new(),
+            letters: Vec::new(),
+            type_names: crate::fuse::TYPES.map(Into::into),
             regex_cache: HashMap::new(),
             steps: 0,
             max_steps: 5_000_000,
             task_steps: 5_000_000,
             time_limit: None,
             deadline: None,
+            memory_at: volant_core::heap::in_use(),
             depth: 0,
             max_depth: 400,
             call_stack: Vec::new(),
@@ -709,6 +392,7 @@ impl Interp {
         };
         crate::builtins::install(&mut i);
         crate::builtins::native_lengths(&mut i);
+        crate::quick::install(&mut i);
         crate::builtins::hide_builtins(&i);
         i
     }
@@ -735,7 +419,7 @@ impl Interp {
     }
 
     pub fn native(&self, f: impl Fn(&mut Interp, Value, Vec<Value>) -> Res<Value> + 'static) -> Value {
-        self.obj(Kind::Function(Callable::Native(Rc::new(f))))
+        self.obj(Kind::Function(Callable::Native(Rc::new(f), None)))
     }
 
     pub fn error(&self, name: &str, msg: &str) -> Value {
@@ -768,40 +452,58 @@ impl Interp {
                     _ => None,
                 } };
                 if proto.is_some() {
-                    o.borrow_mut().proto = proto;
+                    o.borrow_mut().set_proto(proto);
                 } else if let Some(code) = dom_exception_code(name) {
                     // HierarchyRequestError and the rest: DOMExceptions, with their legacy codes.
                     if let Some(Slot::Data(Value::Obj(c))) = self.realms[0].0.borrow().get_own("DOMException") {
                         if let Some(Slot::Data(Value::Obj(p))) = c.borrow().get_own("prototype") {
-                            o.borrow_mut().proto = Some(p.clone());
+                            o.borrow_mut().set_proto(Some(p.clone()));
                         }
                     }
                     o.borrow_mut().set_own("code", Value::Num(code as f64));
                 }
             }
             let mut o = o.borrow_mut();
-            o.set_own("name", Value::Str(name.into()));
-            o.set_own("message", Value::Str(msg.into()));
+            o.set_hidden("name", Value::Str(name.into()));
+            o.set_hidden("message", Value::Str(msg.into()));
             let stack = self.stack_trace();
             if std::env::var_os("VOLANT_TRACE_ERRORS").is_some() {
                 eprintln!("{name}: {msg}\n{stack}");
             }
-            o.set_own("stack", Value::Str(format!("{name}: {msg}\n{stack}").into()));
+            o.set_hidden("stack", Value::Str(format!("{name}: {msg}{stack}").into()));
         }
         e
     }
 
-    /// The JS functions being run, innermost first ("    at name (line N)").
+    /// What an error object's `stack` says.
+    pub(crate) fn stack_of(&self, e: &Value) -> Value {
+        let own = |k: &str| {
+            let mut at = if let Value::Obj(o) = e { Some(o.clone()) } else { None };
+            while let Some(o) = at {
+                if let Some(Slot::Data(Value::Str(s))) = o.borrow().get_own(k) {
+                    return s.to_string();
+                }
+                at = o.borrow().proto().clone();
+            }
+            String::new()
+        };
+        let (name, msg) = (own("name"), own("message"));
+        let sep = if name.is_empty() || msg.is_empty() { "" } else { ": " };
+        Value::Str(format!("{name}{sep}{msg}{}", self.stack_trace()).into())
+    }
+
+    /// The JS functions being run, innermost first ("\n    at name (url:line:column)": where
+    /// each starts, not the place it's at).
     pub fn stack_trace(&self) -> String {
         let mut out = String::new();
         // Ten frames, or the whole chain when tracing errors for debugging.
         let depth = if std::env::var_os("VOLANT_TRACE_ERRORS").is_some() { 200 } else { 10 };
         for c in self.callers().take(depth) {
-            let at = crate::parse::Where::unpack(c.line);
-            let n = c.name.as_deref().unwrap_or("<anonymous>");
-            match &c.url {
-                Some(u) => out.push_str(&format!("    at {n} ({u}: {at})\n")),
-                None => out.push_str(&format!("    at {n} ({at})\n")),
+            let (line, col) = if c.line & 0x8000_0000 != 0 { (1, c.line & 0x7fff_ffff) } else { (c.line.max(1), 1) };
+            let url = c.url.as_deref().unwrap_or("<anonymous>");
+            match c.name.as_deref() {
+                Some(n) if !n.is_empty() => out.push_str(&format!("\n    at {n} ({url}:{line}:{col})")),
+                _ => out.push_str(&format!("\n    at {url}:{line}:{col}")),
             }
         }
         out
@@ -1002,7 +704,7 @@ impl Interp {
         };
         let o = self.obj(Kind::Boxed(v.clone()));
         if let Value::Obj(ob) = &o {
-            ob.borrow_mut().proto = Some(proto);
+            ob.borrow_mut().set_proto(Some(proto));
         }
         Ok(o)
     }
@@ -1090,7 +792,7 @@ impl Interp {
                 return self.proxy_get(t, h, k, receiver);
             }
             let found = match o.borrow().get_own(k) {
-                Some(Slot::Accessor(g, _)) => Some(g.clone()),
+                Some(Slot::Accessor(a)) => Some(a.get.clone()),
                 Some(Slot::Data(_)) => break,
                 None => None,
             };
@@ -1099,7 +801,7 @@ impl Interp {
                 Some(None) => return Ok(Value::Undefined),
                 None => {}
             }
-            let up = o.borrow().proto.clone();
+            let up = o.borrow().proto().clone();
             cur = up;
         }
         // (Not a getter: the same whoever asks.)
@@ -1123,7 +825,7 @@ impl Interp {
         }
     }
 
-    pub(crate) fn get_hint(&mut self, v: &Value, k: &str, ic: Option<&Cell<u32>>) -> Res<Value> {
+    pub(crate) fn get_hint(&mut self, v: &Value, k: &str, ic: Option<&Ic>) -> Res<Value> {
         match v {
             Value::Undefined | Value::Null => return self.throw("TypeError", &format!("can't read '{}' of {}", show_key(k), if matches!(v, Value::Null) { "null" } else { "undefined" })),
             Value::Str(s) => {
@@ -1131,7 +833,7 @@ impl Interp {
                     return Ok(Value::Num(s.utf16_len() as f64));
                 }
                 if let Some(i) = index_of(k) {
-                    return Ok(string_at(s.as_rc(), i));
+                    return Ok(string_at(&s.as_rc(), i));
                 }
             }
             Value::Obj(o) => {
@@ -1169,7 +871,7 @@ impl Interp {
                     Kind::Boxed(Value::Str(s)) if k == "length" => return Ok(Value::Num(s.utf16_len() as f64)),
                     Kind::Boxed(Value::Str(s)) if !s.starts_with("\0@") => {
                         if let Some(i) = index_of(k) {
-                            let c = string_at(s.as_rc(), i);
+                            let c = string_at(&s.as_rc(), i);
                             if !matches!(c, Value::Undefined) {
                                 return Ok(c);
                             }
@@ -1180,60 +882,56 @@ impl Interp {
             }
             _ => {}
         }
-        let hint = ic.map(|c| c.get()).unwrap_or(0);
         // A primitive's own "properties" start at its prototype.
-        let mut cur = self.proto_of(v);
-        let mut first = true;
-        let mut steps = 0;
-        while let Some(o) = cur {
-            let slot = {
-                let b = o.borrow();
-                match b.find(k, hint) {
-                    Some(i) => {
-                        if let Some(c) = ic {
-                            c.set(i as u32);
-                        }
-                        match b.slot_at(i) {
-                            Slot::Data(val) => return Ok(val.clone()),
-                            Slot::Accessor(Some(g), _) => match crate::vm::plain_getter(g) {
+        let Some(mut from) = self.proto_of(v) else { return Ok(Value::Undefined) };
+        let mut ic = ic;
+        loop {
+            use crate::object::Found;
+            match crate::object::look_up(&from, k, ic) {
+                Found::At(o, i) => {
+                    let getter = match o.borrow().slot_at(i) {
+                        Slot::Data(val) => return Ok(val.clone()),
+                        Slot::Accessor(a) => match &a.get {
+                            Some(g) => match crate::vm::plain_getter(g) {
                                 Some(val) => return Ok(val),
-                                None => Some(Some(g.clone())),
+                                None => g.clone(),
                             },
-                            Slot::Accessor(g, _) => Some(g.clone()),
-                        }
+                            None => return Ok(Value::Undefined),
+                        },
+                    };
+                    return self.call(&Value::Obj(getter), v.clone(), vec![]);
+                }
+                Found::Lazy(f) => {
+                    if let Some(val) = crate::vm::lazy_function_prop(self, &f, k) {
+                        return Ok(val);
                     }
-                    None => None,
+                    ic = None;
+                    let Some(up) = f.borrow().proto().clone() else { return Ok(Value::Undefined) };
+                    from = up;
                 }
-            };
-            if let Some(getter) = slot {
-                return match getter {
-                    Some(g) => self.call(&Value::Obj(g), v.clone(), vec![]),
-                    None => Ok(Value::Undefined),
-                };
+                Found::Nowhere => break,
             }
-            if first {
-                first = false;
-                if let Some(val) = crate::vm::lazy_function_prop(self, &o, k) {
-                    return Ok(val);
-                }
-            }
-            if k == "__proto__" {
-                return Ok(o.borrow().proto.clone().map(Value::Obj).unwrap_or(Value::Null));
-            }
-            steps += 1;
-            if steps > 1000 {
-                break;
-            }
-            cur = o.borrow().proto.clone();
+        }
+        if k == "__proto__" {
+            let o = self.proto_of(v).expect("looked in above");
+            return Ok(match v {
+                Value::Obj(_) => o.borrow().proto().clone().map(Value::Obj).unwrap_or(Value::Null),
+                _ => Value::Obj(o),
+            });
         }
         Ok(Value::Undefined)
     }
 
     pub fn set(&mut self, v: &Value, k: &str, val: Value) -> Res<()> {
-        self.set_hint(v, k, val, None)
+        self.set_key(v, k, None, val, None)
     }
 
-    pub(crate) fn set_hint(&mut self, v: &Value, k: &str, val: Value, ic: Option<&Cell<u32>>) -> Res<()> {
+    /// `v[k] = val`, for a name that's already shared.
+    pub(crate) fn set_named(&mut self, v: &Value, k: &Rc<str>, val: Value, ic: Option<&Ic>) -> Res<()> {
+        self.set_key(v, k, Some(k), val, ic)
+    }
+
+    fn set_key(&mut self, v: &Value, k: &str, shared: Option<&Rc<str>>, val: Value, ic: Option<&Ic>) -> Res<()> {
         let Value::Obj(o) = v else {
             if matches!(v, Value::Undefined | Value::Null) {
                 return self.throw("TypeError", &format!("can't set '{}' of {v:?}", show_key(k)));
@@ -1281,18 +979,19 @@ impl Interp {
                                 let other = other.clone();
                                 drop(b);
                                 let n = self.to_number(&other)?;
-                                return self.set_hint(v, k, Value::Num(if n.fract() == 0.0 { n } else { -1.0 }), ic);
+                                return self.set_key(v, k, shared, Value::Num(if n.fract() == 0.0 { n } else { -1.0 }), ic);
                             }
                         };
                         if (fixed && n != a.len()) || lock >= FROZEN || (lock >= SEALED && n < a.len()) || (lock >= NON_EXTENSIBLE && n > a.len()) {
                             self.set_refused = true;
                             return Ok(());
                         }
-                        a.resize(n, Value::Undefined);
+                        // (An array holds a value for each index, so it only grows so far at once.)
+                        a.resize(n.min(a.len() + GROWTH), Value::Undefined);
                         return Ok(());
                     }
                     if let Some(i) = index_of(k) {
-                        if i < 10_000_000 {
+                        if i < GROWTH {
                             if lock >= FROZEN || ((lock >= NON_EXTENSIBLE || fixed) && i >= a.len()) {
                                 self.set_refused = true;
                                 return Ok(());
@@ -1308,26 +1007,25 @@ impl Interp {
                 _ => {}
             }
             // An own data property: just replace it.
-            let hint = ic.map(|c| c.get()).unwrap_or(0);
-            if let Some(i) = b.find(k, hint) {
+            if let Some(i) = b.find(k) {
                 if let Some(c) = ic {
-                    c.set(i as u32);
+                    crate::object::cache_write(&b, i, c);
                 }
                 if b.readonly_at(i) {
                     self.set_refused = true;
                     return Ok(());
                 }
                 if let Slot::Data(d) = b.slot_at_mut(i) {
-                    *d = val;
+                    let old = std::mem::replace(d, val);
+                    drop(b);
+                    drop(old);
                     return Ok(());
                 }
             }
         }
         if k == "__proto__" {
-            if let Value::Obj(p) = &val {
-                o.borrow_mut().proto = Some(p.clone());
-            } else if matches!(val, Value::Null) {
-                o.borrow_mut().proto = None;
+            if matches!(val, Value::Obj(_) | Value::Null) && !self.set_prototype(v, &val)? {
+                self.set_refused = true;
             }
             return Ok(());
         }
@@ -1336,7 +1034,7 @@ impl Interp {
         let mut cur = Some(o.clone());
         while let Some(c) = cur {
             let setter = match c.borrow().get_own_flagged(k) {
-                Some((Slot::Accessor(_, s), _)) => Some(s.clone()),
+                Some((Slot::Accessor(a), _)) => Some(a.set.clone()),
                 Some((Slot::Data(_), true)) => {
                     self.set_refused = true;
                     return Ok(());
@@ -1352,15 +1050,15 @@ impl Interp {
                 }
                 return Ok(());
             }
-            cur = c.borrow().proto.clone();
+            cur = c.borrow().proto().clone();
         }
         if o.borrow().lock != 0 {
             self.set_refused = true;
             return Ok(());
         }
-        let i = o.borrow_mut().set_own_rc(&Rc::from(k), val, 0);
-        if let Some(c) = ic {
-            c.set(i as u32);
+        match shared {
+            Some(k) => crate::object::add(o, k, val, ic),
+            None => crate::object::add(o, &Rc::from(k), val, ic),
         }
         Ok(())
     }
@@ -1377,7 +1075,7 @@ impl Interp {
             if c.borrow().get_own(k).is_some() {
                 return true;
             }
-            cur = c.borrow().proto.clone();
+            cur = c.borrow().proto().clone();
         }
         false
     }
@@ -1408,6 +1106,7 @@ impl Interp {
         self.max_steps = budget;
         self.task_steps = budget;
         self.deadline = self.time_limit.map(|d| std::time::Instant::now() + d);
+        self.memory_at = volant_core::heap::in_use();
         if self.profile.is_some() {
             self.profile_at = Some(std::time::Instant::now());
         }
@@ -1432,17 +1131,26 @@ impl Interp {
         r
     }
 
-    /// Past the step budget or the time limit (which then counts as the budget).
+    /// Past the step budget, or the limit on time or memory (which then counts as the budget).
     #[cold]
     pub(crate) fn out_of_time(&mut self) -> bool {
         if self.steps > self.max_steps {
             return true;
         }
-        if matches!(self.deadline, Some(d) if std::time::Instant::now() > d) {
+        if matches!(self.deadline, Some(d) if std::time::Instant::now() > d) || volant_core::heap::in_use() > self.memory_at + MEMORY_LIMIT {
             self.max_steps = self.steps.saturating_sub(1);
             return true;
         }
         false
+    }
+
+    /// For a built-in's own loops: has the script run too long, at step `k`?
+    #[inline]
+    pub(crate) fn still(&mut self, k: usize) -> Res<()> {
+        if k & 4095 == 4095 && self.out_of_time() {
+            return self.throw("RangeError", "the script ran too long and was stopped");
+        }
+        Ok(())
     }
 
     /// A RegExp object for a literal (compiled once per pattern).
@@ -1557,10 +1265,28 @@ impl Interp {
             if matches!(o.borrow().kind, Kind::Error) {
                 let name = self.get(v, "name").ok().and_then(|n| self.to_str(&n).ok()).unwrap_or_else(|| "Error".into());
                 let msg = self.get(v, "message").ok().and_then(|n| self.to_str(&n).ok()).unwrap_or_default();
+                // (VOLANT_STACK=1: with the functions it came through.)
+                if std::env::var_os("VOLANT_STACK").is_some() {
+                    let stack = self.get(v, "stack").ok().and_then(|n| self.to_str(&n).ok()).unwrap_or_default();
+                    return format!("{name}: {msg} {stack}");
+                }
                 return format!("{name}: {msg}");
             }
         }
         format!("Uncaught {}", self.to_str(v).map(|s| s.to_string()).unwrap_or_else(|_| "exception".into()))
+    }
+
+    /// Whether an array, Map or Set may iterate in a way of its own (a subclass's `[Symbol.iterator]`).
+    fn own_iterator(&self, o: &Obj) -> bool {
+        let b = o.borrow();
+        let usual = match &b.kind {
+            Kind::Array(_) => &self.array_proto,
+            Kind::Set(_) => &self.set_proto,
+            Kind::Map(_) => &self.map_proto,
+            _ => return false,
+        };
+        // (No prototype at all: still read as what it is.)
+        b.proto().as_ref().is_some_and(|p| !Rc::ptr_eq(p, usual))
     }
 
     /// The values of something iterable (arrays, strings, Map, Set, array-likes).
@@ -1569,6 +1295,7 @@ impl Interp {
             Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string().into())).collect()),
             Value::Obj(o) => {
                 let kind_list = match &o.borrow().kind {
+                    _ if self.own_iterator(o) => None,
                     Kind::Array(a) => Some(a.clone()),
                     Kind::Typed(t) if !t.data_view => Some(t.value_list()),
                     Kind::Set(s) => Some(s.keys().cloned().collect()),
@@ -1579,7 +1306,7 @@ impl Interp {
                     return Ok(l);
                 }
                 // One of our own iterators: the rest of its items.
-                if let Some(rest) = crate::promise::iterator_rest(o) {
+                if let Some(rest) = crate::promise::iterator_rest(self, o)? {
                     return Ok(rest);
                 }
                 // An iterable: [Symbol.iterator]() gives the iterator.
@@ -1587,7 +1314,7 @@ impl Interp {
                 if Self::is_callable(&it_fn) {
                     let it = self.call(&it_fn, v.clone(), vec![])?;
                     if let Value::Obj(io) = &it {
-                        if let Some(rest) = crate::promise::iterator_rest(io) {
+                        if let Some(rest) = crate::promise::iterator_rest(self, io)? {
                             return Ok(rest);
                         }
                     }
@@ -1599,7 +1326,8 @@ impl Interp {
                 let next = self.get(v, "next")?;
                 if Self::is_callable(&next) {
                     let mut out = Vec::new();
-                    for _ in 0..10_000_000 {
+                    for k in 0.. {
+                        self.still(k)?;
                         let r = self.call(&next, v.clone(), vec![])?;
                         if Self::truthy(&self.get(&r, "done")?) {
                             break;
@@ -1613,7 +1341,7 @@ impl Interp {
                 if n.is_nan() {
                     return self.throw("TypeError", "not iterable");
                 }
-                (0..n as usize).map(|i| self.get(v, &i.to_string())).collect()
+                (0..(n as usize).min(GROWTH)).map(|i| self.still(i).and_then(|_| self.get(v, &i.to_string()))).collect()
             }
             _ => self.throw("TypeError", &format!("{v:?} is not iterable")),
         }
@@ -1626,7 +1354,7 @@ impl Interp {
     pub fn iterate_each(&mut self, v: &Value, f: &mut dyn FnMut(&mut Interp, Value) -> Res<()>) -> Res<()> {
         let custom = match v {
             Value::Obj(o) => {
-                let plain = matches!(o.borrow().kind, Kind::Array(_) | Kind::Set(_) | Kind::Map(_))
+                let plain = (matches!(o.borrow().kind, Kind::Array(_) | Kind::Set(_) | Kind::Map(_)) && !self.own_iterator(o))
                     || matches!(&o.borrow().kind, Kind::Typed(t) if !t.data_view)
                     || crate::promise::is_list_iter(o);
                 if plain {
@@ -1682,6 +1410,36 @@ impl Interp {
         r
     }
 
+    /// Calls `f` with arguments that needn't be put in a list first.
+    pub(crate) fn call_with<const N: usize>(&mut self, f: &Value, this: &Value, args: [Value; N]) -> Res<Value> {
+        if let Some((code, env)) = crate::vm::compiled(f) {
+            if !code.class_ctor && self.depth < self.max_depth {
+                self.depth += 1;
+                let r = self.call_plain(f, code, env, this.clone(), args);
+                self.depth -= 1;
+                return r;
+            }
+        }
+        self.call(f, this.clone(), args.into())
+    }
+
+    /// Calls a built-in function.
+    #[inline]
+    pub(crate) fn call_native(&mut self, f: &Native, this: Value, args: Vec<Value>) -> Res<Value> {
+        self.depth += 1;
+        if self.depth > self.max_depth {
+            self.depth -= 1;
+            return Err(self.recursion_error());
+        }
+        self.freshen(&this);
+        for a in &args {
+            self.freshen(a);
+        }
+        let r = f(self, this, args);
+        self.depth -= 1;
+        r
+    }
+
     /// The functions running, innermost first.
     pub(crate) fn callers(&self) -> impl Iterator<Item = &crate::compile::Code> {
         // SAFETY: see `call_stack`.
@@ -1702,7 +1460,7 @@ impl Interp {
             return self.throw("TypeError", &format!("{f:?} is not a function"));
         };
         let native = match &o.borrow().kind {
-            Kind::Function(Callable::Native(n)) => Some(n.clone()),
+            Kind::Function(Callable::Native(n, _)) => Some(n.clone()),
             Kind::Function(Callable::Closure(_)) => None,
             Kind::Proxy(..) => {
                 let (target, handler) = Self::proxy_parts(f).expect("a proxy");
@@ -1730,12 +1488,12 @@ impl Interp {
     /// `Reflect.construct(f, args, new_target)`: builds as `f` does, with
     /// `new_target.prototype` as the new object's prototype.
     pub fn construct_as(&mut self, f: &Value, args: Vec<Value>, new_target: &Value) -> Res<Value> {
-        if !Self::is_callable(new_target) {
+        if !Self::is_constructor(new_target) {
             return self.throw("TypeError", "Reflect.construct: newTarget is not a constructor");
         }
         let same = matches!((f, new_target), (Value::Obj(a), Value::Obj(b)) if Rc::ptr_eq(a, b));
         let closure = matches!(f, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(Callable::Closure(_))));
-        if same || !Self::is_callable(f) || Self::proxy_parts(f).is_some() {
+        if same || !Self::is_constructor(f) || Self::proxy_parts(f).is_some() {
             return self.construct(f, args);
         }
         if closure {
@@ -1752,14 +1510,36 @@ impl Interp {
         // A built-in: build as usual, then give it new_target's prototype.
         let made = self.construct(f, args)?;
         if let (Value::Obj(o), Value::Obj(p)) = (&made, self.get(new_target, "prototype")?) {
-            o.borrow_mut().proto = Some(p);
+            o.borrow_mut().set_proto(Some(p));
         }
         Ok(made)
     }
 
+    /// Whether a value can be called with `new`.
+    pub fn is_constructor(f: &Value) -> bool {
+        if let Some((target, _)) = Self::proxy_parts(f) {
+            return Self::is_constructor(&target);
+        }
+        let Value::Obj(o) = f else { return false };
+        let b = o.borrow();
+        match &b.kind {
+            Kind::Function(Callable::Closure(c)) => !(c.code.arrow || (c.code.method && !c.code.class_ctor) || c.code.is_async || c.code.is_gen),
+            // (The built-in ones have a prototype to give what they make, or are marked.)
+            Kind::Function(Callable::Native(..)) => match b.get_own("\0bound_target") {
+                Some(Slot::Data(t)) => Self::is_constructor(t),
+                _ => b.get_own("prototype").is_some() || b.get_own("\0ctor").is_some(),
+            },
+            _ => false,
+        }
+    }
+
     pub fn construct(&mut self, f: &Value, args: Vec<Value>) -> Res<Value> {
-        if !Self::is_callable(f) {
-            return self.throw("TypeError", "not a constructor");
+        if !Self::is_constructor(f) {
+            let name = match f {
+                Value::Obj(_) if Self::is_callable(f) => self.get(f, "name").ok().and_then(|n| if let Value::Str(s) = n { Some(s.to_string()) } else { None }).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            return self.throw("TypeError", &format!("{} is not a constructor", name.as_deref().unwrap_or("this")));
         }
         if let Some((target, handler)) = Self::proxy_parts(f) {
             let trap = self.get(&handler, "construct")?;
@@ -1769,7 +1549,7 @@ impl Interp {
             let list = self.array(args);
             return self.call(&trap, handler, vec![target, list, f.clone()]);
         }
-        let is_native = matches!(f, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(Callable::Native(_))));
+        let is_native = matches!(f, Value::Obj(o) if matches!(o.borrow().kind, Kind::Function(Callable::Native(..))));
         if is_native {
             // Native constructors build their own objects (marked by a `new` this).
             let marker = self.obj(Kind::Plain);
@@ -1791,12 +1571,18 @@ impl Interp {
 
     /// The object `new f()` starts with: f.prototype's child (an Error if it inherits from Error).
     pub(crate) fn new_this(&mut self, f: &Value) -> Res<Value> {
-        let proto = match self.get(f, "prototype")? {
+        let proto = self.get(f, "prototype")?;
+        Ok(self.child_of(proto))
+    }
+
+    /// A new object of a constructor whose `prototype` is this.
+    pub(crate) fn child_of(&self, proto: Value) -> Value {
+        let proto = match proto {
             Value::Obj(p) => p,
             _ => self.object_proto.clone(),
         };
         let kind = if self.inherits_error(&proto) { Kind::Error } else { Kind::Plain };
-        Ok(Value::Obj(Rc::new(RefCell::new(Object::new(Some(proto), kind)))))
+        Value::Obj(Rc::new(RefCell::new(Object::new(Some(proto), kind))))
     }
 
     pub(crate) fn inherits_error(&self, p: &Obj) -> bool {
@@ -1805,7 +1591,7 @@ impl Interp {
             if Rc::ptr_eq(&c, &self.error_proto) {
                 return true;
             }
-            cur = c.borrow().proto.clone();
+            cur = c.borrow().proto().clone();
         }
         false
     }
@@ -1845,12 +1631,12 @@ impl Interp {
         let Value::Obj(p) = self.get(f, "prototype")? else {
             return self.throw("TypeError", "the function's prototype is not an object");
         };
-        let mut cur = o.borrow().proto.clone();
+        let mut cur = o.borrow().proto().clone();
         while let Some(c) = cur {
             if Rc::ptr_eq(&c, &p) {
                 return Ok(true);
             }
-            cur = c.borrow().proto.clone();
+            cur = c.borrow().proto().clone();
         }
         Ok(false)
     }

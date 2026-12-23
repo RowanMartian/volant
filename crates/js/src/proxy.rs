@@ -7,6 +7,68 @@ use crate::interp::{Interp, Kind, Obj, Res, Slot, Value};
 use std::rc::Rc;
 
 impl Interp {
+    /// `Object.getPrototypeOf(v)`.
+    pub fn prototype_of(&mut self, v: &Value) -> Res<Value> {
+        if let Some((target, handler)) = Self::proxy_parts(v) {
+            let trap = self.get(&handler, "getPrototypeOf")?;
+            if !Self::is_callable(&trap) {
+                return self.prototype_of(&target);
+            }
+            let p = self.call(&trap, handler, vec![target])?;
+            if !matches!(p, Value::Obj(_) | Value::Null) {
+                return self.throw("TypeError", "the getPrototypeOf trap gave neither an object nor null");
+            }
+            return Ok(p);
+        }
+        let own = matches!(v, Value::Obj(_));
+        let v = self.to_object(v)?;
+        let Value::Obj(o) = &v else { return Ok(Value::Null) };
+        debug_assert!(own || o.borrow().proto().is_some());
+        let p = o.borrow().proto().clone();
+        Ok(p.map_or(Value::Null, Value::Obj))
+    }
+
+    /// Changes an object's prototype (to an object or null); false if it can't be.
+    pub fn set_prototype(&mut self, v: &Value, p: &Value) -> Res<bool> {
+        let Value::Obj(o) = v else { return Ok(true) };
+        if let Some((target, handler)) = Self::proxy_parts(v) {
+            let trap = self.get(&handler, "setPrototypeOf")?;
+            if !Self::is_callable(&trap) {
+                return self.set_prototype(&target, p);
+            }
+            let r = self.call(&trap, handler, vec![target, p.clone()])?;
+            return Ok(Self::truthy(&r));
+        }
+        let new = match p {
+            Value::Obj(p) => Some(p.clone()),
+            _ => None,
+        };
+        let same = match (o.borrow().proto(), &new) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return Ok(true);
+        }
+        if o.borrow().lock != 0 {
+            return Ok(false);
+        }
+        // Not in a circle.
+        let mut up = new.clone();
+        while let Some(x) = up {
+            if Rc::ptr_eq(&x, o) {
+                return Ok(false);
+            }
+            if matches!(x.borrow().kind, Kind::Proxy(..)) {
+                break;
+            }
+            up = x.borrow().proto().clone();
+        }
+        o.borrow_mut().set_proto(new);
+        Ok(true)
+    }
+
     /// The (target, handler) of a proxy.
     pub fn proxy_parts(v: &Value) -> Option<(Value, Value)> {
         match v {
@@ -217,10 +279,10 @@ pub fn install(i: &mut Interp) {
         let (Value::Obj(t), Value::Obj(_)) = (&target, &handler) else {
             return i.throw("TypeError", "Proxy needs a target and a handler object");
         };
-        let proto = t.borrow().proto.clone();
+        let proto = t.borrow().proto().clone();
         let p = i.obj(Kind::Proxy(Box::new(target.clone()), handler));
         if let Value::Obj(po) = &p {
-            po.borrow_mut().proto = proto;
+            po.borrow_mut().set_proto(proto);
         }
         Ok(p)
     });
@@ -242,6 +304,9 @@ pub fn install(i: &mut Interp) {
         Ok(r)
     });
     i.set(&proxy, "revocable", revocable).ok();
+    if let Value::Obj(o) = &proxy {
+        o.borrow_mut().set_hidden("\0ctor", Value::Bool(true));
+    }
     i.global_obj.borrow_mut().set_own("Proxy", proxy);
 
     let reflect: Obj = match i.obj(Kind::Plain) {
@@ -280,7 +345,7 @@ pub fn install(i: &mut Interp) {
         let mut cur = Some(to.clone());
         while let Some(c) = cur {
             let found = match c.borrow().get_own(&k) {
-                Some(Slot::Accessor(_, s)) => Some(Err(s.clone())),
+                Some(Slot::Accessor(a)) => Some(Err(a.set.clone())),
                 Some(Slot::Data(_)) => Some(Ok(c.borrow().is_readonly(&k))),
                 None => None,
             };
@@ -292,7 +357,7 @@ pub fn install(i: &mut Interp) {
                 }
                 Some(Ok(true)) => return Ok(Value::Bool(false)),
                 Some(Ok(false)) => break,
-                None => cur = c.borrow().proto.clone(),
+                None => cur = c.borrow().proto().clone(),
             }
         }
         let Value::Obj(ro) = &receiver else { return Ok(Value::Bool(false)) };
@@ -368,15 +433,19 @@ pub fn install(i: &mut Interp) {
         }
         i.construct(&arg(&a, 0), args)
     });
-    def(i, &reflect, "getPrototypeOf", |_i, _t, a| {
-        Ok(match &arg(&a, 0) {
-            Value::Obj(o) => o.borrow().proto.clone().map(Value::Obj).unwrap_or(Value::Null),
-            _ => Value::Null,
-        })
+    def(i, &reflect, "getPrototypeOf", |i, _t, a| {
+        let o = arg(&a, 0);
+        if !matches!(o, Value::Obj(_)) {
+            return i.throw("TypeError", "Reflect.getPrototypeOf needs an object");
+        }
+        i.prototype_of(&o)
     });
     def(i, &reflect, "setPrototypeOf", |i, _t, a| {
-        i.set(&arg(&a, 0), "__proto__", arg(&a, 1))?;
-        Ok(Value::Bool(true))
+        let (o, p) = (arg(&a, 0), arg(&a, 1));
+        if !matches!(o, Value::Obj(_)) || !matches!(p, Value::Obj(_) | Value::Null) {
+            return i.throw("TypeError", "Reflect.setPrototypeOf needs an object, and an object or null for its prototype");
+        }
+        Ok(Value::Bool(i.set_prototype(&o, &p)?))
     });
     for (name, src) in [
         ("defineProperty", "(o, k, d) => { try { Object.defineProperty(o, k, d); return true } catch (e) { return false } }"),

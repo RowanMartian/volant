@@ -524,6 +524,51 @@ impl<'a> Matcher<'a> {
     }
 }
 
+/// Adler-32, zlib's checksum.
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for part in data.chunks(5552) {
+        for &x in part {
+            a += x as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    b << 16 | a
+}
+
+/// Unpacks a zlib stream (RFC 1950), checking its sum.
+pub fn unzlib(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let [cmf, flg, rest @ ..] = data else { return Err(Error::Truncated) };
+    if cmf & 15 != 8 || (*cmf as u16 * 256 + *flg as u16) % 31 != 0 || flg & 32 != 0 {
+        return Err(Error::Corrupt);
+    }
+    let (out, used) = inflate_counted(rest, limit)?;
+    let sum = rest.get(used..used + 4).ok_or(Error::Truncated)?;
+    if sum != adler32(&out).to_be_bytes() || rest.len() != used + 4 {
+        return Err(Error::Corrupt);
+    }
+    Ok(out)
+}
+
+/// Packs `data` as a zlib stream.
+pub fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x9c];
+    out.extend(deflate(data));
+    out.extend(adler32(data).to_be_bytes());
+    out
+}
+
+/// Packs `data` as a gzip file.
+pub fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    out.extend(deflate(data));
+    out.extend(crc32_update(0, data).to_le_bytes());
+    out.extend((data.len() as u32).to_le_bytes());
+    out
+}
+
 /// Packs `data` as a raw DEFLATE stream.
 pub fn deflate(data: &[u8]) -> Vec<u8> {
     let mut w = BitWriter { out: Vec::with_capacity(data.len() / 2 + 64), acc: 0, n: 0 };
@@ -701,6 +746,21 @@ fn write_block(w: &mut BitWriter, tokens: &[Token], raw: &[u8], last: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wrapped_streams() {
+        assert_eq!(adler32(b"Wikipedia"), 0x11e60398);
+        for data in [b"".to_vec(), b"hello hello hello".to_vec(), sample()] {
+            assert_eq!(gunzip(&gzip(&data), 1 << 30).unwrap(), data);
+            let z = zlib(&data);
+            assert_eq!(unzlib(&z, 1 << 30).unwrap(), data);
+            assert!(unzlib(&z[..z.len() - 1], 1 << 30).is_err());
+            let mut bad = z;
+            *bad.last_mut().unwrap() ^= 1;
+            assert!(unzlib(&bad, 1 << 30).is_err());
+        }
+        assert!(unzlib(&[0x78], 9).is_err() && unzlib(&[0, 0, 0], 9).is_err());
+    }
+
     fn sample() -> Vec<u8> {
         // Text, repeats at many distances, and a stretch of noise.
         let mut v = Vec::new();
@@ -752,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn gzip() {
+    fn gzip_members() {
         // Python's gzip of "volant\n", with the file name field set (flag 8).
         let gz = [0x1f, 0x8b, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x76, 0x00, 0x2b, 0xcb, 0xcf, 0x49, 0xcc, 0x2b, 0xe1, 0x02, 0x00, 0x0c, 0x3e, 0xe1, 0xdd, 0x07, 0x00, 0x00, 0x00];
         assert_eq!(gunzip(&gz, 100).unwrap(), b"volant\n");

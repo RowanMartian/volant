@@ -4012,21 +4012,6 @@ fn compound_mask(c: &Compound) -> u64 {
     m
 }
 
-/// The filter for one element's ancestors, worked out by walking up.
-fn ancestor_bloom(dom: &Dom, id: NodeId) -> Bloom {
-    let mut b = [0; 4];
-    let mut p = dom.parent(id);
-    let mut at = id;
-    while p != at {
-        if let Some((tag, attrs)) = element(dom, p) {
-            bloom_element(&mut b, tag, attrs);
-        }
-        at = p;
-        p = dom.parent(p);
-    }
-    b
-}
-
 /// Every node's ancestor filter, from the document down (nodes outside the
 /// tree let everything through), and each element's own filter.
 fn ancestor_blooms(dom: &Dom) -> (Vec<Bloom>, Vec<u64>) {
@@ -4123,6 +4108,48 @@ pub fn compute_scoped(dom: &Dom, author_css: &[String], scoped: &[(String, u32)]
     Cascade::with_scoped(author_css, scoped, env).compute(dom)
 }
 
+/// What [`Cascade::style_of`] has worked out so far, for as long as the document stays as it is.
+pub struct Memo {
+    styles: HashMap<NodeId, Rc<Style>, volant_js::interp::FxBuild>,
+    /// Each element's filter for what's inside it: its own ancestors' and itself.
+    blooms: HashMap<NodeId, Bloom, volant_js::interp::FxBuild>,
+    /// The root element's font size.
+    rem: f32,
+}
+
+impl Default for Memo {
+    fn default() -> Memo {
+        Memo { styles: HashMap::default(), blooms: HashMap::default(), rem: 16.0 }
+    }
+}
+
+impl Memo {
+    /// The filter for an element's ancestors.
+    fn bloom(&mut self, dom: &Dom, id: NodeId) -> Bloom {
+        let mut up = Vec::new();
+        let (mut at, mut b) = (id, [0; 4]);
+        loop {
+            let p = dom.parent(at);
+            if p == at {
+                break;
+            }
+            if let Some(known) = self.blooms.get(&p) {
+                b = *known;
+                break;
+            }
+            up.push(p);
+            at = p;
+        }
+        for n in up.into_iter().rev() {
+            if let Some((tag, attrs)) = element(dom, n) {
+                bloom_element(&mut b, tag, attrs);
+            }
+            self.blooms.insert(n, b);
+        }
+        b
+    }
+}
+
 /// A document's style rules, parsed and indexed once so they can style the
 /// whole tree or (for `getComputedStyle`) just one element and its ancestors.
 pub struct Cascade {
@@ -4139,8 +4166,8 @@ pub struct Cascade {
     /// Each rule's place in the order of cascade layers (rules in no layer last).
     layers: Vec<u16>,
     viewport: (f32, f32),
-    /// Whether any rule sets a transition (so changes may need watching).
-    pub transitions: bool,
+    /// The selectors, indexed likewise, of the rules that set transitions or animations.
+    moving: [HashMap<String, Vec<Entry>>; 5],
     /// `@keyframes` by name (the last of a name wins).
     pub keyframes: HashMap<String, Rc<css::Keyframes>>,
 }
@@ -4206,20 +4233,28 @@ pub fn with_scoped(author_css: &[String], scoped: &[(String, u32)], env: &Env) -
         }
     }
     let mut index: [HashMap<String, Vec<Entry>>; 5] = Default::default();
+    let mut moving: [HashMap<String, Vec<Entry>>; 5] = Default::default();
     let mut needs = Vec::new();
     let mut masks = Vec::new();
     for (ri, r) in rules.iter().enumerate() {
+        let moves = r.decls.iter().any(|d| {
+            let name = d.name.strip_prefix("-webkit-").unwrap_or(&d.name);
+            name.starts_with("animation") || (name.starts_with("transition") && (d.value.contains("var(") || d.value.bytes().any(|b| b.is_ascii_digit() && b != b'0')))
+        });
         for (si, sel) in r.selectors.iter().enumerate() {
             let (kind, key) = bucket(sel);
-            index[kind].entry(key).or_default().push((origins[ri], ri, ri, si, needs.len() as u32));
+            let entry = (origins[ri], ri, ri, si, needs.len() as u32);
+            if moves && sel.element.is_none() {
+                moving[kind].entry(key.clone()).or_default().push(entry);
+            }
+            index[kind].entry(key).or_default().push(entry);
             needs.push(ancestor_needs(sel));
             masks.push(sel.parts.iter().map(|(c, _)| compound_mask(c)).collect());
         }
     }
     let layers = layer_ranks(&rules);
-    let transitions = rules.iter().any(|r| r.decls.iter().any(|d| d.name.starts_with("transition") && d.value.bytes().any(|b| b.is_ascii_digit() && b != b'0')));
     let keyframes = rules.iter().filter_map(|r| r.keyframes.clone()).map(|k| (k.name.clone(), k)).collect();
-    Cascade { rules, origins, scopes, index, needs, masks, layers, viewport: (env.width, env.height), transitions, keyframes }
+    Cascade { rules, origins, scopes, index, needs, masks, layers, viewport: (env.width, env.height), moving, keyframes }
 }
 
 /// Applies the keyframes the element's animations have settled on (see
@@ -4285,11 +4320,11 @@ pub fn compute(&self, dom: &Dom) -> Styled {
     let (blooms, own) = ancestor_blooms(dom);
     for id in 0..dom.nodes.len() as NodeId {
         let parent_id = dom.parent(id);
-        let parent = if parent_id == id || (parent_id as usize) >= styles.len() { root_style.clone() } else { styles[parent_id as usize].clone() };
+        let parent = if parent_id == id || (parent_id as usize) >= styles.len() { &root_style } else { &styles[parent_id as usize] };
         let s = match element(dom, id) {
-            Some((tag, attrs)) => self.element_style(dom, id, tag, attrs, &blooms[id as usize], Some(&own), &parent, &mut rem, &mut extra),
+            Some((tag, attrs)) => self.element_style(dom, id, tag, attrs, &blooms[id as usize], Some(&own), parent, &mut rem, &mut extra),
             None if id == 0 => root_style.clone(),
-            None => parent,
+            None => parent.clone(),
         };
         styles.push(s);
     }
@@ -4309,41 +4344,68 @@ pub fn compute(&self, dom: &Dom) -> Styled {
 
 /// One node's style, styling only it and its ancestors (those not already
 /// in `memo`, which keeps every style worked out here for the next call).
-pub fn style_of(&self, dom: &Dom, id: NodeId, memo: &mut HashMap<NodeId, Style>) -> Style {
+pub fn style_of(&self, dom: &Dom, id: NodeId, memo: &mut Memo) -> Rc<Style> {
+    if let Some(s) = memo.styles.get(&id) {
+        return s.clone();
+    }
     set_viewport(self.viewport.0, self.viewport.1);
     let mut chain = vec![id];
     let mut at = id;
-    while !memo.contains_key(&at) {
+    let mut parent: Option<Rc<Style>> = None;
+    loop {
         let p = dom.parent(at);
         if p == at {
+            break;
+        }
+        if let Some(s) = memo.styles.get(&p) {
+            parent = Some(s.clone());
             break;
         }
         chain.push(p);
         at = p;
     }
-    let root_style = Style { display: Display::Block, ..Style::default() };
-    let mut rem = 16.0;
+    let root_style = || Rc::new(Style { display: Display::Block, ..Style::default() });
+    let mut rem = memo.rem;
     let mut extra = Vec::new();
-    let mut parent: Option<Style> = None;
     for &n in chain.iter().rev() {
-        let s = if let Some(s) = memo.get(&n) {
-            s.clone()
-        } else {
-            let up = parent.clone().unwrap_or_else(|| root_style.clone());
-            let s = match element(dom, n) {
-                Some((tag, attrs)) => self.element_style(dom, n, tag, attrs, &ancestor_bloom(dom, n), None, &up, &mut rem, &mut extra),
-                None if n == 0 => root_style.clone(),
-                None => up,
-            };
-            memo.insert(n, s.clone());
-            s
+        let s = match element(dom, n) {
+            Some((tag, attrs)) => {
+                let bloom = memo.bloom(dom, n);
+                let up = parent.unwrap_or_else(root_style);
+                Rc::new(self.element_style(dom, n, tag, attrs, &bloom, None, &up, &mut rem, &mut extra))
+            }
+            None if n == 0 => root_style(),
+            None => parent.unwrap_or_else(root_style),
         };
+        memo.styles.insert(n, s.clone());
         if dom.tag(n) == Some("html") {
             rem = s.font_size;
+            memo.rem = rem;
         }
         parent = Some(s);
     }
-    parent.unwrap_or(root_style)
+    parent.unwrap_or_else(root_style)
+}
+
+/// Whether an element's style may have a transition or an animation: whether a rule that
+/// sets one (or its own style attribute) applies to it.
+pub fn may_move(&self, dom: &Dom, id: NodeId, memo: &mut Memo) -> bool {
+    let Some((tag, attrs)) = element(dom, id) else { return false };
+    if attr(attrs, "style").is_some_and(|s| s.contains("transition") || s.contains("animation")) {
+        return true;
+    }
+    if self.moving.iter().all(|m| m.is_empty()) {
+        return false;
+    }
+    let bloom = memo.bloom(dom, id);
+    let hit = |kind: usize, key: &str| {
+        self.moving[kind].get(key).is_some_and(|v| v.iter().any(|e| self.needs[e.4 as usize].iter().all(|&f| bloom_has(&bloom, f)) && matches_from(dom, id, &self.rules[e.2].selectors[e.3].parts, 0, None)))
+    };
+    attr(attrs, "id").is_some_and(|i| hit(0, i))
+        || attr(attrs, "class").unwrap_or("").split_ascii_whitespace().any(|cl| hit(1, cl))
+        || hit(2, &tag.to_ascii_lowercase())
+        || hit(3, "")
+        || (!self.moving[4].is_empty() && attrs.iter().any(|(k, _)| hit(4, &k.to_ascii_lowercase())))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4736,7 +4798,8 @@ mod tests {
         // One element styled alone agrees with the whole tree.
         let c = Cascade::new(&[css.to_string()], &Env::default());
         for &n in &lis {
-            assert_eq!(c.style_of(&dom, n, &mut HashMap::new()).opacity, op(n));
+            assert!(!c.may_move(&dom, n, &mut Memo::default()));
+            assert_eq!(c.style_of(&dom, n, &mut Memo::default()).opacity, op(n));
         }
     }
 
@@ -4747,14 +4810,14 @@ mod tests {
         let env = Env::default();
         let whole = compute(&dom, &[css.clone()], &env);
         let cascade = Cascade::new(&[css], &env);
-        let mut memo = HashMap::new();
+        let mut memo = Memo::default();
         for id in (0..dom.nodes.len() as NodeId).rev() {
             let one = cascade.style_of(&dom, id, &mut memo);
             let w = &whole.styles[id as usize];
             assert_eq!((one.color, one.font_size, one.weight, one.opacity, one.display), (w.color, w.font_size, w.weight, w.opacity, w.display), "node {id}");
         }
         let em = dom.find("em").unwrap();
-        assert_eq!(cascade.style_of(&dom, em, &mut HashMap::new()).font_size, 40.0);
+        assert_eq!(cascade.style_of(&dom, em, &mut Memo::default()).font_size, 40.0);
     }
 
     #[test]
