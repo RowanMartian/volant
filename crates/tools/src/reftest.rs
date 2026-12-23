@@ -213,6 +213,11 @@ fn render(host: &WptHost, url: &str) -> Result<(Canvas, String), String> {
             eprintln!("{it:?}");
         }
     }
+    // What scripts drew on canvases (premultiplied: unpremultiplied for blending).
+    for (src, c) in &snap.canvases {
+        let img = volant_engine::canvas::Image { width: c.width, height: c.height, rgba: c.pixels.clone() };
+        images.0.bitmaps.insert(src.clone(), Bitmap { width: c.width, height: c.height, rgba: img.straight() });
+    }
     Ok((raster::draw(&page, W, H, &volant_engine::ApproxFonts, &images.0.bitmaps), html))
 }
 

@@ -323,6 +323,9 @@ impl Anim<'_> {
     /// fills forwards holds its last frame. (Running ones show the underlying
     /// style: Canard draws pages at rest.)
     pub fn settled_frame(&self) -> Option<f32> {
+        if let Some(at) = self.pinned_frame() {
+            return Some(at);
+        }
         let start = if self.starts_forward() { 0.0 } else { 1.0 };
         if self.paused {
             return (self.delay <= 0.0 || matches!(self.fill, "backwards" | "both")).then_some(start);
@@ -345,6 +348,215 @@ impl Anim<'_> {
         };
         Some(if forward { 1.0 } else { 0.0 })
     }
+}
+
+impl Anim<'_> {
+    /// Where (0 to 1, before easing: that's per keyframe interval) an animation that hardly moves while a page is looked at
+    /// stands: one paused partway in (by a negative delay), or one that lasts a thousand
+    /// seconds or more, at the time the page loaded.
+    pub fn pinned_frame(&self) -> Option<f32> {
+        let d = self.duration;
+        if d <= 0.0 || !(self.paused || d >= 1000.0) {
+            return None;
+        }
+        let local = -self.delay;
+        if local < 0.0 {
+            return matches!(self.fill, "backwards" | "both").then_some(if self.starts_forward() { 0.0 } else { 1.0 });
+        }
+        let end = d * self.count;
+        if local >= end {
+            return None; // (settled_frame's forward fill takes over)
+        }
+        let it = (local / d).floor();
+        let p = local / d - it;
+        let forward = match self.direction {
+            "reverse" => false,
+            "alternate" => it as u64 % 2 == 0,
+            "alternate-reverse" => it as u64 % 2 == 1,
+            _ => true,
+        };
+        Some(if forward { p } else { 1.0 - p })
+    }
+}
+
+/// A timing function at progress `p`.
+pub fn ease(timing: &str, p: f32) -> f32 {
+    let t = timing.trim().to_ascii_lowercase();
+    let bezier = |x1: f32, y1: f32, x2: f32, y2: f32| -> f32 {
+        // Solve x(s) = p for s by bisection, then y(s).
+        let curve = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if curve(x1, x2, mid) < p {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        curve(y1, y2, (lo + hi) / 2.0)
+    };
+    let steps = |n: f32, pos: &str| -> f32 {
+        let n = n.max(1.0);
+        let (jumps, start) = match pos {
+            "start" | "jump-start" => (n, true),
+            "jump-both" => (n + 1.0, true),
+            "jump-none" => ((n - 1.0).max(1.0), false),
+            _ => (n, false),
+        };
+        let mut k = (p * n).floor() + if start { 1.0 } else { 0.0 };
+        if pos == "jump-none" && p >= 1.0 {
+            k = n - 1.0;
+        }
+        (k / jumps).clamp(0.0, 1.0)
+    };
+    match t.as_str() {
+        "linear" => p,
+        "ease" => bezier(0.25, 0.1, 0.25, 1.0),
+        "ease-in" => bezier(0.42, 0.0, 1.0, 1.0),
+        "ease-out" => bezier(0.0, 0.0, 0.58, 1.0),
+        "ease-in-out" => bezier(0.42, 0.0, 0.58, 1.0),
+        "step-start" => steps(1.0, "start"),
+        "step-end" => steps(1.0, "end"),
+        _ => {
+            let args = |f: &str| t.strip_prefix(f).and_then(|r| r.strip_suffix(')')).map(|a| a.split(',').map(|x| x.trim().to_string()).collect::<Vec<_>>());
+            if let Some(a) = args("cubic-bezier(") {
+                let n: Vec<f32> = a.iter().filter_map(|x| x.parse().ok()).collect();
+                if n.len() == 4 {
+                    return bezier(n[0], n[1], n[2], n[3]);
+                }
+            } else if let Some(a) = args("steps(") {
+                if let Some(n) = a.first().and_then(|x| x.parse::<f32>().ok()) {
+                    return steps(n, a.get(1).map_or("end", |s| s.as_str()));
+                }
+            }
+            p
+        }
+    }
+}
+
+/// A value between two (each a property's value), `t` of the way from `a` to `b`:
+/// numbers with the same unit move between them, and colours mix; anything else
+/// (different words, or units that don't match) switches halfway.
+pub fn mix_values(a: &str, b: &str, t: f32) -> String {
+    let flip = || if t < 0.5 { a.to_string() } else { b.to_string() };
+    let color = |c: Color, d: Color| -> String {
+        let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+        let (r, g, bl, al) = (m(c.r, d.r), m(c.g, d.g), m(c.b, d.b), m(c.a, d.a));
+        if al == 255 { format!("rgb({r}, {g}, {bl})") } else { format!("rgba({r}, {g}, {bl}, {})", al as f32 / 255.0) }
+    };
+    if let (Some(c), Some(d)) = (parse_color(a.trim()), parse_color(b.trim())) {
+        return color(c, d);
+    }
+    #[derive(PartialEq)]
+    enum Tok {
+        Num(f32, String),
+        Word(String),
+    }
+    fn toks(v: &str) -> Vec<Tok> {
+        let c: Vec<char> = v.chars().collect();
+        // (A number starts here: not inside a word such as `translate3d` or `#0a0`.)
+        let num_at = |i: usize| -> bool {
+            let starts = c[i].is_ascii_digit() || (c[i] == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) || ((c[i] == '-' || c[i] == '+') && c.get(i + 1).is_some_and(|d| d.is_ascii_digit() || *d == '.'));
+            starts && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '-' || c[i - 1] == '#' || c[i - 1] == '_'))
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < c.len() {
+            if num_at(i) {
+                let s = i;
+                i += 1;
+                while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
+                    i += 1;
+                }
+                let n: f32 = c[s..i].iter().collect::<String>().parse().unwrap_or(0.0);
+                let u = i;
+                while i < c.len() && (c[i].is_ascii_alphabetic() || c[i] == '%') {
+                    i += 1;
+                }
+                out.push(Tok::Num(n, c[u..i].iter().collect()));
+            } else {
+                let s = i;
+                i += 1;
+                while i < c.len() && !num_at(i) {
+                    i += 1;
+                }
+                out.push(Tok::Word(c[s..i].iter().collect()));
+            }
+        }
+        out
+    }
+    // Word by word, so colours inside (a border's, a shadow's) mix too.
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    if wa.len() == wb.len() && wa.len() > 1 {
+        let mut out = Vec::new();
+        for (x, y) in wa.iter().zip(&wb) {
+            out.push(mix_values(x, y, t));
+        }
+        return out.join(" ");
+    }
+    let (ta, tb) = (toks(a), toks(b));
+    if ta.len() != tb.len() {
+        return flip();
+    }
+    let mut out = String::new();
+    for (x, y) in ta.iter().zip(&tb) {
+        match (x, y) {
+            (Tok::Num(n, u), Tok::Num(m, v)) if u == v || (*n == 0.0 && u.is_empty()) || (*m == 0.0 && v.is_empty()) => {
+                let unit = if u.is_empty() { v } else { u };
+                let r = n + (m - n) * t;
+                out.push_str(&format!("{}{unit}", (r * 1e4).round() / 1e4));
+            }
+            (Tok::Word(p), Tok::Word(q)) if p == q => out.push_str(p),
+            _ => return flip(),
+        }
+    }
+    out
+}
+
+/// Two values of a property written so they line up for `mix_values`: `translate` and
+/// `scale` in full (`50px` is `50px 0px`, `2` is `2 2`), and `transform: none` as the
+/// other side's functions doing nothing.
+fn comparable(name: &str, a: &str, b: &str) -> (String, String) {
+    let full = |v: &str| -> String {
+        let parts = split_spaces(v.trim());
+        match (name, parts.len()) {
+            ("translate", 1) if v.trim() != "none" => format!("{} 0px", parts[0]),
+            ("scale", 1) if v.trim() != "none" => format!("{0} {0}", parts[0]),
+            _ => v.trim().to_string(),
+        }
+    };
+    let (a, b) = (full(a), full(b));
+    if name == "transform" {
+        let identity = |v: &str| -> String {
+            split_spaces(v)
+                .iter()
+                .map(|f| {
+                    let Some((fname, args)) = f.split_once('(') else { return f.clone() };
+                    let args = args.trim_end_matches(')');
+                    let none = args
+                        .split(',')
+                        .map(|x| {
+                            let x = x.trim();
+                            let unit: String = x.chars().skip_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+                            if fname.starts_with("scale") { "1".to_string() } else { format!("0{unit}") }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{fname}({none})")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if a == "none" && b != "none" {
+            return (identity(&b), b);
+        }
+        if b == "none" && a != "none" {
+            let i = identity(&a);
+            return (a, i);
+        }
+    }
+    (a, b)
 }
 
 /// `animation` shorthand: each comma-separated animation's parts, in any order.
@@ -706,8 +918,16 @@ pub struct Style {
     pub hang_first: bool,
     /// `text-justify: none`.
     pub justify_none: bool,
+    /// `unicode-bidi: plaintext`: each paragraph takes its direction from its first letter.
+    pub bidi_plaintext: bool,
     /// text-align-last (or justify-all): how the last line aligns, when not as `align` says.
     pub align_last: Option<Align>,
+    /// text-align-last start (Some(true)) or end (Some(false)): left or right by direction.
+    pub align_last_logical: Option<bool>,
+    /// `text-align: start` (Some(true)) or `end` (Some(false)): which side depends on `rtl`.
+    pub align_logical: Option<bool>,
+    /// `direction: rtl`: lines start at the right (Canard doesn't reorder text within them).
+    pub rtl: bool,
     pub space: Space,
     pub list: ListStyle,
     pub transform: Transform,
@@ -791,6 +1011,8 @@ pub struct Style {
     pub padding_set: bool,
     /// `overflow` other than `visible`: content is clipped to the padding box.
     pub overflow_clip: bool,
+    /// `overflow-x` and `overflow-y`: 0 visible, 1 hidden, 2 clip, 3 scroll, 4 auto.
+    pub overflow_xy: [u8; 2],
     /// `transform: translate(x, y)` (percentages of the box's own size).
     pub translate: Option<(Len, Len)>,
     /// The `translate` property (applied with the transform's).
@@ -885,7 +1107,11 @@ impl Default for Style {
             indent: Len::Px(0.0),
             hang_first: false,
             justify_none: false,
+            bidi_plaintext: false,
             align_last: None,
+            align_last_logical: None,
+            align_logical: Some(true),
+            rtl: false,
             space: Space::Normal,
             list: ListStyle::Disc,
             transform: Transform::None,
@@ -935,6 +1161,7 @@ impl Default for Style {
             table_border: false,
             padding_set: false,
             overflow_clip: false,
+            overflow_xy: [0, 0],
             translate: None,
             translate_own: None,
             xform: None,
@@ -989,6 +1216,8 @@ main, p, plaintext, pre, xmp, search, details, summary, dl, dt, dd, ol, ul, menu
 article, aside, nav, section, fieldset, picture, video, canvas { display: block }
 li { display: list-item }
 slot { display: contents }
+[dir="ltr" i] { direction: ltr }
+[dir="rtl" i] { direction: rtl }
 table { display: table; border-spacing: 2px; box-sizing: border-box; border-color: gray }
 thead, tbody, tfoot { display: table-row-group }
 tr { display: table-row }
@@ -1295,6 +1524,25 @@ pub fn supports_declaration(name: &str, value: &str) -> bool {
 }
 
 thread_local! {
+    /// What `ch` and `ex` are, in ems, for the font of the element being styled.
+    static FONT_UNITS: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.5, 0.5)) };
+}
+
+/// `ch` and `ex` in ems for a family: Ahem's glyphs are 1em squares with a 0.8em
+/// x-height; other fonts are taken as about half an em.
+fn font_units(f: Family) -> (f32, f32) {
+    match f {
+        Family::Face(i) if crate::fonts::face_info(i).is_some_and(|(n, _)| n == "ahem") => (1.0, 0.8),
+        _ => (0.5, 0.5),
+    }
+}
+
+/// (`ch`, `ex`) in ems now (see `FONT_UNITS`).
+pub fn font_unit_ems() -> (f32, f32) {
+    FONT_UNITS.with(|u| u.get())
+}
+
+thread_local! {
     /// The viewport viewport-relative lengths (`vw`, `vh`...) are measured against,
     /// set while a document's styles are worked out.
     static VIEWPORT: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((1280.0, 800.0)) };
@@ -1350,7 +1598,8 @@ pub fn parse_len(v: &str, em: f32, rem: f32) -> Option<Len> {
         "in" => Len::Px(n * 96.0),
         "cm" => Len::Px(n * 96.0 / 2.54),
         "mm" => Len::Px(n * 96.0 / 25.4),
-        "ch" | "ex" => Len::Px(n * em * 0.5),
+        "ch" => Len::Px(n * em * font_unit_ems().0),
+        "ex" => Len::Px(n * em * font_unit_ems().1),
         "" if n == 0.0 => Len::Px(0.0),
         "" => return None, // unitless non-zero lengths are invalid
         u => {
@@ -2330,6 +2579,7 @@ pub(crate) fn logical(name: &str) -> Option<Vec<(String, usize)>> {
 fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
     // `currentColor` inside colour functions: the element's colour (its parent's, for `color` itself).
     crate::color::set_current(if d.name == "color" { parent.color } else { s.color });
+    FONT_UNITS.with(|u| u.set(font_units(if d.name == "font-size" || d.name == "font" { parent.family } else { s.family })));
     if let Some(targets) = logical(&d.name) {
         let parts = split_spaces(d.value.trim());
         let two = targets.iter().any(|t| t.1 == 1);
@@ -2480,7 +2730,23 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 "justify" | "justify-all" => Align::Justify,
                 _ => Align::Left,
             };
+            s.align_logical = match lower.as_str() {
+                "start" => Some(true),
+                "end" => Some(false),
+                _ => None,
+            };
+            // (match-parent: the parent's, its start or end made left or right by its direction.)
+            if lower == "match-parent" {
+                s.align = parent.text_align();
+                s.align_logical = None;
+            }
             s.align_last = (lower == "justify-all").then_some(Align::Justify);
+            s.align_last_logical = None;
+        }
+        "direction" => {
+            if matches!(lower.as_str(), "ltr" | "rtl") {
+                s.rtl = lower == "rtl";
+            }
         }
         "word-spacing" => {
             if lower == "normal" {
@@ -2496,6 +2762,7 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
             }
         }
         "text-justify" => s.justify_none = lower == "none",
+        "unicode-bidi" => s.bidi_plaintext = lower == "plaintext",
         "hanging-punctuation" => s.hang_first = lower.split_whitespace().any(|w| w == "first"),
         "text-align-last" => {
             s.align_last = match lower.as_str() {
@@ -2504,7 +2771,12 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 "left" | "start" => Some(Align::Left),
                 "justify" => Some(Align::Justify),
                 _ => None,
-            }
+            };
+            s.align_last_logical = match lower.as_str() {
+                "start" => Some(true),
+                "end" => Some(false),
+                _ => None,
+            };
         }
         "overflow-wrap" | "word-wrap" => {
             s.break_words = matches!(lower.as_str(), "break-word" | "anywhere");
@@ -2590,7 +2862,8 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 return;
             }
             let a = parse_animation_shorthand(&d.value);
-            s.animations = a.names.iter().any(|n| n != "none").then(|| Rc::new(a));
+            // (Its timings stay even when it names none: a later `animation-name` may name one.)
+            s.animations = (a.names.iter().any(|n| n != "none") || split_spaces(&d.value).len() > 1).then(|| Rc::new(a));
         }
         "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-fill-mode" | "animation-play-state"
         | "animation-timing-function" => {
@@ -2695,10 +2968,27 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => {
-            let clip = lower.split_whitespace().any(|w| matches!(w, "hidden" | "clip" | "auto" | "scroll"));
-            if clip || d.name == "overflow" {
-                s.overflow_clip = clip;
+            let kw = |w: &str| match w {
+                "visible" => Some(0),
+                "hidden" => Some(1),
+                "clip" => Some(2),
+                "scroll" => Some(3),
+                "auto" | "overlay" => Some(4),
+                _ => None,
+            };
+            let words: Vec<u8> = lower.split_whitespace().map(kw).collect::<Option<Vec<u8>>>().unwrap_or_default();
+            match (d.name.as_str(), words.as_slice()) {
+                ("overflow", [a]) => s.overflow_xy = [*a, *a],
+                ("overflow", [a, b]) => s.overflow_xy = [*a, *b],
+                ("overflow-x", [a]) => s.overflow_xy[0] = *a,
+                ("overflow-y", [a]) => s.overflow_xy[1] = *a,
+                _ => return,
             }
+            // (Visible or clip beside a scrolling side computes to auto or hidden.)
+            let [x, y] = s.overflow_xy;
+            let fix = |a: u8, b: u8| if matches!(b, 1 | 3 | 4) { match a { 0 => 4, 2 => 1, a => a } } else { a };
+            s.overflow_xy = [fix(x, y), fix(y, x)];
+            s.overflow_clip = s.overflow_xy != [0, 0];
         }
         "translate" => {
             let parts: Vec<&str> = lower.split_whitespace().collect();
@@ -3239,7 +3529,11 @@ fn inherit_one(s: &mut Style, name: &str, p: &Style) {
         "position" => s.position = p.position,
         "float" => s.float = p.float,
         "clear" => s.clear = p.clear,
-        "text-align" => s.align = p.align,
+        "text-align" => {
+            s.align = p.align;
+            s.align_logical = p.align_logical;
+        }
+        "direction" => s.rtl = p.rtl,
         "white-space" => s.space = p.space,
         "font-style" => s.italic = p.italic,
         "opacity" => s.opacity = p.opacity,
@@ -3250,6 +3544,56 @@ fn inherit_one(s: &mut Style, name: &str, p: &Style) {
         "border-width" => s.border_width = p.border_width,
         _ => {}
     }
+}
+
+impl Style {
+    /// `text-align` with `start` and `end` resolved by the direction.
+    /// text-align-last, left or right for a paragraph that's right to left (`rtl`) or not.
+    pub fn align_last_for(&self, rtl: bool) -> Option<Align> {
+        match self.align_last_logical {
+            Some(start) if start != rtl => Some(Align::Left),
+            Some(_) => Some(Align::Right),
+            None => self.align_last,
+        }
+    }
+
+    pub fn text_align(&self) -> Align {
+        match self.align_logical {
+            Some(start) if start != self.rtl => Align::Left,
+            Some(_) => Align::Right,
+            None => self.align,
+        }
+    }
+}
+
+/// Whether the first letter with a direction in `n`'s text is right to left (dir=auto).
+fn first_strong_rtl(dom: &Dom, n: NodeId) -> Option<bool> {
+    for &c in dom.children(n) {
+        match &dom.nodes[c as usize].data {
+            Data::Text(t) => {
+                for ch in t.chars() {
+                    let u = ch as u32;
+                    if matches!(u, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF) {
+                        return Some(true);
+                    }
+                    if ch.is_alphabetic() {
+                        return Some(false);
+                    }
+                }
+            }
+            Data::Element { .. } => {
+                let tag = dom.tag(c).unwrap_or("");
+                if matches!(tag, "script" | "style" | "textarea" | "bdi") || dom.attr(c, "dir").is_some() {
+                    continue;
+                }
+                if let Some(d) = first_strong_rtl(dom, c) {
+                    return Some(d);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What an element starts with before its own rules: inherited properties
@@ -3276,6 +3620,9 @@ pub(crate) fn inherited(p: &Style) -> Style {
         hang_first: p.hang_first,
         justify_none: p.justify_none,
         align_last: p.align_last,
+        align_last_logical: p.align_last_logical,
+        align_logical: p.align_logical,
+        rtl: p.rtl,
         space: p.space,
         list: p.list,
         transform: p.transform,
@@ -3859,7 +4206,38 @@ fn animate(&self, s: &mut Style, found: &[((bool, u8, u16, (u16, u16, u16), usiz
     for a in list.each() {
         let (Some(k), Some(at)) = (self.keyframes.get(a.name), a.settled_frame()) else { continue };
         let vars = s.vars.clone();
-        for d in k.at(at) {
+        // (A property missing from the first or last keyframe runs from or to the element's own value.)
+        let own = |name: &str| {
+            let v = found.iter().rev().find(|(_, d)| d.name == name).map(|(_, d)| d.value.clone());
+            // (Or the property's starting value, where it's one that moves.)
+            let neutral = match name {
+                "translate" => Some("0px"),
+                "rotate" => Some("0deg"),
+                "scale" | "opacity" => Some("1"),
+                "transform" => Some("none"),
+                _ => None,
+            };
+            match v {
+                Some(v) if !(v.trim() == "none" && neutral.is_some()) => Some(v),
+                _ => neutral.map(str::to_string),
+            }
+        };
+        let decls: Vec<Decl> = k
+            .between(at, |timing, t| ease(timing.unwrap_or(a.timing), t), own)
+            .into_iter()
+            .map(|(name, lo, hi, t)| {
+                let value = if t == 0.0 {
+                    lo
+                } else if t == 1.0 {
+                    hi
+                } else {
+                    let (lo, hi) = comparable(&name, &lo, &hi);
+                    mix_values(&lo, &hi, t)
+                };
+                Decl { name, value, important: false }
+            })
+            .collect();
+        for d in &decls {
             // (Animations can't change animations, transitions or custom properties here.)
             if d.name.starts_with("animation") || d.name.starts_with("transition") || d.name.starts_with("--") || found.iter().any(|((imp, ..), f)| *imp && f.name == d.name) {
                 continue;
@@ -4057,8 +4435,17 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
         if attr(attrs, "align").map(|a| a.eq_ignore_ascii_case("center")).unwrap_or(false) {
             s.align = Align::Center;
         }
+        // dir=auto: the direction of the first letter in it that has one (not counting
+        // elements with a dir of their own).
+        if attr(attrs, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")) {
+            s.rtl = first_strong_rtl(dom, id).unwrap_or(false);
+        }
         if tag == "html" {
             rem = s.font_size;
+            // (match-parent on the root is start.)
+            if found.iter().filter(|(_, d)| d.name == "text-align").max_by_key(|(k, _)| *k).is_some_and(|(_, d)| d.value.trim().eq_ignore_ascii_case("match-parent")) {
+                s.align_logical = Some(true);
+            }
         }
         // (A canvas's width and height are its bitmap's size, not CSS sizes.)
         if matches!(tag, "td" | "th" | "table" | "col" | "img" | "hr" | "iframe" | "video") && s.width == Len::Auto {
@@ -4267,6 +4654,28 @@ mod tests {
         let styled = compute(&dom, &[css.to_string()], &Env::default());
         let id = dom.find(tag).unwrap();
         styled.styles[id as usize].clone()
+    }
+
+    #[test]
+    fn values_mix_and_timing_functions_ease() {
+        assert_eq!(mix_values("rgb(0, 200, 0)", "rgb(200, 0, 0)", 0.5), "rgb(100, 100, 0)");
+        assert_eq!(mix_values("green", "#000", 0.5), "rgb(0, 64, 0)");
+        assert_eq!(mix_values("10px", "20px", 0.25), "12.5px");
+        assert_eq!(mix_values("translateX(0px) rotate(10deg)", "translateX(100px) rotate(20deg)", 0.5), "translateX(50px) rotate(15deg)");
+        assert_eq!(mix_values("1px solid red", "3px solid blue", 0.5), "2px solid rgb(128, 0, 128)");
+        assert_eq!(mix_values("10px", "50%", 0.4), "10px");
+        assert_eq!(mix_values("block", "none", 0.6), "none");
+        assert!((ease("cubic-bezier(0,1,1,0)", 0.5) - 0.5).abs() < 1e-3);
+        assert!((ease("linear", 0.3) - 0.3).abs() < 1e-6);
+        assert!(ease("ease", 0.5) > 0.75 && ease("ease", 0.5) < 0.85);
+        assert_eq!(ease("steps(4)", 0.3), 0.25);
+        assert_eq!(ease("steps(4, start)", 0.3), 0.5);
+        let a = Anim { name: "x", duration: 1_000_000.0, delay: -500_000.0, count: 1.0, direction: "normal", fill: "none", paused: false, timing: "linear" };
+        assert_eq!(a.pinned_frame(), Some(0.5));
+        let a = Anim { name: "x", duration: 4.0, delay: -1.0, count: 1.0, direction: "reverse", fill: "none", paused: true, timing: "linear" };
+        assert_eq!(a.pinned_frame(), Some(0.75));
+        let a = Anim { name: "x", duration: 4.0, delay: -1.0, count: 1.0, direction: "normal", fill: "none", paused: false, timing: "linear" };
+        assert_eq!(a.pinned_frame(), None);
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::fonts::{Font, Fonts};
 use crate::style::{self as css_style, BorderStyle, Align, Fit, AlignItems, Clear, Color, Display, Float, GridLine, Justify, Len, ListStyle, Position, Sizing, Space, Style, AlignContent, Area, BgLayer, BgSize, BgPos, Rep, Track, Transform, VAlign};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use volant_core::html::{Data, Dom, NodeId};
+use volant_core::html::{Data, Dom, NodeId, ROOT};
 
 /// Something to draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -180,6 +180,9 @@ pub struct Page {
     pub layers: Vec<Layer>,
     /// Pictures layout drew (inline `<svg>`s), by the `src` of their images.
     pub pictures: HashMap<String, std::sync::Arc<crate::canvas::Canvas>>,
+    /// How far the content of each box that clips its overflow reaches (width, height),
+    /// from its padding box's corner as if unscrolled: what scripts can scroll it through.
+    pub scroll_areas: HashMap<NodeId, (f32, f32)>,
 }
 
 /// A fixed or sticky box: what of the page it is, and how it moves with scrolling.
@@ -197,7 +200,9 @@ pub enum LayerKind {
     Fixed { bottom: Option<f32>, y: f32, h: f32 },
     /// Laid out in the flow at `y`; held at `top` (or `bottom`) from the window's edge
     /// while its parent (`limit`, top and bottom) is in view.
-    Sticky { top: Option<f32>, bottom: Option<f32>, y: f32, h: f32, parent: NodeId, limit: (f32, f32) },
+    /// Inside a box that scrolls (`scroller`, else `NodeId::MAX` for the window), it's
+    /// placed once after layout (`node` is the sticky box; `sides` its left and right insets).
+    Sticky { top: Option<f32>, bottom: Option<f32>, y: f32, h: f32, parent: NodeId, limit: (f32, f32), node: NodeId, scroller: NodeId, sides: (Option<f32>, Option<f32>) },
 }
 
 impl Page {
@@ -206,6 +211,7 @@ impl Page {
         match l.kind {
             LayerKind::Fixed { bottom: None, .. } => scroll_y,
             LayerKind::Fixed { bottom: Some(b), y, h } => scroll_y + view_h - b - h - y,
+            LayerKind::Sticky { scroller, .. } if scroller != NodeId::MAX => 0.0,
             LayerKind::Sticky { top: Some(t), y, h, limit, .. } => (scroll_y + t - y).min(limit.1 - (y + h)).max(0.0),
             LayerKind::Sticky { bottom: Some(b), y, h, limit, .. } => (scroll_y + view_h - b - (y + h)).max(limit.0 - y).min(0.0),
             LayerKind::Sticky { .. } => 0.0,
@@ -414,7 +420,8 @@ fn px_attr(dom: &Dom, id: NodeId, k: &str) -> Option<f32> {
 /// Whether an inline element draws anything of its own (so needs a box).
 fn needs_box(s: &Style) -> bool {
     let px = |l: Len| matches!(l, Len::Px(v) if v != 0.0);
-    s.background.a > 0 || s.padding.iter().any(|p| px(*p)) || px(s.margin[1]) || px(s.margin[3]) || s.border_width.iter().any(|w| *w > 0.0)
+    // (A positioned one is a containing block: its fragments are needed.)
+    s.background.a > 0 || s.padding.iter().any(|p| px(*p)) || px(s.margin[1]) || px(s.margin[3]) || s.border_width.iter().any(|w| *w > 0.0) || s.position != Position::Static
 }
 
 /// An outermost `<svg>`: laid out as a replaced box (its drawing isn't painted yet).
@@ -1266,6 +1273,23 @@ struct Ctx<'a> {
     /// Positioned boxes, to be painted in stacking order at the end.
     segs: Vec<Seg>,
     pending: Vec<Pending>,
+    /// Each absolutely positioned (or fixed) box laid out: its items, links and hits, and the
+    /// depth of its containing block in `cbs` (0 for the window), so a scrolled box can leave
+    /// those whose containing block is outside it where they are.
+    abs: Vec<AbsSpan>,
+    /// See `Page::scroll_areas`.
+    scroll_areas: HashMap<NodeId, (f32, f32)>,
+    /// How far the last line painted was moved along by `text-align`.
+    line_dx: f32,
+    /// The order boxes are begun in, which positioned boxes paint in; an absolutely
+    /// positioned box placed after its line is numbered where it was met.
+    seq: u64,
+    /// The direction of the paragraph being laid out, once known (with `unicode-bidi:
+    /// plaintext`, from its first letter), and the last one's.
+    para_rtl: Option<bool>,
+    last_para_rtl: Option<bool>,
+    /// The static position being given to `place_abs` is a right edge.
+    static_rtl: bool,
     /// The element whose background is the canvas's (the root's, or else the body's).
     canvas_node: NodeId,
     /// Collapsed-border tables' cells: the border widths they lay out with (halves of the shared edges).
@@ -1314,6 +1338,14 @@ struct Pending {
 
 /// A positioned box's run of items: the first `bg` are its own background and
 /// borders. `ctx` when it starts a stacking context of its own.
+#[derive(Clone, Copy)]
+struct AbsSpan {
+    items: (usize, usize),
+    links: (usize, usize),
+    hits: (usize, usize),
+    depth: usize,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Seg {
     items: (usize, usize),
@@ -1322,6 +1354,8 @@ struct Seg {
     ctx: bool,
     /// Its items start with a `Transform` and end with its `Unclip`.
     wrapped: bool,
+    /// Its place in the order boxes were met.
+    key: u64,
 }
 
 fn font_of(s: &Style) -> Font {
@@ -1756,6 +1790,11 @@ impl<'r> Ctx<'_> {
     /// Places a float at `top` (or lower, if it doesn't fit beside the floats already there).
     fn place_float(&mut self, b: &BlockBox, mut top: f32, x: f32, width: f32) {
         let s = self.styles[b.node as usize].clone();
+        // Not above an earlier float's top (CSS 2 9.5.1 rule 5), and below those it clears.
+        top = self.floats.iter().map(|f| f.y0).fold(top, f32::max);
+        if s.clear != Clear::None {
+            top = top.max(self.clear_to(s.clear));
+        }
         let (ml, mr) = (s.margin[3].resolve(width), s.margin[1].resolve(width));
         let (mt, mb) = vmargins(&s, width);
         let frame = s.padding[1].resolve(width) + s.padding[3].resolve(width) + s.border_width[1] + s.border_width[3];
@@ -2343,6 +2382,8 @@ impl<'r> Ctx<'_> {
     /// returns its border-box height. Its vertical margins are the caller's business.
     fn block(&mut self, b: &BlockBox, x: f32, y: f32, cb_w: f32, opts: Opts) -> f32 {
         let s = self.styles[b.node as usize].clone();
+        let tree_key = self.seq;
+        self.seq += 1;
         // (A table whose borders collapse has no padding; it and its cells take half of each shared border.)
         let (bw, own_borders) = self.borders(b);
         let collapsed_table = !own_borders && matches!(b.kind, BoxKind::Table(_));
@@ -2413,10 +2454,24 @@ impl<'r> Ctx<'_> {
         }
         content_w = content_w.max(0.0);
         let leftover = cb_w - content_w - frame;
+        // (Over-constrained, the end margin gives: the right one in a right-to-left block.)
+        // (The containing block is the nearest block, past any inlines it's inside.)
+        let cb_rtl = match self.dom.nodes.get(b.node as usize).map(|n| n.parent) {
+            Some(mut p) if p != b.node => {
+                while p != ROOT && self.styles.get(p as usize).is_some_and(|ps| ps.display == Display::Inline || ps.contents) {
+                    p = self.dom.parent(p);
+                }
+                self.styles.get(p as usize).is_some_and(|ps| ps.rtl)
+            }
+            Some(_) => false,
+            None => s.rtl, // (an anonymous box: its parent's)
+        };
         if ml_auto && mr_auto {
             ml = (leftover / 2.0).max(0.0);
         } else if ml_auto {
             ml = (leftover - mr).max(0.0);
+        } else if cb_rtl && !mr_auto && forced.is_none() {
+            ml = leftover - mr;
         }
         let box_x = x + ml;
         // A table's captions sit outside its border box, above or below it.
@@ -2567,15 +2622,21 @@ impl<'r> Ctx<'_> {
                                 // (Where no float narrows a side, the margin alone sets it: a negative one widens the box.)
                                 let (cl, cr) = (content_x + ml, content_x + content_w - mr);
                                 let bounds = |(l, r): (f32, f32)| (if l > content_x { l.max(cl) } else { cl }, if r < content_x + content_w { r.min(cr) } else { cr });
-                                let (mut l, mut r) = bounds(self.span(at, 1.0, content_x, content_w));
+                                // (Beside every float its border box would meet, when its height is known.)
+                                let cs = &self.styles[cb.node as usize];
+                                let tall = match cs.height {
+                                    Len::Px(h) => (h + if cs.border_box { 0.0 } else { cs.padding[0].resolve(content_w) + cs.padding[2].resolve(content_w) + cs.border_width[0] + cs.border_width[2] }).max(1.0),
+                                    _ => 1.0,
+                                };
+                                let (mut l, mut r) = bounds(self.span(at, tall, content_x, content_w));
                                 for _ in 0..64 {
                                     if r - l + FIT >= need {
                                         break;
                                     }
-                                    match self.next_float_bottom(at, 1.0) {
+                                    match self.next_float_bottom(at, tall) {
                                         Some(bottom) => {
                                             at = bottom;
-                                            (l, r) = bounds(self.span(at, 1.0, content_x, content_w));
+                                            (l, r) = bounds(self.span(at, tall, content_x, content_w));
                                         }
                                         None => break,
                                     }
@@ -2710,13 +2771,56 @@ impl<'r> Ctx<'_> {
             self.cbs.pop();
             self.cb_hs.pop();
         }
+        // A box that clips its overflow: how far its content reaches (the border boxes of
+        // what's inside, and past those in the flow its end padding), which a script may
+        // have scrolled it through: then its content moves up and left.
+        if s.overflow_clip && s.overflow_xy != [2, 2] {
+            // (Absolutely positioned boxes whose containing block is outside this one are
+            // neither part of it nor scroll with it.)
+            let stay = self.escaping(paint_at + n_under, hits_at);
+            let outside = self.cbs.len();
+            let inner: Vec<(usize, usize)> = self.abs.iter().filter(|a| a.hits.0 >= hits_at && a.depth > outside).map(|a| a.hits).collect();
+            let (px, py) = (box_x + bw[3], y + bw[0]);
+            let (cw, ch) = ((border_w - bw[1] - bw[3]).max(0.0), (height - bw[0] - bw[2]).max(0.0));
+            let (mut right, mut bottom) = (px + cw, py + ch);
+            for (k, h) in self.hits.iter().enumerate().skip(hits_at) {
+                if stay.iter().any(|a| a.hits.0 <= k && k < a.hits.1) {
+                    continue;
+                }
+                let (pr, pb) = if inner.iter().any(|a| a.0 <= k && k < a.1) { (0.0, 0.0) } else { (pad[1], pad[2]) };
+                right = right.max(h.x + h.w + pr);
+                bottom = bottom.max(h.y + h.h + pb);
+            }
+            let (aw, ah) = (right - px, bottom - py);
+            self.scroll_areas.insert(b.node, (aw, ah));
+            if let Some(&(sx, sy)) = self.dom.scroll.get(&b.node) {
+                let sx = if s.overflow_xy[0] == 2 { 0.0 } else { sx.clamp(0.0, (aw - cw).max(0.0)) };
+                let sy = if s.overflow_xy[1] == 2 { 0.0 } else { sy.clamp(0.0, (ah - ch).max(0.0)) };
+                if sx != 0.0 || sy != 0.0 {
+                    self.shift(paint_at + n_under, links_at, hits_at, -sx, -sy);
+                    for a in stay {
+                        self.shift_span(a.items, a.links, a.hits, sx, sy);
+                    }
+                }
+            }
+        }
         self.hits.push(Hit { x: box_x, y, w: border_w, h: height, node: b.node });
         // overflow: the content (not the box's own background and borders) is clipped to the padding box.
         if s.overflow_clip && self.items.len() > paint_at + n_under {
             let (cx, cy) = (box_x + bw[3], y + bw[0]);
             let (cw, ch) = ((border_w - bw[1] - bw[3]).max(0.0), (height - bw[0] - bw[2]).max(0.0));
-            self.items.insert(paint_at + n_under, Item::Clip { x: cx, y: cy, w: cw, h: ch, radius: radius(&s, border_w, height) });
+            let clip = Item::Clip { x: cx, y: cy, w: cw, h: ch, radius: radius(&s, border_w, height) };
+            self.items.insert(paint_at + n_under, clip.clone());
             self.layers_moved(paint_at + n_under, 1);
+            // (Absolutely positioned boxes whose containing block is outside this box aren't clipped by it.)
+            let mut out = self.escaping(paint_at + n_under + 1, hits_at);
+            out.sort_by_key(|a| std::cmp::Reverse(a.items.0));
+            for a in out {
+                self.items.insert(a.items.1, clip.clone());
+                self.layers_moved(a.items.1, 1);
+                self.items.insert(a.items.0, Item::Unclip);
+                self.layers_moved(a.items.0, 1);
+            }
             self.items.push(Item::Unclip);
         }
         let height = total;
@@ -2726,6 +2830,7 @@ impl<'r> Ctx<'_> {
                 self.layers.retain(|l| l.items.0 < paint_at);
                 self.segs.retain(|g| g.items.0 < paint_at);
                 self.pending.retain(|p| p.items.0 < paint_at);
+                self.abs.retain(|a| a.items.0 < paint_at && a.hits.0 < hits_at);
                 self.links.truncate(links_at);
             } else {
                 for it in &mut self.items[paint_at..] {
@@ -2762,7 +2867,7 @@ impl<'r> Ctx<'_> {
             let ctx = s.z_index.is_some() || root || wrapped || matches!(s.position, Position::Fixed | Position::Sticky);
             let z = if root { Some(0) } else { s.z_index };
             let bg = n_under.min(self.items.len() - paint_at - if wrapped { 2 } else { 0 });
-            self.segs.push(Seg { items: (paint_at, self.items.len()), bg, z, ctx, wrapped });
+            self.segs.push(Seg { items: (paint_at, self.items.len()), bg, z, ctx, wrapped, key: tree_key });
         }
         // position: relative and transform: translate move the box (and everything in it) after layout.
         let (mut dx, mut dy) = (0.0, 0.0);
@@ -2779,11 +2884,28 @@ impl<'r> Ctx<'_> {
             self.shift(paint_at, links_at, hits_at, dx, dy);
         }
         // position: sticky: it moves with scrolling, within its parent.
-        if s.position == Position::Sticky && (s.inset[0] != Len::Auto || s.inset[2] != Len::Auto) {
-            let inset = |i: usize| (s.inset[i] != Len::Auto).then(|| s.inset[i].resolve(cb_w));
+        if s.position == Position::Sticky && s.inset.iter().any(|i| *i != Len::Auto) {
+            // (Percentages are of the scrollport: the window's here; a scroller's once placed.)
+            let inset = |i: usize| (s.inset[i] != Len::Auto).then(|| s.inset[i].resolve(if i % 2 == 0 { self.view_h } else { self.cbs[0].2 }));
             let parent = self.dom.nodes.get(b.node as usize).map(|n| n.parent).unwrap_or(0);
-            let kind = LayerKind::Sticky { top: inset(0), bottom: if inset(0).is_none() { inset(2) } else { None }, y, h: height, parent, limit: (0.0, f32::MAX) };
-            self.add_layer(paint_at, hits_at, links_at, kind);
+            // The nearest box that clips its overflow (the root's is the window's).
+            let mut scroller = NodeId::MAX;
+            let mut p = parent;
+            while (p as usize) < self.dom.nodes.len() && p != 0 && p != self.root_el {
+                if self.styles.get(p as usize).is_some_and(|ps| ps.overflow_clip && ps.overflow_xy != [2, 2]) {
+                    scroller = p;
+                    break;
+                }
+                let q = self.dom.nodes[p as usize].parent;
+                if q == p {
+                    break;
+                }
+                p = q;
+            }
+            if scroller != NodeId::MAX || s.inset[0] != Len::Auto || s.inset[2] != Len::Auto {
+                let kind = LayerKind::Sticky { top: inset(0), bottom: inset(2), y, h: height, parent, limit: (0.0, f32::MAX), node: b.node, scroller, sides: (inset(3), inset(1)) };
+                self.add_layer(paint_at, hits_at, links_at, kind);
+            }
         }
         height
     }
@@ -2792,11 +2914,28 @@ impl<'r> Ctx<'_> {
     /// (taking in any layers inside it).
     fn add_layer(&mut self, items_at: usize, hits_at: usize, links_at: usize, kind: LayerKind) {
         let (ni, nh, nl) = (self.items.len(), self.hits.len(), self.links.len());
-        if ni == items_at {
+        // (One that draws nothing still moves, for where scripts see it, in a scroller.)
+        let in_scroller = matches!(kind, LayerKind::Sticky { scroller, .. } if scroller != NodeId::MAX);
+        if ni == items_at && !(in_scroller && nh > hits_at) {
             return;
         }
         self.layers.retain(|l| !(l.items.0 >= items_at && l.items.1 <= ni));
         self.layers.push(Layer { items: (items_at, ni), hits: (hits_at, nh), links: (links_at, nl), kind });
+    }
+
+    /// The absolutely positioned boxes laid out since `items_from` (and `hits_from`) whose
+    /// containing block is outside the box being finished (the outermost such ones).
+    fn escaping(&self, items_from: usize, hits_from: usize) -> Vec<AbsSpan> {
+        let outside = self.cbs.len();
+        let within = |o: &AbsSpan, a: &AbsSpan| o.items.0 <= a.items.0 && a.items.1 <= o.items.1 && o.hits.0 <= a.hits.0 && a.hits.1 <= o.hits.1;
+        let mut out: Vec<AbsSpan> = Vec::new();
+        for a in self.abs.iter().filter(|a| a.items.0 >= items_from && a.hits.0 >= hits_from && a.depth <= outside) {
+            if !out.iter().any(|o| within(o, a)) {
+                out.retain(|o| !within(a, o));
+                out.push(*a);
+            }
+        }
+        out
     }
 
     /// `n` items were inserted at `at`: layers after it move along.
@@ -2821,6 +2960,14 @@ impl<'r> Ctx<'_> {
                 p.items.1 += n;
             } else if p.items.1 > at {
                 p.items.1 += n;
+            }
+        }
+        for a in &mut self.abs {
+            if a.items.0 >= at {
+                a.items.0 += n;
+                a.items.1 += n;
+            } else if a.items.1 > at {
+                a.items.1 += n;
             }
         }
     }
@@ -2873,20 +3020,33 @@ impl<'r> Ctx<'_> {
 
     /// Moves the items, links and hits in the given ranges down by `dy`.
     fn shift_range(&mut self, items: (usize, usize), links: (usize, usize), hits: (usize, usize), dy: f32) {
+        self.shift_span(items, links, hits, 0.0, dy);
+    }
+
+    /// Moves the items, links and hits in the given ranges by (dx, dy).
+    fn shift_span(&mut self, items: (usize, usize), links: (usize, usize), hits: (usize, usize), dx: f32, dy: f32) {
         for it in &mut self.items[items.0..items.1] {
-            if let Item::Rect { y, .. } | Item::Text { y, .. } | Item::Image { y, .. } | Item::Clip { y, .. } = it {
-                *y += dy;
-            } else if let Item::Tiled { y, oy, .. } = it {
-                *y += dy;
-                *oy += dy;
-            } else if let Item::Transform { m } = it {
-                *m = mat_moved(*m, 0.0, dy);
+            match it {
+                Item::Rect { x, y, .. } | Item::Text { x, y, .. } | Item::Image { x, y, .. } | Item::Clip { x, y, .. } => {
+                    *x += dx;
+                    *y += dy;
+                }
+                Item::Tiled { x, y, ox, oy, .. } => {
+                    *x += dx;
+                    *y += dy;
+                    *ox += dx;
+                    *oy += dy;
+                }
+                Item::Transform { m } => *m = mat_moved(*m, dx, dy),
+                Item::Unclip => {}
             }
         }
         for l in &mut self.links[links.0..links.1] {
+            l.x += dx;
             l.y += dy;
         }
         for h in &mut self.hits[hits.0..hits.1] {
+            h.x += dx;
             h.y += dy;
         }
         for l in &mut self.layers {
@@ -2966,7 +3126,16 @@ impl<'r> Ctx<'_> {
             }
             (w, ..) => w.resolve(cw) + if st.border_box { 0.0 } else { frame },
         };
-        let x = left.map(|l| cx + l + ml).or(right.map(|r| cx + cw - r - mr - border_w)).unwrap_or(sx + ml);
+        // (Right to left, `right` wins over `left` when both can't hold, and where it would
+        // have been is its right edge.)
+        let rtl = st.rtl;
+        let x = match (left, right) {
+            (Some(_), Some(r)) if rtl && st.width != Len::Auto => cx + cw - r - mr - border_w,
+            (Some(l), _) => cx + l + ml,
+            (None, Some(r)) => cx + cw - r - mr - border_w,
+            (None, None) if self.static_rtl => sx - mr - border_w,
+            (None, None) => sx + ml,
+        };
         let y = top.map(|t| cy + t + mt).unwrap_or(sy + mt);
         let floats = std::mem::take(&mut self.floats);
         let (items_at, hits_at, links_at) = (self.items.len(), self.hits.len(), self.links.len());
@@ -3013,6 +3182,7 @@ impl<'r> Ctx<'_> {
         let depth = self.cbs.len();
         let span = |a: usize, b: usize| (a, b);
         let (items, links, hits) = (span(items_at, self.items.len()), span(links_at, self.links.len()), span(hits_at, self.hits.len()));
+        self.abs.push(AbsSpan { items, links, hits, depth: if st.position == Position::Fixed { 0 } else { depth } });
         let mb = px_only(st.margin[2]);
         if st.position != Position::Fixed {
             match (top, bottom_v) {
@@ -3108,6 +3278,7 @@ impl<'r> Ctx<'_> {
         self.layers.retain(|l| l.items.0 < ni);
         self.segs.retain(|g| g.items.0 < ni);
         self.pending.retain(|p| p.items.0 < ni);
+        self.abs.retain(|a| a.items.0 < ni && a.hits.0 < nh && a.links.0 < nl);
         self.links.truncate(nl);
         self.hits.truncate(nh);
         self.floats = floats;
@@ -4217,7 +4388,15 @@ impl<'r> Ctx<'_> {
 
     /// Breaks a run of inline content into lines at (x, y), `width` wide (less
     /// any floats beside them); returns the height used.
-    fn inline(&mut self, run: &'r [Inline], x: f32, y: f32, width: f32, block: NodeId, mut indent: f32, hang: bool) -> f32 {
+    fn inline(&mut self, run: &'r [Inline], x: f32, y: f32, width: f32, block: NodeId, indent: f32, hang: bool) -> f32 {
+        // (Paragraphs are the block's own; an inline-block in a line has its own.)
+        let saved = (self.para_rtl.take(), self.last_para_rtl.take());
+        let h = self.inline_lines(run, x, y, width, block, indent, hang);
+        (self.para_rtl, self.last_para_rtl) = saved;
+        h
+    }
+
+    fn inline_lines(&mut self, run: &'r [Inline], x: f32, y: f32, width: f32, block: NodeId, mut indent: f32, hang: bool) -> f32 {
         let bs = self.styles[block as usize].clone();
         let atoms = self.atoms(run, width);
         if hang {
@@ -4244,8 +4423,14 @@ impl<'r> Ctx<'_> {
         }
         let mut queue: VecDeque<Atom<'r>> = atoms.into();
         let mut top = y;
+        // Absolutely positioned boxes whose containing block is a positioned inline here:
+        // placed once its fragments are known (the box, where it was in the flow, the inline).
+        let hits_at = self.hits.len();
+        let mut deferred: Vec<(&'r BlockBox, f32, f32, NodeId, u64)> = Vec::new();
         while !queue.is_empty() {
-            let est = bs.line_height;
+            // (At least as tall as the image or inline-block it starts with.)
+            let first_h = queue.iter().find(|a| matches!(a.kind, Kind::Word | Kind::Image | Kind::Block)).and_then(|a| a.image.filter(|_| a.kind != Kind::Word)).map_or(0.0, |i| i.2);
+            let est = bs.line_height.max(first_h);
             // Too narrow beside the floats for the next word or image: go below them.
             let (mut left, mut right) = self.span(top, est, x, width);
             left += indent;
@@ -4266,6 +4451,10 @@ impl<'r> Ctx<'_> {
             indent = 0.0;
             let mut line: Vec<Atom<'r>> = Vec::new();
             let mut line_w = 0.0;
+            // Absolutely positioned boxes met on this line: placed (where they'd have been in
+            // it) once it's aligned.
+            let mut line_abs: Vec<(&'r BlockBox, f32, u64)> = Vec::new();
+            let line_top = top;
             let mut split = false;
             // A space that hung past the end leaves a break opportunity before what follows.
             let mut hung = false;
@@ -4274,12 +4463,19 @@ impl<'r> Ctx<'_> {
                 let wraps = matches!(space, Space::Normal | Space::PreWrap) || hung;
                 match a.kind {
                     Kind::Float => {
+                        let n = self.floats.len();
                         self.place_float(a.float.expect("float atom"), top, x, width);
-                        (left, right) = self.span(top, est, x, width);
+                        // (One that went below this line, as it didn't fit or clears others,
+                        // leaves it be.)
+                        if self.floats[n..].iter().any(|f| f.y0 <= top + 0.01) {
+                            (left, right) = self.span(top, est, x, width);
+                        }
                         continue;
                     }
                     Kind::Abs => {
-                        self.place_abs(a.float.expect("abs atom"), left + line_w, top);
+                        // (Numbered now, with room for what's inside it.)
+                        line_abs.push((a.float.expect("abs atom"), left + line_w, self.seq));
+                        self.seq += 1 << 20;
                         continue;
                     }
                     Kind::Break => {
@@ -4375,9 +4571,78 @@ impl<'r> Ctx<'_> {
                     After::BlockEnd
                 };
                 top += self.paint_line(line, top, left, right - left, &bs, end);
+            } else if !line_abs.is_empty() {
+                // (A line with nothing else on it: where its start would be.)
+                let align = match (bs.align_last_for(bs.rtl), bs.text_align()) {
+                    (Some(a), _) => a,
+                    (None, Align::Justify) => if bs.rtl { Align::Right } else { Align::Left },
+                    (None, a) => a,
+                };
+                self.line_dx = match align {
+                    Align::Center => ((right - left - line_w) / 2.0).max(0.0),
+                    Align::Right => (right - left - line_w).max(0.0),
+                    _ => 0.0,
+                };
+            }
+            let dx = self.line_dx;
+            for (ab, x, key) in line_abs {
+                // (In a right-to-left block, where it would have been is its right edge.)
+                self.static_rtl = bs.rtl;
+                match self.inline_cb(ab.node, block) {
+                    Some(cb) => deferred.push((ab, x + dx, line_top, cb, key)),
+                    None => self.place_abs_numbered(ab, x + dx, line_top, key),
+                }
+                self.static_rtl = false;
             }
         }
+        // An inline's containing block runs from the start of its first fragment's padding
+        // box to the end of its last one's.
+        for (ab, sx, sy, cb, key) in deferred {
+            let frags: Vec<&Hit> = self.hits[hits_at..].iter().filter(|h| h.node == cb).collect();
+            let (Some(first), Some(last)) = (frags.first(), frags.last()) else {
+                self.place_abs_numbered(ab, sx, sy, key);
+                continue;
+            };
+            let bw = self.styles[cb as usize].border_width;
+            let (x0, x1) = (first.x + bw[3], last.x + last.w - bw[1]);
+            let (y0, y1) = (first.y + bw[0], last.y + last.h - bw[2]);
+            self.cbs.push((x0, y0, (x1 - x0).max(0.0)));
+            self.cb_hs.push(Some((y1 - y0).max(0.0)));
+            self.static_rtl = bs.rtl;
+            self.place_abs_numbered(ab, sx, sy, key);
+            self.static_rtl = false;
+            self.cbs.pop();
+            self.cb_hs.pop();
+        }
         top - y
+    }
+
+    /// Places an absolutely positioned box numbered `key` (in the order boxes were met).
+    fn place_abs_numbered(&mut self, b: &BlockBox, sx: f32, sy: f32, key: u64) {
+        let after = std::mem::replace(&mut self.seq, key);
+        self.place_abs(b, sx, sy);
+        self.seq = after;
+    }
+
+    /// When an absolutely positioned box's nearest positioned ancestor is an inline inside
+    /// the block `container`, that inline (its containing block).
+    fn inline_cb(&self, node: NodeId, container: NodeId) -> Option<NodeId> {
+        if self.styles.get(node as usize).is_none_or(|s| s.position != Position::Absolute) {
+            return None;
+        }
+        let mut p = self.dom.nodes.get(node as usize)?.parent;
+        while p != container && (p as usize) < self.dom.nodes.len() && p != 0 {
+            let s = self.styles.get(p as usize)?;
+            if s.position != Position::Static {
+                return (s.display == Display::Inline).then_some(p);
+            }
+            let q = self.dom.nodes[p as usize].parent;
+            if q == p {
+                break;
+            }
+            p = q;
+        }
+        None
     }
 
     /// Paints one line box; returns its height.
@@ -4450,17 +4715,40 @@ impl<'r> Ctx<'_> {
         let hanging = if end == After::Break { hanging.min((used - avail).max(0.0)) } else { hanging };
         let used = used - hanging;
         let last = matches!(end, After::Break | After::BlockEnd);
-        let align = match (last, bs.align_last, bs.align) {
+        // The paragraph's direction: the block's, or (plaintext) its first letter's, or else
+        // the paragraph before's.
+        let rtl = match (bs.bidi_plaintext, self.para_rtl) {
+            (false, _) => bs.rtl,
+            (true, Some(d)) => d,
+            (true, None) => {
+                let d = line.iter().filter(|a| a.kind == Kind::Word).find_map(|a| a.text.chars().find_map(strong_rtl)).or(self.last_para_rtl).unwrap_or(bs.rtl);
+                self.para_rtl = Some(d);
+                d
+            }
+        };
+        if matches!(end, After::Break | After::BlockEnd) {
+            self.last_para_rtl = Some(rtl);
+            self.para_rtl = None;
+        }
+        let start_align = match bs.align_logical {
+            Some(start) if start != rtl => Align::Left,
+            Some(_) => Align::Right,
+            None => bs.align,
+        };
+        let start = if rtl { Align::Right } else { Align::Left };
+        let align = match (last, bs.align_last_for(rtl), start_align) {
             (true, Some(a), _) => a,
-            (true, None, Align::Justify) => Align::Left,
+            (true, None, Align::Justify) => start,
             (_, _, a) => a,
         };
         // (text-justify: none keeps a justified line at the start.)
-        let align = if align == Align::Justify && bs.justify_none { Align::Left } else { align };
+        let align = if align == Align::Justify && bs.justify_none { start } else { align };
         // Justified: the spare width goes to the spaces between words.
         let spaces = line.iter().rposition(|a| a.content() && a.kind != Kind::Space).map_or(0, |end| line[..end].iter().filter(|a| a.kind == Kind::Space).count());
         let stretch = if align == Align::Justify && spaces > 0 && avail > used { (avail - used) / spaces as f32 } else { 0.0 };
         let dx = match align {
+            // (A line too long sticks out at its end: the left, right to left.)
+            _ if rtl && used > avail => avail - used,
             Align::Left | Align::Justify => 0.0,
             Align::Center => ((avail - used) / 2.0).max(0.0),
             Align::Right => (avail - used).max(0.0),
@@ -4486,11 +4774,28 @@ impl<'r> Ctx<'_> {
             // (An inline-block's vertical-align: <length> raises it; an inline's shift has that already.)
             _ => baseline + s.shift + drop - h - if s.display == Display::Inline { 0.0 } else { s.raise },
         };
-        let mut xs = Vec::with_capacity(line.len());
+        self.line_dx = dx;
+        let mut xs = vec![0.0; line.len()];
         let mut cx = left + dx;
-        for a in &line {
-            xs.push(cx);
-            cx += a.w;
+        // Right-to-left text goes in visual order (each atom keeps its place in `line`).
+        let levels = bidi_levels(&line, rtl);
+        match &levels {
+            Some(lv) => {
+                // (Spaces hanging at a right-to-left line's end are at its left.)
+                if rtl {
+                    cx -= hanging;
+                }
+                for k in visual_order(lv) {
+                    xs[k] = cx;
+                    cx += line[k].w;
+                }
+            }
+            None => {
+                for (k, a) in line.iter().enumerate() {
+                    xs[k] = cx;
+                    cx += a.w;
+                }
+            }
         }
         // Inline box backgrounds, outermost first, under this line's content.
         let mut boxes: Vec<(usize, NodeId, usize, usize)> = Vec::new(); // (depth, node, first, last)
@@ -4505,8 +4810,16 @@ impl<'r> Ctx<'_> {
         boxes.sort_by_key(|b| b.0);
         for (_, e, i0, i1) in boxes {
             let s = self.styles[e as usize].clone();
-            let x0 = xs[i0] + if line[i0].kind == Kind::Open && line[i0].style == e { px_only(s.margin[3]) } else { 0.0 };
-            let x1 = xs[i1] + line[i1].w - if line[i1].kind == Kind::Close && line[i1].style == e { px_only(s.margin[1]) } else { 0.0 };
+            let (x0, x1) = if levels.is_some() {
+                // (Reordered: what its atoms cover.)
+                let x0 = (i0..=i1).map(|k| xs[k]).fold(f32::INFINITY, f32::min);
+                (x0, (i0..=i1).map(|k| xs[k] + line[k].w).fold(x0, f32::max))
+            } else {
+                (
+                    xs[i0] + if line[i0].kind == Kind::Open && line[i0].style == e { px_only(s.margin[3]) } else { 0.0 },
+                    xs[i1] + line[i1].w - if line[i1].kind == Kind::Close && line[i1].style == e { px_only(s.margin[1]) } else { 0.0 },
+                )
+            };
             let f = font_of(&s);
             let y0 = baseline + s.shift - self.fonts.ascent(&f) - px_only(s.padding[0]) - s.border_width[0];
             let y1 = baseline + s.shift + self.fonts.descent(&f) + px_only(s.padding[2]) + s.border_width[2];
@@ -4578,8 +4891,20 @@ impl<'r> Ctx<'_> {
                     let mut text = String::new();
                     let mut w = 0.0;
                     // (A justified line draws each word where it was put.)
-                    while i < line.len() && matches!(line[i].kind, Kind::Word | Kind::Space) && line[i].style == style && line[i].link == link && !(split_spaces && i > start && (line[i].kind == Kind::Space || line[i - 1].kind == Kind::Space)) {
-                        text.push_str(&line[i].text);
+                    // (Reordered, only plain left-to-right atoms that follow on to the right
+                    // join; one with right-to-left letters is drawn in visual order.)
+                    let mixed = |k: usize| levels.as_ref().is_some_and(|lv| lv[k] % 2 == 1 || line[k].text.chars().any(|c| strong_rtl(c) == Some(true)));
+                    while i < line.len() && matches!(line[i].kind, Kind::Word | Kind::Space) && line[i].style == style && line[i].link == link && !(split_spaces && i > start && (line[i].kind == Kind::Space || line[i - 1].kind == Kind::Space)) && (i == start || levels.is_none() || (!mixed(i) && !mixed(i - 1) && (xs[i] - xs[i - 1] - line[i - 1].w).abs() < 0.01)) {
+                        match &levels {
+                            Some(lv) if mixed(i) => {
+                                // Its neighbours' directions, for neutrals at its ends.
+                                let side = |k: Option<usize>| k.map_or(rtl, |k| lv[k] % 2 == 1);
+                                let before = side((0..i).rev().find(|&k| matches!(line[k].kind, Kind::Word | Kind::Image | Kind::Block)));
+                                let after = side((i + 1..line.len()).find(|&k| matches!(line[k].kind, Kind::Word | Kind::Image | Kind::Block)));
+                                text.push_str(&visual_word(&line[i].text, rtl, before, after));
+                            }
+                            _ => text.push_str(&line[i].text),
+                        }
                         w += line[i].w;
                         i += 1;
                     }
@@ -4627,7 +4952,7 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
         (_, Some(b)) if painted(b) => b,
         _ => NodeId::MAX,
     };
-    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], cb_hs: vec![(view_h > 0.0).then_some(view_h)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
+    let mut ctx = Ctx { styles: &all, fonts, images, pictures: Default::default(), hrefs: builder.hrefs, items: Vec::new(), links: Vec::new(), hits: Vec::new(), cache: HashMap::new(), floats: Vec::new(), cbs: vec![(0.0, 0.0, width)], cb_hs: vec![(view_h > 0.0).then_some(view_h)], layers: Vec::new(), segs: Vec::new(), pending: Vec::new(), abs: Vec::new(), scroll_areas: HashMap::new(), line_dx: 0.0, seq: 1, para_rtl: None, last_para_rtl: None, static_rtl: false, canvas_node, collapsed: HashMap::new(), baselines: Vec::new(), line_depth: 0, width_free: None, view_h, root_el: dom.find("html").unwrap_or(NodeId::MAX), avail_h: (view_h > 0.0).then_some(view_h), dom, intrinsic_memo: HashMap::new(), measure_memo: HashMap::new() };
     // The canvas takes the root's background, or else the body's.
     let background = styles.get(canvas_node as usize).map(|s| s.background).filter(|c| c.a > 0).unwrap_or(Color::rgb(255, 255, 255));
     let height = ctx.block(&root, 0.0, 0.0, width, Opts { bfc: true, ..Default::default() });
@@ -4643,8 +4968,10 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
             ctx.layers_moved(0, n);
         }
     }
-    // A sticky box stays within its parent's box.
+    // Sticky boxes in boxes that scroll: placed now, where their scroller's scroll puts them.
     let mut layers = ctx.layers;
+    sticky_in_scrollers(&mut layers, &mut ctx.items, &mut ctx.hits, &mut ctx.links, &all);
+    // A sticky box stays within its parent's box.
     for l in &mut layers {
         if let LayerKind::Sticky { parent, limit, .. } = &mut l.kind {
             if let Some(p) = ctx.hits.iter().rev().find(|h| h.node == *parent) {
@@ -4656,7 +4983,83 @@ pub fn layout(dom: &Dom, styled: &css_style::Styled, width: f32, view_h: f32, fo
     }
     let items = stack(ctx.items, &ctx.segs, &mut layers);
     layers.sort_by_key(|l| l.items.0);
-    Page { width, height, background, items, links: ctx.links, hits: ctx.hits, layers, pictures: ctx.pictures.into_inner() }
+    Page { width, height, background, items, links: ctx.links, hits: ctx.hits, layers, pictures: ctx.pictures.into_inner(), scroll_areas: ctx.scroll_areas }
+}
+
+/// Moves each sticky box inside a scrolling box to where it sticks: past the scroller's
+/// padding box edges by its insets (as content scrolls under them), but within its
+/// parent's content box. It then stays put (no longer a layer that follows the window).
+fn sticky_in_scrollers(layers: &mut Vec<Layer>, items: &mut [Item], hits: &mut [Hit], links: &mut [Link], styles: &[Style]) {
+    let content_box = |hits: &[Hit], n: NodeId, padding: bool| -> Option<(f32, f32, f32, f32)> {
+        let h = hits.iter().rev().find(|h| h.node == n)?;
+        let s = styles.get(n as usize)?;
+        let b = s.border_width;
+        let p: [f32; 4] = std::array::from_fn(|i| if padding { 0.0 } else { s.padding[i].resolve(h.w) });
+        Some((h.x + b[3] + p[3], h.y + b[0] + p[0], h.x + h.w - b[1] - p[1], h.y + h.h - b[2] - p[2]))
+    };
+    let mut k = 0;
+    while k < layers.len() {
+        let LayerKind::Sticky { top, bottom, node, scroller, sides, parent, .. } = layers[k].kind else {
+            k += 1;
+            continue;
+        };
+        if scroller == NodeId::MAX {
+            k += 1;
+            continue;
+        }
+        let l = layers.remove(k);
+        let (top, bottom, sides) = match (styles.get(node as usize), content_box(hits, scroller, true)) {
+            (Some(st), Some((x0, y0, x1, y1))) => {
+                let inset = |i: usize, len: f32| (st.inset[i] != Len::Auto).then(|| st.inset[i].resolve(len));
+                (inset(0, y1 - y0), inset(2, y1 - y0), (inset(3, x1 - x0), inset(1, x1 - x0)))
+            }
+            _ => (top, bottom, sides),
+        };
+        let (Some(view), Some(cb), Some(me)) = (content_box(hits, scroller, true), content_box(hits, parent, false), hits[l.hits.0..l.hits.1].iter().rev().find(|h| h.node == node).cloned()) else { continue };
+        // (A top inset beats a bottom one, a left one a right one, as far as the parent allows.)
+        let axis = |start: f32, len: f32, lo: Option<f32>, hi: Option<f32>, v0: f32, v1: f32, c0: f32, c1: f32| -> f32 {
+            let mut d = 0.0f32;
+            if let Some(b) = hi {
+                d = d.min(v1 - b - (start + len)).max(c0 - start).min(0.0);
+            }
+            if let Some(t) = lo {
+                let down = (v0 + t - start).max(0.0).min((c1 - (start + len)).max(0.0));
+                if down > 0.0 {
+                    d = down;
+                }
+            }
+            d
+        };
+        let dy = axis(me.y, me.h, top, bottom, view.1, view.3, cb.1, cb.3);
+        let dx = axis(me.x, me.w, sides.0, sides.1, view.0, view.2, cb.0, cb.2);
+        if dx == 0.0 && dy == 0.0 {
+            continue;
+        }
+        for it in &mut items[l.items.0..l.items.1] {
+            match it {
+                Item::Rect { x, y, .. } | Item::Text { x, y, .. } | Item::Image { x, y, .. } | Item::Clip { x, y, .. } => {
+                    *x += dx;
+                    *y += dy;
+                }
+                Item::Tiled { x, y, ox, oy, .. } => {
+                    *x += dx;
+                    *y += dy;
+                    *ox += dx;
+                    *oy += dy;
+                }
+                Item::Transform { m } => *m = mat_moved(*m, dx, dy),
+                Item::Unclip => {}
+            }
+        }
+        for h in &mut hits[l.hits.0..l.hits.1] {
+            h.x += dx;
+            h.y += dy;
+        }
+        for li in &mut links[l.links.0..l.links.1] {
+            li.x += dx;
+            li.y += dy;
+        }
+    }
 }
 
 /// Where each table cell sits: the number of columns, and for each row its cells'
@@ -4817,6 +5220,239 @@ fn spacing(s: &Style) -> (f32, f32) {
     }
 }
 
+/// Whether a letter is written right to left (Some(true)), left to right (Some(false)), or
+/// neither (None).
+fn strong_rtl(c: char) -> Option<bool> {
+    let u = c as u32;
+    if matches!(u, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF) {
+        Some(true)
+    } else if c.is_alphabetic() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A word's characters in visual order, left to right: the bidi algorithm over its
+/// clusters (a character with the marks, joiners and variation selectors after it, a flag's
+/// pair of letters), in a paragraph that's `rtl` or not, between neighbours whose direction
+/// is `before` and `after` (for neutrals at its ends).
+fn visual_word(word: &str, rtl: bool, before: bool, after: bool) -> String {
+    let mut units: Vec<String> = Vec::new();
+    let mut joining = false;
+    for c in word.chars() {
+        let u = c as u32;
+        let attach = matches!(u, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED | 0x200C | 0x200D | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
+        let flag_pair = (0x1F1E6..=0x1F1FF).contains(&u) && units.last().is_some_and(|l| {
+            let cs: Vec<char> = l.chars().collect();
+            cs.len() == 1 && (0x1F1E6..=0x1F1FF).contains(&(cs[0] as u32))
+        });
+        match units.last_mut() {
+            Some(l) if attach || joining || flag_pair => l.push(c),
+            _ => units.push(c.to_string()),
+        }
+        joining = u == 0x200D;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum T {
+        L,
+        R,
+        En,
+        N,
+    }
+    let mut types: Vec<T> = units
+        .iter()
+        .map(|un| {
+            let c = un.chars().next().unwrap_or(' ');
+            match strong_rtl(c) {
+                Some(true) => T::R,
+                Some(false) => T::L,
+                None if c.is_ascii_digit() => T::En,
+                None => T::N,
+            }
+        })
+        .collect();
+    let dir = |r: bool| if r { T::R } else { T::L };
+    let mut prev = dir(before);
+    for t in types.iter_mut() {
+        match *t {
+            T::L | T::R => prev = *t,
+            T::En if prev == T::L => *t = T::L,
+            _ => {}
+        }
+    }
+    let mut i = 0;
+    while i < types.len() {
+        if types[i] != T::N {
+            i += 1;
+            continue;
+        }
+        let j = (i..types.len()).find(|&k| types[k] != T::N).unwrap_or(types.len());
+        let strong = |t: T| if t == T::L { T::L } else { T::R };
+        let b = if i == 0 { dir(before) } else { strong(types[i - 1]) };
+        let a = if j == types.len() { dir(after) } else { strong(types[j]) };
+        let fill = if a == b { a } else { dir(rtl) };
+        for t in &mut types[i..j] {
+            *t = fill;
+        }
+        i = j;
+    }
+    let base = rtl as u8;
+    let levels: Vec<u8> = types
+        .iter()
+        .map(|t| match (t, base) {
+            (T::L, 0) => 0,
+            (T::L, _) => 2,
+            (T::R, _) => 1,
+            _ => 2,
+        })
+        .collect();
+    visual_order(&levels)
+        .into_iter()
+        .map(|k| if levels[k] % 2 == 1 { units[k].chars().map(mirrored).collect::<String>() } else { units[k].clone() })
+        .collect()
+}
+
+/// A bracket's mirror image, as drawn right to left (L4).
+fn mirrored(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        '‹' => '›',
+        '›' => '‹',
+        c => c,
+    }
+}
+
+/// The embedding level of each atom of a line (the Unicode bidirectional algorithm, simply:
+/// atoms are letters' words, numbers or neutral, with no embeddings), or None when it's all
+/// left to right.
+fn bidi_levels(line: &[Atom], rtl: bool) -> Option<Vec<u8>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum T {
+        L,
+        R,
+        En,
+        N,
+    }
+    let types: Vec<T> = line
+        .iter()
+        .map(|a| match a.kind {
+            Kind::Word => match a.text.chars().find_map(strong_rtl) {
+                Some(true) => T::R,
+                Some(false) => T::L,
+                None if a.text.chars().any(|c| c.is_ascii_digit()) => T::En,
+                None => T::N,
+            },
+            _ => T::N,
+        })
+        .collect();
+    if !rtl && !types.contains(&T::R) {
+        return None;
+    }
+    let base = rtl as u8;
+    let sos = if rtl { T::R } else { T::L };
+    // W7: a number after left-to-right letters (or at the start of a left-to-right
+    // paragraph) is left to right.
+    let mut types = types;
+    let mut prev = sos;
+    for t in types.iter_mut() {
+        match *t {
+            T::L | T::R => prev = *t,
+            T::En if prev == T::L => *t = T::L,
+            _ => {}
+        }
+    }
+    // N1, N2: neutrals between the same direction (numbers count as right to left) take it;
+    // otherwise the paragraph's.
+    let strong = |t: T| match t {
+        T::L => Some(T::L),
+        T::R | T::En => Some(T::R),
+        T::N => None,
+    };
+    let mut i = 0;
+    while i < types.len() {
+        if types[i] != T::N {
+            i += 1;
+            continue;
+        }
+        let j = (i..types.len()).find(|&k| types[k] != T::N).unwrap_or(types.len());
+        let before = if i == 0 { sos } else { strong(types[i - 1]).unwrap_or(sos) };
+        let after = if j == types.len() { sos } else { strong(types[j]).unwrap_or(sos) };
+        let fill = if before == after { before } else { sos };
+        for t in &mut types[i..j] {
+            *t = fill;
+        }
+        i = j;
+    }
+    let mut levels: Vec<u8> = types
+        .iter()
+        .map(|t| match (t, base) {
+            (T::L, 0) => 0,
+            (T::L, _) => 2,
+            (T::R, _) => 1,
+            (T::En, _) => 2,
+            (T::N, b) => b,
+        })
+        .collect();
+    // An inline box's edges go with what they're beside: its start with what follows, its
+    // end with what came before.
+    let edge = |k: usize| matches!(line[k].kind, Kind::Open | Kind::Close);
+    for k in 0..line.len() {
+        if line[k].kind == Kind::Close {
+            if let Some(p) = (0..k).rev().find(|&p| !edge(p)) {
+                levels[k] = levels[p];
+            }
+        }
+    }
+    for k in (0..line.len()).rev() {
+        if line[k].kind == Kind::Open {
+            if let Some(n) = (k + 1..line.len()).find(|&n| !edge(n)) {
+                levels[k] = levels[n];
+            }
+        }
+    }
+    // L1: spaces at the end go back to the paragraph's level.
+    for (k, a) in line.iter().enumerate().rev() {
+        match a.kind {
+            Kind::Space | Kind::Break => levels[k] = base,
+            Kind::Close | Kind::Open => {}
+            _ => break,
+        }
+    }
+    Some(levels)
+}
+
+/// The atoms' visual order, left to right (L2: each run at a level or above, from the
+/// highest level down, turned round).
+fn visual_order(levels: &[u8]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..levels.len()).collect();
+    // (Down to level 1, present or not: left-to-right text at level 2 turns round twice.)
+    let mut level = levels.iter().copied().max().unwrap_or(0);
+    while level >= 1 {
+        let mut i = 0;
+        while i < order.len() {
+            if levels[order[i]] >= level {
+                let j = (i..order.len()).find(|&k| levels[order[k]] < level).unwrap_or(order.len());
+                order[i..j].reverse();
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        level -= 1;
+    }
+    order
+}
+
 /// Puts the display list in CSS painting order (CSS 2 appendix E): in each
 /// stacking context, its background, then children with negative `z-index`,
 /// then its flow, then positioned boxes (`z-index: auto` or 0) in tree order,
@@ -4829,7 +5465,7 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
     let n = segs.len();
     // segs[n] is the page itself.
     let mut all: Vec<Seg> = segs.to_vec();
-    all.push(Seg { items: (0, items.len()), bg: 0, z: Some(0), ctx: true, wrapped: false });
+    all.push(Seg { items: (0, items.len()), bg: 0, z: Some(0), ctx: true, wrapped: false, key: 0 });
     let mut order: Vec<usize> = (0..n).collect();
     // (Outer boxes first; of two with the same items, the later one recorded, as a box is
     // recorded after those inside it.)
@@ -4909,6 +5545,8 @@ fn stack(items: Vec<Item>, segs: &[Seg], layers: &mut [Layer]) -> Vec<Item> {
             let mut list = Vec::new();
             self.gather(i, &mut list);
             let z = |c: usize| self.all[c].z.filter(|_| self.all[c].ctx).unwrap_or(0);
+            // (In the order they were met, which can differ from the order their items are in.)
+            list.sort_by_key(|&c| self.all[c].key);
             let mut neg: Vec<usize> = list.iter().copied().filter(|&c| z(c) < 0).collect();
             neg.sort_by_key(|&c| z(c));
             let mut pos: Vec<usize> = list.iter().copied().filter(|&c| z(c) > 0).collect();
@@ -5021,6 +5659,59 @@ mod tests {
         let dom = html::parse(&html);
         let styled = style::compute(&dom, &[css.to_string()], &crate::css::Env { width, height: 600.0, dark: false });
         layout(&dom, &styled, width, 600.0, &ApproxFonts, &FixedImages)
+    }
+
+    #[test]
+    fn right_to_left_text_is_reordered_and_rtl_blocks_hug_the_right() {
+        let words = |p: &Page| -> Vec<(String, f32)> {
+            let mut v: Vec<(String, f32)> = p.items.iter().filter_map(|i| match i { Item::Text { x, text, .. } if !text.trim().is_empty() => Some((text.trim().to_string(), *x)), _ => None }).collect();
+            v.sort_by(|a, b| a.1.total_cmp(&b.1));
+            v
+        };
+        // An ltr paragraph: the Hebrew words run right to left, each word's letters too.
+        let p = page("<p>ab \u{5d0}\u{5d1} \u{5d2}\u{5d3} cd</p>", "body{margin:0}p{margin:0}", 400.0);
+        let order: Vec<String> = words(&p).into_iter().map(|w| w.0).collect();
+        assert_eq!(order, ["ab", "\u{5d3}\u{5d2}", "\u{5d1}\u{5d0}", "cd"], "{order:?}");
+        // An rtl paragraph: English stays in order, but sits to the right, after "!" in logical
+        // order and so to its left.
+        let p = page(r#"<p dir=rtl>Hello world !</p><div dir=rtl><div style="width:100px;height:10px;margin-left:5px;background:#f00"></div></div>"#, "body{margin:0}p{margin:0}", 400.0);
+        let order: Vec<String> = words(&p).into_iter().map(|w| w.0).collect();
+        assert_eq!(order.first().map(String::as_str), Some("!"), "{order:?}");
+        assert!(order.join(" ").contains("Hello world"), "{order:?}");
+        let red = p.items.iter().find_map(|i| match i { Item::Rect { x, w, color, .. } if color.r == 255 && color.g == 0 => Some(x + w), _ => None }).expect("red");
+        assert_eq!(red, 400.0);
+        assert_eq!(visual_order(&[0, 1, 1, 0]), [0, 2, 1, 3]);
+        assert_eq!(visual_order(&[1, 2, 2, 1]), [3, 1, 2, 0]);
+        assert_eq!(visual_order(&[2, 2]), [0, 1]);
+    }
+
+    #[test]
+    fn positioned_inline_is_a_containing_block_and_clips_let_others_escape() {
+        // An absolutely positioned box inside a positioned span: placed against the span's
+        // fragments (first's start to last's end). One whose containing block is outside an
+        // `overflow: hidden` box isn't clipped by it.
+        let p = page(
+            r#"<div style="width:300px;margin:0">XX <span style="position:relative">abc<br>defghijk<i id=a style="position:absolute;inset:0;background:#0f0"></i></span></div>
+<div style="position:relative;height:50px"><div style="overflow:hidden;height:0"><b style="position:absolute;top:10px;width:5px;height:5px;background:#00f"></b></div></div>"#,
+            "body{margin:0}",
+            900.0,
+        );
+        let green = p.items.iter().find_map(|i| match i { Item::Rect { x, y, w, h, color, .. } if color.g == 255 && color.r == 0 => Some((*x, *y, *w, *h)), _ => None }).expect("green");
+        let span: Vec<&Hit> = p.hits.iter().filter(|h| h.w > 0.0 && p.hits.iter().filter(|o| o.node == h.node).count() == 2).collect();
+        assert!(span.len() >= 2, "{:?}", p.hits);
+        let (first, last) = (span[0], span[span.len() - 1]);
+        assert_eq!(green, (first.x, first.y, last.x + last.w - first.x, last.y + last.h - first.y));
+        // The blue box is drawn with no clip around it.
+        let blue = p.items.iter().position(|i| matches!(i, Item::Rect { color, .. } if color.b == 255 && color.r == 0 && color.g == 0)).expect("blue");
+        let mut depth = 0i32;
+        for it in &p.items[..blue] {
+            match it {
+                Item::Clip { .. } | Item::Transform { .. } => depth += 1,
+                Item::Unclip => depth -= 1,
+                _ => {}
+            }
+        }
+        assert_eq!(depth, 0);
     }
 
     #[test]

@@ -474,6 +474,10 @@ pub struct State {
     anim_seen: HashMap<NodeId, Vec<String>>,
     anim_gen: u64,
     anim_running: HashMap<(NodeId, String), Vec<u32>>,
+    /// When each CSS animation running began (on the timers' clock, in ms).
+    anim_start: HashMap<(NodeId, String), f64>,
+    /// Elements with a `scroll` event on its way.
+    scroll_events: std::collections::HashSet<NodeId>,
     /// The page's style sheets parsed, and a hash of their text, so they're
     /// parsed again only when they change.
     /// Each document's parsed sheets (the page's, and those of documents in frames), by its root.
@@ -3559,6 +3563,47 @@ fn install(i: &mut Interp, st: &S) {
         Ok(e)
     });
     i.realms[0].0.borrow_mut().set_own("__makeEvent", make);
+    // __cssAnimations(): [element, name, duration, delay, iterations, elapsed] of each CSS
+    // animation running or holding a frame (for getAnimations()).
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, _a| {
+        flush(i, &st2);
+        scan_animations(i, &st2);
+        let keyframes = {
+            let mut s = st2.borrow_mut();
+            let c = cascade_of(&mut s, ROOT, &[]);
+            c.keyframes.keys().cloned().collect::<std::collections::HashSet<String>>()
+        };
+        let mut out = Vec::new();
+        let runs = css_animations(&st2, &keyframes);
+        let fills: HashMap<(NodeId, String), bool> = with_styles(&st2, ROOT, |_dom, style| {
+            let mut m = HashMap::new();
+            for &(n, _) in &runs {
+                if let Some(a) = &style(n).animations {
+                    for one in a.each() {
+                        m.insert((n, one.name.to_string()), matches!(one.fill, "forwards" | "both"));
+                    }
+                }
+            }
+            m
+        })
+        .unwrap_or_default();
+        for (n, list) in runs {
+            for (name, d, w, count, _) in list {
+                let start = st2.borrow().anim_start.get(&(n, name.clone())).copied();
+                let elapsed = start.map_or(0.0, |t| i.now - t);
+                // (Over, and not holding its last frame: no longer one of the page's animations.)
+                let end = (w as f64 + d as f64 * count as f64) * 1000.0;
+                if count.is_finite() && elapsed >= end && !fills.get(&(n, name.clone())).copied().unwrap_or(false) {
+                    continue;
+                }
+                let el = wrap(i, &st2, n);
+                out.push(i.array(vec![el, str_val(&name), Value::Num(d as f64 * 1000.0), Value::Num(w as f64 * 1000.0), Value::Num(count as f64), Value::Num(elapsed)]));
+            }
+        }
+        Ok(i.array(out))
+    });
+    i.realms[0].0.borrow_mut().set_own("__cssAnimations", f);
 
     // EventTarget methods on nodes (and on window, below).
     // Called without a `this` (`const on = document.addEventListener; on(...)`),
@@ -5353,32 +5398,7 @@ fn install(i: &mut Interp, st: &S) {
     });
     method(i, st, &svg_graphics, "getTotalLength", move |_i, st, id, _a| Ok(Value::Num(crate::vector::total_length(&st.borrow().dom, id) as f64)));
     for (prop, which) in [("offsetWidth", 0), ("clientWidth", 2), ("scrollWidth", 4), ("offsetHeight", 1), ("clientHeight", 3), ("scrollHeight", 5)] {
-        getter(i, st, &element, prop, move |i, st, id| {
-            flush(i, st);
-            let g = geometry(st);
-            let root = st.borrow().dom.tag(id) == Some("html");
-            // The root element's client box is the viewport.
-            if root && (which == 2 || which == 3) {
-                let s = st.borrow();
-                return Ok(Value::Num(if which == 2 { s.env.width as f64 } else { s.env.height as f64 }));
-            }
-            let [_, _, w, h] = g.boxes.get(&id).copied().unwrap_or_default();
-            let v = match which {
-                0 | 2 => w,
-                1 | 3 => h,
-                4 => g.extents.get(&id).map_or(w, |e| e[0].max(w)),
-                _ => g.extents.get(&id).map_or(h, |e| e[1].max(h)),
-            };
-            // client* leave out the borders.
-            let v = if which == 2 || which == 3 {
-                let side = |p: &str| computed(st, id, p).trim_end_matches("px").parse::<f32>().unwrap_or(0.0);
-                let b = if which == 2 { side("border-left-width") + side("border-right-width") } else { side("border-top-width") + side("border-bottom-width") };
-                (v - b).max(0.0)
-            } else {
-                v
-            };
-            Ok(Value::Num(v.round() as f64))
-        });
+        getter(i, st, &element, prop, move |i, st, id| Ok(Value::Num(box_sizes(i, st, id)[which].round() as f64)));
     }
     for (prop, which) in [("offsetTop", 1), ("offsetLeft", 0)] {
         getter(i, st, &element, prop, move |i, st, id| {
@@ -5393,29 +5413,100 @@ fn install(i: &mut Interp, st: &S) {
     for (prop, side) in [("clientTop", "border-top-width"), ("clientLeft", "border-left-width")] {
         getter(i, st, &element, prop, move |_i, st, id| Ok(Value::Num(computed(st, id, side).trim_end_matches("px").parse::<f64>().unwrap_or(0.0).round())));
     }
-    for prop in ["scrollTop", "scrollLeft"] {
-        accessor(i, st, &element, prop, |_i, _st, _id| Ok(Value::Num(0.0)), |_i, _st, _id, _v| Ok(()));
+    accessor(i, st, &element, "scrollTop", |_i, st, id| Ok(Value::Num(st.borrow().dom.scroll.get(&id).map_or(0.0, |o| o.1) as f64)), |i, st, id, v| {
+        let v = i.to_number(&v)?;
+        set_scroll(i, st, id, None, Some(v));
+        Ok(())
+    });
+    accessor(i, st, &element, "scrollLeft", |_i, st, id| Ok(Value::Num(st.borrow().dom.scroll.get(&id).map_or(0.0, |o| o.0) as f64)), |i, st, id, v| {
+        let v = i.to_number(&v)?;
+        set_scroll(i, st, id, Some(v), None);
+        Ok(())
+    });
+    // scroll(x, y) / scroll({left, top}) and scrollBy, relative to where it is.
+    for (name, by) in [("scroll", false), ("scrollTo", false), ("scrollBy", true)] {
+        method(i, st, &element, name, move |i, st, id, a| {
+            let (mut left, mut top) = (None, None);
+            match a.first() {
+                Some(Value::Obj(o)) if a.len() == 1 => {
+                    let o = Value::Obj(o.clone());
+                    for (k, slot) in [("left", &mut left), ("top", &mut top)] {
+                        let v = i.get(&o, k)?;
+                        if !matches!(v, Value::Undefined) {
+                            *slot = Some(i.to_number(&v)?);
+                        }
+                    }
+                }
+                Some(x) if a.len() >= 2 => {
+                    left = Some(i.to_number(x)?);
+                    top = Some(i.to_number(&a[1])?);
+                }
+                _ => {}
+            }
+            if by {
+                let cur = st.borrow().dom.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+                left = left.map(|l| cur.0 as f64 + if l.is_finite() { l } else { 0.0 });
+                top = top.map(|t| cur.1 as f64 + if t.is_finite() { t } else { 0.0 });
+            }
+            set_scroll(i, st, id, left, top);
+            Ok(Value::Undefined)
+        });
     }
+    // scrollIntoView: each box it's in that scrolls brings it into view (`block` start by
+    // default, `inline` nearest).
+    method(i, st, &element, "scrollIntoView", |i, st, id, a| {
+        let (mut block, mut inline) = ("start".to_string(), "nearest".to_string());
+        match a.first() {
+            Some(Value::Bool(false)) => block = "end".into(),
+            Some(o @ Value::Obj(_)) => {
+                for (k, slot) in [("block", &mut block), ("inline", &mut inline)] {
+                    let v = i.get(o, k)?;
+                    if !matches!(v, Value::Undefined) {
+                        *slot = i.to_str(&v)?.to_string();
+                    }
+                }
+            }
+            _ => {}
+        }
+        flush(i, st);
+        let mut p = st.borrow().dom.parent(id);
+        while p != ROOT && (p as usize) < st.borrow().dom.nodes.len() {
+            if st.borrow().dom.tag(p).is_some() && scroller(st, p) {
+                let g = geometry(st);
+                let (Some(e), Some(c)) = (g.boxes.get(&id).copied(), g.boxes.get(&p).copied()) else { break };
+                let z = box_sizes(i, st, p);
+                let side = |k: &str| computed(st, p, k).trim_end_matches("px").parse::<f32>().unwrap_or(0.0);
+                let (cx, cy) = (c[0] + side("border-left-width"), c[1] + side("border-top-width"));
+                let cur = st.borrow().dom.scroll.get(&p).copied().unwrap_or((0.0, 0.0));
+                let to = |how: &str, at: f32, len: f32, view: f32, now: f32| -> f32 {
+                    match how {
+                        "end" => now + at + len - view,
+                        "center" => now + at + len / 2.0 - view / 2.0,
+                        "nearest" if at >= 0.0 && at + len <= view => now,
+                        "nearest" if at < 0.0 || len > view => now + at,
+                        "nearest" => now + at + len - view,
+                        _ => now + at,
+                    }
+                };
+                let top = to(&block, e[1] - cy, e[3], z[3], cur.1);
+                let left = to(&inline, e[0] - cx, e[2], z[2], cur.0);
+                set_scroll(i, st, p, Some(left as f64), Some(top as f64));
+            }
+            let q = st.borrow().dom.parent(p);
+            if q == p {
+                break;
+            }
+            p = q;
+        }
+        Ok(Value::Undefined)
+    });
     getter(i, st, &element, "offsetParent", |i, st, id| {
         flush(i, st);
         let p = offset_parent(st, id);
         Ok(wrap_opt(i, st, p))
     });
-    for name in ["scrollIntoView", "scrollTo", "scrollBy", "scroll", "setPointerCapture", "releasePointerCapture", "requestFullscreen"] {
+    for name in ["setPointerCapture", "releasePointerCapture", "requestFullscreen"] {
         method(i, st, &element, name, |_i, _st, _id, _a| Ok(Value::Undefined));
-    }
-    method(i, st, &element, "animate", |i, _st, _id, _a| {
-        let o = i.obj(Kind::Plain);
-        let p = i.promise_resolve(Value::Undefined);
-        i.set(&o, "finished", p)?;
-        let noop = i.native(|_i, _t, _a| Ok(Value::Undefined));
-        for k in ["cancel", "play", "pause", "finish", "reverse"] {
-            i.set(&o, k, noop.clone())?;
-        }
-        Ok(o)
-    });
-    for o in [&element, &document, &shadow_root] {
-        method(i, st, o, "getAnimations", |i, _st, _id, _a| Ok(i.array(Vec::new())));
     }
     // (The prelude checks attachShadow's options and hides closed roots.)
     method(i, st, &element, "attachShadow", |i, st, id, _a| {
@@ -6504,6 +6595,83 @@ const DOCUMENT_MEMBERS: &[&str] = &[
     "createComment", "createDocumentFragment", "createEvent", "importNode", "adoptNode",
 ];
 
+/// An element's sizes for scripts: offsetWidth, offsetHeight, clientWidth,
+/// clientHeight, scrollWidth, scrollHeight.
+fn box_sizes(i: &mut Interp, st: &S, id: NodeId) -> [f32; 6] {
+    flush(i, st);
+    let g = geometry(st);
+    let root = st.borrow().dom.tag(id) == Some("html");
+    let [_, _, w, h] = g.boxes.get(&id).copied().unwrap_or_default();
+    let side = |p: &str| computed(st, id, p).trim_end_matches("px").parse::<f32>().unwrap_or(0.0);
+    let (bx, by) = (side("border-left-width") + side("border-right-width"), side("border-top-width") + side("border-bottom-width"));
+    // The root element's client box is the viewport.
+    let (cw, ch) = if root {
+        let s = st.borrow();
+        (s.env.width, s.env.height)
+    } else {
+        ((w - bx).max(0.0), (h - by).max(0.0))
+    };
+    // The scroll area: the padding box and what overflows it (plus the end padding),
+    // measured from the padding box's corner.
+    let (sw, sh) = match (g.areas.get(&id), g.extents.get(&id)) {
+        (Some(a), _) if !root => (a[0].max(cw), a[1].max(ch)),
+        (_, Some(e)) if !root => ((e[0] - side("border-left-width") + side("padding-right")).max(cw), (e[1] - side("border-top-width") + side("padding-bottom")).max(ch)),
+        (_, Some(e)) => (e[0].max(w), e[1].max(h)),
+        _ => (cw.max(w - bx), ch.max(h - by)),
+    };
+    [w, h, cw, ch, sw, sh]
+}
+
+/// Whether scripts can scroll an element: it's rendered and clips its overflow
+/// (not with `overflow: clip`).
+fn scroller(st: &S, id: NodeId) -> bool {
+    with_styles(st, id, |dom, style| {
+        (id as usize) < dom.nodes.len() && {
+            let s = style(id);
+            s.display != style::Display::None && s.overflow_clip && s.overflow_xy != [2, 2]
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Scrolls an element to (left, top), each kept within how far it can go (unchanged
+/// when not given); if it moved, a `scroll` event follows (one per element at a time).
+fn set_scroll(i: &mut Interp, st: &S, id: NodeId, left: Option<f64>, top: Option<f64>) {
+    if !scroller(st, id) {
+        return;
+    }
+    let z = box_sizes(i, st, id);
+    let (mx, my) = ((z[4] - z[2]).max(0.0), (z[5] - z[3]).max(0.0));
+    let cur = st.borrow().dom.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+    let fit = |v: Option<f64>, now: f32, max: f32| v.map_or(now, |v| if v.is_finite() { (v as f32).clamp(0.0, max) } else { 0.0 });
+    let to = (fit(left, cur.0, mx), fit(top, cur.1, my));
+    if to == cur {
+        return;
+    }
+    let queue = {
+        let mut s = st.borrow_mut();
+        if to == (0.0, 0.0) {
+            s.dom.scroll.remove(&id);
+        } else {
+            s.dom.scroll.insert(id, to);
+        }
+        s.generation += 1;
+        s.scroll_events.insert(id)
+    };
+    if queue {
+        let st2 = st.clone();
+        let f = i.native(move |i, _t, _a| {
+            st2.borrow_mut().scroll_events.remove(&id);
+            if connected(&st2.borrow().dom, id) {
+                let ev = make_event(i, &st2, "scroll", false, false);
+                dispatch(i, &st2, id, &ev);
+            }
+            Ok(Value::Undefined)
+        });
+        i.add_timer(f, 0.0, Vec::new(), false);
+    }
+}
+
 /// Where everything was laid out, for scripts: each node's border box (x, y,
 /// width, height; an inline element's spans its pieces) and how far its
 /// content reaches (scrollWidth and scrollHeight).
@@ -6512,6 +6680,8 @@ struct Geometry {
     generation: u64,
     boxes: HashMap<NodeId, [f32; 4]>,
     extents: HashMap<NodeId, [f32; 2]>,
+    /// For boxes that clip their overflow, the area scripts can scroll them through.
+    areas: HashMap<NodeId, [f32; 2]>,
 }
 
 /// The layout scripts see: made again when the document has changed since,
@@ -6566,6 +6736,11 @@ fn geometry(st: &S) -> Rc<Geometry> {
         }
     }
     let mut g = Geometry { generation: s.generation, ..Default::default() };
+    for (&n, &(w, h)) in &page.scroll_areas {
+        if let Some(&n) = snap.map.get(n as usize) {
+            g.areas.insert(n, [w, h]);
+        }
+    }
     for (&n, b) in &inner {
         if !own.contains_key(&n) {
             g.boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
@@ -6575,6 +6750,13 @@ fn geometry(st: &S) -> Rc<Geometry> {
         g.boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
         if let Some(c) = inner.get(&n) {
             g.extents.insert(n, [c[2] - b[0], c[3] - b[1]]);
+        }
+    }
+    // (A scrolled box's content was drawn moved up and left: how far it reaches doesn't change.)
+    for (n, (sx, sy)) in &s.dom.scroll {
+        if let Some(e) = g.extents.get_mut(n) {
+            e[0] += sx;
+            e[1] += sy;
         }
     }
     drop(s);
@@ -7051,37 +7233,7 @@ fn scan_animations(i: &mut Interp, st: &S) {
     if keyframes.is_empty() && st.borrow().anim_seen.is_empty() {
         return;
     }
-    // (name, duration, delay, iterations) of each running animation.
-    type Runs = Vec<(NodeId, Vec<(String, f32, f32, f32)>)>;
-    let now: Runs = if keyframes.is_empty() {
-        Vec::new()
-    } else {
-        with_styles(st, ROOT, |dom, style| {
-            let mut out = Vec::new();
-            let mut stack = vec![ROOT];
-            while let Some(n) = stack.pop() {
-                if n != ROOT {
-                    let s = style(n);
-                    if s.display == style::Display::None {
-                        continue;
-                    }
-                    if let Some(a) = &s.animations {
-                        let runs: Vec<_> = a.each().into_iter().filter(|a| !a.paused && keyframes.contains(a.name)).map(|a| (a.name.to_string(), a.duration, a.delay, a.count)).collect();
-                        if !runs.is_empty() {
-                            out.push((n, runs));
-                        }
-                    }
-                }
-                for &c in dom.children(n).iter().rev() {
-                    if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
-                        stack.push(c);
-                    }
-                }
-            }
-            out
-        })
-        .unwrap_or_default()
-    };
+    let now = css_animations(st, &keyframes);
     let prev = std::mem::take(&mut st.borrow_mut().anim_seen);
     // Gone: cancelled, if not over.
     for (n, names) in &prev {
@@ -7089,6 +7241,7 @@ fn scan_animations(i: &mut Interp, st: &S) {
             if now.iter().any(|(m, runs)| m == n && runs.iter().any(|r| &r.0 == name)) {
                 continue;
             }
+            st.borrow_mut().anim_start.remove(&(*n, name.clone()));
             let running = st.borrow_mut().anim_running.remove(&(*n, name.clone()));
             if let Some(ids) = running {
                 let before = i.timers.len();
@@ -7100,8 +7253,10 @@ fn scan_animations(i: &mut Interp, st: &S) {
         }
     }
     for (n, runs) in &now {
-        for (name, d, w, count) in runs {
-            if prev.get(n).is_some_and(|p| p.contains(name)) {
+        for (name, d, w, count, paused) in runs {
+            // (One paused before it ever ran starts when it's let run; pausing one under way
+            // doesn't restart it.)
+            if *paused || prev.get(n).is_some_and(|p| p.contains(name)) {
                 continue;
             }
             let mut events = vec![("animationstart", w.max(0.0), (-w).max(0.0))];
@@ -7124,12 +7279,54 @@ fn scan_animations(i: &mut Interp, st: &S) {
                 ids.push(i.add_timer(f, at as f64 * 1000.0, Vec::new(), false));
             }
             st.borrow_mut().anim_running.insert((*n, name.clone()), ids);
+            st.borrow_mut().anim_start.insert((*n, name.clone()), i.now);
         }
     }
-    st.borrow_mut().anim_seen = now.into_iter().map(|(n, runs)| (n, runs.into_iter().map(|r| r.0).collect())).collect();
+    st.borrow_mut().anim_seen = now
+        .into_iter()
+        .map(|(n, runs)| {
+            let names = runs.into_iter().filter(|r| !r.4 || prev.get(&n).is_some_and(|p| p.contains(&r.0))).map(|r| r.0).collect();
+            (n, names)
+        })
+        .collect();
 }
 
 /// Dispatches an animation event on an element (if it's still in the document).
+/// (name, duration, delay, iterations, paused) of each CSS animation, by element.
+type Runs = Vec<(NodeId, Vec<(String, f32, f32, f32, bool)>)>;
+
+/// The CSS animations (of those named in `keyframes`), running or paused, in document order.
+fn css_animations(st: &S, keyframes: &std::collections::HashSet<String>) -> Runs {
+    if keyframes.is_empty() {
+        return Vec::new();
+    }
+    with_styles(st, ROOT, |dom, style| {
+        let mut out = Vec::new();
+        let mut stack = vec![ROOT];
+        while let Some(n) = stack.pop() {
+            if n != ROOT {
+                let s = style(n);
+                if s.display == style::Display::None {
+                    continue;
+                }
+                if let Some(a) = &s.animations {
+                    let runs: Vec<_> = a.each().into_iter().filter(|a| keyframes.contains(a.name)).map(|a| (a.name.to_string(), a.duration, a.delay, a.count, a.paused)).collect();
+                    if !runs.is_empty() {
+                        out.push((n, runs));
+                    }
+                }
+            }
+            for &c in dom.children(n).iter().rev() {
+                if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
+                    stack.push(c);
+                }
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
 fn animation_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, name: &str, elapsed: f32) {
     if !connected(&st.borrow().dom, n) {
         return;
@@ -7327,7 +7524,13 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
         style::Family::Mono => "monospace".into(),
         style::Family::Sans => "sans-serif".into(),
     };
-    let overflow = || (if st.overflow_clip { "hidden" } else { "visible" }).to_string();
+    let word = |k: u8| ["visible", "hidden", "clip", "scroll", "auto"][k.min(4) as usize];
+    let overflow = || match prop {
+        "overflow-x" => word(st.overflow_xy[0]).to_string(),
+        "overflow-y" => word(st.overflow_xy[1]).to_string(),
+        _ if st.overflow_xy[0] == st.overflow_xy[1] => word(st.overflow_xy[0]).to_string(),
+        _ => format!("{} {}", word(st.overflow_xy[0]), word(st.overflow_xy[1])),
+    };
     let transform = || match (&st.xform, st.translate) {
         (Some(ops), _) => {
             let m = crate::layout::ops_matrix(ops, 0.0, 0.0);
@@ -7355,7 +7558,12 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
         "letter-spacing" => "normal".into(),
         "word-spacing" => len(st.word_spacing, "0px"),
         "text-indent" => len(st.indent, "0px"),
-        "text-align" => format!("{:?}", st.align).to_ascii_lowercase().replace("left", "start"),
+        "text-align" => match st.align_logical {
+            Some(true) => "start".into(),
+            Some(false) => "end".into(),
+            None => format!("{:?}", st.align).to_ascii_lowercase(),
+        },
+        "direction" => if st.rtl { "rtl" } else { "ltr" }.into(),
         "text-transform" => match st.transform {
             style::Transform::None => "none",
             style::Transform::Upper => "uppercase",
@@ -7380,7 +7588,6 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
         "overflow-wrap" | "word-wrap" => (if st.wrap_anywhere { "anywhere" } else if st.break_words { "break-word" } else { "normal" }).into(),
         "vertical-align" => format!("{:?}", st.valign).to_ascii_lowercase().replace("texttop", "text-top").replace("textbottom", "text-bottom"),
         "list-style-type" => format!("{:?}", st.list).to_ascii_lowercase(),
-        "direction" => "ltr".into(),
         "writing-mode" => "horizontal-tb".into(),
         "position" => match st.position {
             Position::Static => "static",
@@ -7669,6 +7876,8 @@ impl Runtime {
             anim_seen: HashMap::new(),
             anim_gen: 0,
             anim_running: HashMap::new(),
+            anim_start: HashMap::new(),
+            scroll_events: Default::default(),
             cascade: HashMap::new(),
             selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
@@ -8183,7 +8392,7 @@ impl Runtime {
 /// and the (copy, original) pairs of its canvases.
 fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
     {
-        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default(), shadow: Default::default() };
+        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default(), shadow: Default::default(), scroll: Default::default() };
         let mut map = vec![ROOT];
         // Interaction states, marked on the copy for `:hover`, `:focus`, `:focus-within` and `:target`.
         let mut marks: HashMap<NodeId, Vec<&'static str>> = HashMap::new();
@@ -8287,6 +8496,9 @@ fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
             }
             if let Some(l) = c.src.live.get(&sid) {
                 dst.live.insert(id, l.clone());
+            }
+            if let Some(&o) = c.src.scroll.get(&sid) {
+                dst.scroll.insert(id, o);
             }
             if c.src.tag(sid) == Some("canvas") {
                 c.canvases.push((id, sid));

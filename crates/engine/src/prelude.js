@@ -5686,14 +5686,41 @@
       return a
     }
     const relevant = a => a.effect && a.effect.target && a.playState !== 'idle'
+    // CSS animations: one CSSAnimation per element and animation name, from when a script
+    // first asks (in document order, before those scripts made).
+    const cssAnimations = g.__cssAnimations; delete g.__cssAnimations
+    const cssNames = new WeakMap(), cssMade = new WeakMap()
+    class CSSAnimation extends Animation {
+      get animationName() { return cssNames.get(this) }
+    }
+    g.CSSAnimation = CSSAnimation
+    const css = () => {
+      const out = []
+      for (const [el, name, duration, delay, iterations, elapsed] of cssAnimations()) {
+        let m = cssMade.get(el)
+        if (!m) cssMade.set(el, m = new Map())
+        let a = m.get(name)
+        if (!a) {
+          a = new CSSAnimation(new KeyframeEffect(el, null, { duration, delay, iterations }), timeline)
+          cssNames.set(a, name)
+          a.play()
+          a.startTime = timeline.currentTime - elapsed
+          m.set(name, a)
+        }
+        if (a.playState !== 'idle') out.push(a)
+      }
+      return out
+    }
     Object.defineProperty(g.Element.prototype, 'animate', { configurable: true, writable: true, value: animate })
     Object.defineProperty(g.Element.prototype, 'getAnimations', { configurable: true, writable: true, value: function getAnimations(o) {
       const sub = !!(o && o.subtree)
-      return [...live].filter(a => relevant(a) && (a.effect.target === this || (sub && this.contains(a.effect.target))))
+      const mine = a => a.effect.target === this || (sub && this.contains(a.effect.target))
+      return [...css().filter(mine), ...[...live].filter(a => relevant(a) && !(a instanceof CSSAnimation) && mine(a))]
     } })
     for (const P of [g.Document.prototype, g.ShadowRoot && g.ShadowRoot.prototype].filter(Boolean)) {
       Object.defineProperty(P, 'getAnimations', { configurable: true, writable: true, value: function getAnimations() {
-        return [...live].filter(a => relevant(a) && a.effect.target.isConnected && (P !== g.Document.prototype ? this.contains(a.effect.target) : a.effect.target.ownerDocument === this))
+        const mine = a => a.effect.target.isConnected && (P !== g.Document.prototype ? this.contains(a.effect.target) : a.effect.target.ownerDocument === this)
+        return [...css().filter(mine), ...[...live].filter(a => relevant(a) && !(a instanceof CSSAnimation) && mine(a))]
       } })
     }
   }

@@ -359,17 +359,19 @@ pub fn draw(page: &Page, width: u32, height: u32, fonts: &dyn Fonts, images: &Ha
                 }
             }
             Item::Tiled { x, y, w, h, radius, src, ox, oy, tw, th, sx, sy } => {
-                let shape = Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius };
+                // (On the pixel grid like a box, the tiles moved with it.)
+                let shape = snapped(*x, y + dy, *w, *h, *radius);
+                let (ox, oy) = if *radius > 0.0 { (*ox, oy + dy) } else { (ox + shape.x - x, oy + dy + shape.y - (y + dy)) };
                 if let Some(b) = images.get(src) {
-                    cv.tiled(shape, b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
+                    cv.tiled(shape, b, (ox, oy), (*tw, *th), (*sx, *sy), &clips);
                 } else if let Some(p) = page.pictures.get(src) {
                     let img = crate::canvas::Image { width: p.width, height: p.height, rgba: p.pixels.clone() };
                     let b = Bitmap { width: p.width, height: p.height, rgba: img.straight() };
-                    cv.tiled(shape, &b, (*ox, oy + dy), (*tw, *th), (*sx, *sy), &clips);
+                    cv.tiled(shape, &b, (ox, oy), (*tw, *th), (*sx, *sy), &clips);
                 }
             }
             Item::Clip { x, y, w, h, radius } => {
-                clips.push(Shape { x: *x, y: y + dy, w: *w, h: *h, r: *radius });
+                clips.push(snapped(*x, y + dy, *w, *h, *radius));
                 frames.push(false);
             }
             Item::Transform { m } => {

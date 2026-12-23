@@ -1094,3 +1094,36 @@ console.log(log.join(' | '))
         r#"open | 1 |  | <template shadowrootmode="open" shadowrootserializable="" shadowrootclonable=""><b>in</b><slot></slot></template><i>out</i> | x | <span></span> | 1 | y | <b>in</b><slot></slot> | NotSupportedError | true | true"#
     );
 }
+
+#[test]
+fn elements_scroll_and_sticky_boxes_stick_in_them() {
+    // scrollTop/scrollLeft (kept within the scroll area: padding past in-flow content only,
+    // the <p>'s margin collapsing through its parent),
+    // scrollBy, scrollIntoView, one async non-bubbling scroll event; boxes that don't scroll
+    // stay at 0. A sticky box sticks to the top of its scroller, within its parent.
+    let mut rt = page(r#"<body style="margin:0"><div id=box style="height:100px;width:100px;overflow:auto;border:5px solid;padding:10px">
+<div style="height:300px;width:250px"><p id=t style="margin:150px 0 0;height:20px">t</p></div><div id=abs style="position:absolute;top:2000px;height:5px;width:5px"></div></div>
+<div id=vis style="height:50px"><div style="height:200px"></div></div><div id=clip style="overflow:clip;height:50px"><div style="height:200px"></div></div>
+<div id=sc style="overflow:hidden;height:100px"><div style="height:400px"><div style="height:50px"></div><div id=st style="position:sticky;top:10px;height:20px"></div></div></div>
+<script>
+const log = []
+box.addEventListener('scroll', e => log.push('scroll ' + e.bubbles + ' ' + box.scrollTop))
+document.addEventListener('scroll', () => log.push('doc'))
+box.scrollTop = 1000
+log.push(box.scrollTop, box.scrollHeight, box.clientHeight)
+box.scrollBy(0, -50); box.scrollLeft = 30
+log.push(box.scrollTop, box.scrollLeft)
+box.scrollTo({ top: 0 }); t.scrollIntoView()
+log.push('into ' + box.scrollTop)
+vis.scrollTop = 20; clip.scrollTop = 20
+log.push(vis.scrollTop, clip.scrollTop)
+const y0 = st.getBoundingClientRect().top - sc.getBoundingClientRect().top
+sc.scrollTop = 200
+log.push('sticky ' + y0 + ' ' + (st.getBoundingClientRect().top - sc.getBoundingClientRect().top))
+setTimeout(() => console.log(log.join(', ')), 10)
+</script>"#);
+    rt.tick();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    rt.tick();
+    assert_eq!(console(&mut rt), "350, 470, 120, 300, 30, into 160, 0, 0, sticky 50 10, scroll false 160");
+}

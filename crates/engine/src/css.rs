@@ -30,6 +30,53 @@ pub struct Keyframes {
 
 impl Keyframes {
     /// The declarations of the keyframes at `at` (0 or 1), later ones winning.
+    /// Each property the keyframes set, at `at`: (name, the value at the keyframe at or
+    /// before it, the one at or after it, how far between them). A property set on only
+    /// one side holds that value, unless `own` gives the element's value (the 0% or 100%
+    /// one when no keyframe there sets it). `ease` eases the way between (given the
+    /// earlier keyframe's own `animation-timing-function`, if it has one).
+    pub fn between(&self, at: f32, ease: impl Fn(Option<&str>, f32) -> f32, own: impl Fn(&str) -> Option<String>) -> Vec<(String, String, String, f32)> {
+        let mut names: Vec<&str> = Vec::new();
+        for (_, decls) in &self.frames {
+            for d in decls {
+                if !names.contains(&d.name.as_str()) {
+                    names.push(&d.name);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for name in names {
+            if name == "animation-timing-function" {
+                continue;
+            }
+            let mut lo: Option<(f32, &str)> = None;
+            let mut hi: Option<(f32, &str)> = None;
+            let mut timing: Option<&str> = None;
+            for (k, decls) in &self.frames {
+                let Some(d) = decls.iter().rev().find(|d| d.name == name) else { continue };
+                if *k <= at + 1e-6 && lo.is_none_or(|(o, _)| *k >= o) {
+                    lo = Some((*k, &d.value));
+                    timing = decls.iter().rev().find(|d| d.name == "animation-timing-function").map(|d| d.value.as_str());
+                }
+                if *k >= at - 1e-6 && hi.is_none_or(|(o, _)| *k < o) {
+                    hi = Some((*k, &d.value));
+                }
+            }
+            let base = own(name);
+            let (l, h) = match (lo, hi, &base) {
+                (Some(l), Some(h), _) => ((l.0, l.1.to_string()), (h.0, h.1.to_string())),
+                (Some(l), None, Some(b)) => ((l.0, l.1.to_string()), (1.0, b.clone())),
+                (None, Some(h), Some(b)) => ((0.0, b.clone()), (h.0, h.1.to_string())),
+                (Some(l), None, None) => ((l.0, l.1.to_string()), (l.0, l.1.to_string())),
+                (None, Some(h), None) => ((h.0, h.1.to_string()), (h.0, h.1.to_string())),
+                _ => continue,
+            };
+            let t = if h.0 - l.0 > 1e-6 { ease(timing, (at - l.0) / (h.0 - l.0)) } else { 0.0 };
+            out.push((name.to_string(), l.1, h.1, t));
+        }
+        out
+    }
+
     pub fn at(&self, at: f32) -> Vec<&Decl> {
         let mut out: Vec<&Decl> = Vec::new();
         for (_, decls) in self.frames.iter().filter(|(k, _)| (k - at).abs() < 1e-6) {

@@ -86,7 +86,8 @@ fn relative(u: &str, r: &Rel) -> f64 {
     match u {
         "em" | "ic" | "lh" => r.em * if u == "lh" { 1.2 } else { 1.0 },
         "rem" | "ric" | "rlh" => r.rem * if u == "rlh" { 1.2 } else { 1.0 },
-        "ex" | "ch" | "cap" => r.em * 0.5,
+        "ch" => r.em * crate::style::font_unit_ems().0 as f64,
+        "ex" | "cap" => r.em * crate::style::font_unit_ems().1 as f64,
         "rex" | "rch" | "rcap" => r.rem * 0.5,
         u if u.ends_with('w') || u.ends_with('i') => vw,
         u if u.ends_with('h') || u.ends_with('b') => vh,
