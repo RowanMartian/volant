@@ -408,6 +408,8 @@ struct Ctx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
     env_count: u32,
+    /// How many scopes there were around it.
+    scopes: usize,
     /// Operand stack values held by enclosing statements, outside and inside this one.
     pins_outside: u32,
     pins_inside: u32,
@@ -1715,9 +1717,13 @@ impl Compiler {
         }
         if let Some(f) = finally {
             // The finally block runs outside this try (its own jumps go further out).
+            // Nor does it see the names declared where the jump is.
+            let outside = self.st().ctxs[k].scopes;
+            let hidden = self.st().scopes.split_off(outside);
             let saved: Vec<Ctx> = self.st().ctxs.drain(k..).collect();
             let r = self.block(&f);
             self.st().ctxs.extend(saved);
+            self.st().scopes.extend(hidden);
             r?;
         }
         Ok(())
@@ -1725,8 +1731,8 @@ impl Compiler {
 
     fn push_ctx(&mut self, kind: CtxKind, labels: Vec<Rc<str>>) {
         let st = self.st();
-        let (env_count, pins) = (st.env_count, st.pins);
-        st.ctxs.push(Ctx { kind, labels, breaks: Vec::new(), continues: Vec::new(), env_count, pins_outside: pins, pins_inside: pins });
+        let (env_count, pins, scopes) = (st.env_count, st.pins, st.scopes.len());
+        st.ctxs.push(Ctx { kind, labels, breaks: Vec::new(), continues: Vec::new(), env_count, scopes, pins_outside: pins, pins_inside: pins });
     }
 
     fn patch_continues(&mut self, to: u32) {

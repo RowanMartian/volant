@@ -31,6 +31,7 @@ pub mod promise;
 pub mod proxy;
 pub mod regex;
 pub mod regexp;
+pub mod serial;
 pub mod table;
 pub mod typed;
 pub mod tz;

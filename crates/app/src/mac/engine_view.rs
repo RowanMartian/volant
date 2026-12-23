@@ -111,6 +111,8 @@ struct Live {
 const LIVE_PARKED: usize = 2;
 
 struct Canard {
+    /// The session it came from.
+    serial: u64,
     /// The tab's address it belongs to.
     url: String,
     snap: Snapshot,
@@ -130,7 +132,14 @@ enum Cmd {
     Choose(u32, usize),
     Type(String),
     Key(&'static str),
-    Width(f32, bool),
+    /// The window's width and height, and whether it's dark.
+    Size(f32, f32, bool),
+    /// The page was scrolled to here, in a window this tall.
+    Scroll(f32, f32),
+    /// The page's network has something for it.
+    Wake,
+    /// The page is gone.
+    Close,
     /// Runs JavaScript in the page (for tests).
     Eval(String),
 }
@@ -141,6 +150,38 @@ struct Session {
     url: String,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        // (Its network threads can hold on to the channel, so closing it wouldn't be heard.)
+        let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+/// The room Canard's pages have: the content area's width and height.
+fn room(b: &Browser) -> (f32, f32) {
+    let s = b.ui.content.bounds().size;
+    (s.width as f32, s.height.max(1.0) as f32)
+}
+
+/// Tells the page in front where it's scrolled to, once for the scrolling of a moment.
+fn tell_scroll() {
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    if TOLD.swap(true, SeqCst) {
+        return;
+    }
+    super::later(|| {
+        TOLD.store(false, SeqCst);
+        super::try_with(|b| {
+            let Ok(e) = b.engine.0.try_borrow() else { return };
+            if let (Some(s), Some(v)) = (&e.session, &e.scroll) {
+                let r = v.contentView().bounds();
+                let _ = s.tx.send(Cmd::Scroll(r.origin.y as f32, r.size.height as f32));
+            }
+        });
+    });
+}
+
 /// Page requests (scripts, style sheets, fetch) over Volant's own HTTP.
 ///
 /// `own` is the tab when the session shows one of Volant's own pages (it was opened
@@ -148,7 +189,87 @@ struct Session {
 /// A web page's session never can, so no site frames, fetches or messages them.
 #[derive(Clone, Copy)]
 struct NetHost {
+    tab: TabId,
     own: Option<TabId>,
+}
+
+/// Ads and trackers never leave the browser (as with uBlock Origin, the page sees a failed request).
+fn blocked(req: &script::Request) -> bool {
+    req.initiator.filter(|_| !req.navigation).is_some_and(|page| super::blocking::blocks(req.url, page, req.dest))
+}
+
+/// How `req` goes out: as Volant, with its cookies' context.
+fn net_options(req: &script::Request) -> volant_core::http::Options {
+    let mut opts = super::net::options();
+    opts.user_agent = PAGE_UA.into();
+    opts.limit = 16 << 20;
+    opts.deadline = std::time::Duration::from_secs(20);
+    opts.method = req.method.to_string();
+    opts.body = req.body.map(<[u8]>::to_vec);
+    opts.headers = req.headers.to_vec();
+    opts.cookie_context = if req.navigation {
+        volant_core::cookies::Context::navigation_from(req.initiator, req.method)
+    } else {
+        match req.initiator {
+            Some(page) => volant_core::cookies::Context::subresource(page, req.method),
+            None => volant_core::cookies::Context::first_party(),
+        }
+    };
+    opts
+}
+
+fn reply_of(r: volant_core::http::Response) -> script::Reply {
+    let content_type = r.header("content-type").unwrap_or("").to_string();
+    script::Reply { status: r.status, content_type, body: r.body, url: r.url, headers: r.headers }
+}
+
+/// The network for a page's scripts while they go on running.
+impl script::Net for NetHost {
+    fn request(&self, req: &script::Request) -> Option<script::Reply> {
+        script::Host::request(self, req)
+    }
+    fn stream(&self, req: &script::Request, sink: &mut dyn FnMut(script::Part) -> bool) -> bool {
+        // GETs come whole, through the cache; event streams and answers to anything sent, as they arrive.
+        let events = req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.contains("text/event-stream"));
+        if (req.method == "GET" && !events) || !req.url.starts_with("http") {
+            let Some(mut r) = script::Host::request(self, req) else { return false };
+            let body = std::mem::take(&mut r.body);
+            if sink(script::Part::Head(r)) {
+                sink(script::Part::Data(body));
+            }
+            return true;
+        }
+        if blocked(req) {
+            return false;
+        }
+        let mut opts = net_options(req);
+        // (An answer may take a while to start: a big upload, a model thinking.)
+        opts.deadline = std::time::Duration::from_secs(300);
+        super::net::stream(req.url, &opts, req.credentials, &mut |p| match p {
+            volant_core::http::Part::Head(r) => sink(script::Part::Head(reply_of(r))),
+            volant_core::http::Part::Data(d) => sink(script::Part::Data(d)),
+        })
+        .is_ok()
+    }
+    fn socket(
+        &self,
+        url: &str,
+        page: &str,
+        protocols: &[String],
+        commands: std::sync::mpsc::Receiver<volant_core::ws::Command>,
+        again: std::sync::mpsc::Sender<volant_core::ws::Command>,
+        tell: &mut dyn FnMut(volant_core::ws::Event) -> bool,
+    ) {
+        let Some(u) = volant_core::http::Url::parse(url).filter(|_| !super::blocking::blocks_socket(url, page)) else {
+            tell(volant_core::ws::Event::Closed(1006, String::new(), false));
+            return;
+        };
+        let mut opts = super::net::options();
+        opts.user_agent = PAGE_UA.into();
+        opts.cookie_context = volant_core::cookies::Context::subresource(page, "GET");
+        let jar = super::net::cookie_jar().map(|j| j as &dyn volant_core::http::CookieStore);
+        volant_core::ws::run(&super::net::NwTransport, &u, &script::origin_of(page), protocols, &opts, jar, commands, again, tell);
+    }
 }
 
 /// What the content blocker does on a page before it runs: its scripts
@@ -204,30 +325,18 @@ impl script::Host for NetHost {
         if !(req.url.starts_with("https://") || req.url.starts_with("http://")) {
             return None;
         }
-        // Ads and trackers never leave the browser (as with uBlock Origin, the page sees a failed request).
-        if let Some(page) = req.initiator.filter(|_| !req.navigation) {
-            if super::blocking::blocks(req.url, page, req.dest) {
-                return None;
-            }
+        if blocked(req) {
+            return None;
         }
-        let mut opts = super::net::options();
-        opts.user_agent = PAGE_UA.into();
-        opts.limit = 16 << 20;
-        opts.deadline = std::time::Duration::from_secs(20);
-        opts.method = req.method.to_string();
-        opts.body = req.body.map(<[u8]>::to_vec);
-        opts.headers = req.headers.to_vec();
-        opts.cookie_context = if req.navigation {
-            volant_core::cookies::Context::navigation_from(req.initiator, req.method)
-        } else {
-            match req.initiator {
-                Some(page) => volant_core::cookies::Context::subresource(page, req.method),
-                None => volant_core::cookies::Context::first_party(),
-            }
-        };
+        let opts = net_options(req);
         let r = if req.credentials { super::net::send(req.url, &opts) } else { super::net::send_anonymous(req.url, &opts) }.ok()?;
-        let content_type = r.header("content-type").unwrap_or("").to_string();
-        Some(script::Reply { status: r.status, content_type, body: r.body, url: r.url, headers: r.headers })
+        Some(reply_of(r))
+    }
+    fn net(&self) -> Option<std::sync::Arc<dyn script::Net>> {
+        Some(std::sync::Arc::new(*self))
+    }
+    fn site_data(&self, origin: &str, session: bool) -> Option<script::Site> {
+        Some(super::sitedata::site(origin, self.tab, session))
     }
     fn cookie(&self, url: &str) -> Option<String> {
         let u = volant_core::http::Url::parse(url)?;
@@ -1084,7 +1193,7 @@ pub fn sync(b: &Browser) {
         let resumed = adopt(&mut e, tab) && e.session.is_some();
         if !resumed {
             if let Some(url) = e.trail.get(e.at).cloned() {
-                start_session(&mut e, tab, Navigation::get(url), b.ui.content.bounds().size.width as f32, theme::is_dark(b.mtm), false);
+                start_session(&mut e, tab, Navigation::get(url), room(b), theme::is_dark(b.mtm), false);
             }
         }
     }
@@ -1121,6 +1230,7 @@ pub fn sync(b: &Browser) {
         clip.setPostsBoundsChangedNotifications(true);
         let redraw = view.clone();
         let block = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            tell_scroll();
             if redraw.ivars().page.borrow().as_ref().map(|p| !p.layers.is_empty()).unwrap_or(false) {
                 redraw.setNeedsDisplayInRect(redraw.visibleRect());
             }
@@ -1162,7 +1272,7 @@ pub fn sync(b: &Browser) {
         };
         if simple {
             if let Some(s) = &e.session {
-                let _ = s.tx.send(Cmd::Width(width as f32, dark));
+                let _ = s.tx.send(Cmd::Size(width as f32, (cb.size.height - top).max(1.0) as f32, dark));
             }
         }
         let wanted = images.wanted.into_inner();
@@ -1341,6 +1451,11 @@ pub fn probe(b: &Browser) -> (usize, usize, usize) {
     (layers, fonts, live)
 }
 
+/// How far down the shown page is scrolled.
+pub fn scrolled(b: &Browser) -> f64 {
+    b.engine.0.try_borrow().ok().and_then(|e| e.scroll.as_ref().map(|s| s.contentView().bounds().origin.y)).unwrap_or(0.0)
+}
+
 /// Scrolls the shown page to `y`, as the scroll wheel would.
 pub fn scroll_to(b: &Browser, y: f64) {
     let Ok(e) = b.engine.0.try_borrow() else { return };
@@ -1398,7 +1513,7 @@ pub fn open(b: &mut Browser, nav: Navigation) {
         e.trail.truncate(keep);
         e.trail.push(nav.url.clone());
         e.at = e.trail.len() - 1;
-        start_session(&mut e, tab, nav.clone(), b.ui.content.bounds().size.width as f32, theme::is_dark(b.mtm), judge);
+        start_session(&mut e, tab, nav.clone(), room(b), theme::is_dark(b.mtm), judge);
     }
     if let Some(t) = b.tabs.get_mut(tab) {
         t.url = nav.url;
@@ -1432,7 +1547,7 @@ pub fn travel(b: &mut Browser, step: i32) -> bool {
         }
         e.at = to as usize;
         let url = e.trail[e.at].clone();
-        start_session(&mut e, tab, Navigation::get(url.clone()), b.ui.content.bounds().size.width as f32, theme::is_dark(b.mtm), false);
+        start_session(&mut e, tab, Navigation::get(url.clone()), room(b), theme::is_dark(b.mtm), false);
         url
     };
     if let Some(t) = b.tabs.get_mut(tab) {
@@ -1484,11 +1599,12 @@ pub fn type_and_press(b: &Browser, text: &str, key: &'static str) {
 /// Starts a page's script thread: it fetches, runs and snapshots the page.
 /// Starts a page's session thread. With `judge`, the page is checked once its
 /// scripts have run, and handed to WebKit if Canard can't show it.
-fn start_session(e: &mut Inner, tab: TabId, nav: Navigation, width: f32, dark: bool, judge: bool) {
+fn start_session(e: &mut Inner, tab: TabId, nav: Navigation, size: (f32, f32), dark: bool, judge: bool) {
     e.counter += 1;
     e.serial = e.counter;
     let serial = e.serial;
     let (tx, rx) = std::sync::mpsc::channel();
+    let wake = tx.clone();
     e.session = Some(Session { tx, url: nav.url.clone() });
     e.loading = true;
     e.focused = false;
@@ -1503,7 +1619,7 @@ fn start_session(e: &mut Inner, tab: TabId, nav: Navigation, width: f32, dark: b
         .spawn(move || {
             // A bug in Volant's engine ends this page's session, not the browser: WebKit takes the page.
             let url = nav.url.clone();
-            let run = std::panic::AssertUnwindSafe(move || run_session(serial, tab, nav, width, dark, judge, rx));
+            let run = std::panic::AssertUnwindSafe(move || run_session(serial, tab, nav, size, dark, judge, rx, wake));
             if std::panic::catch_unwind(run).is_err() {
                 eprintln!("engine: Canard stopped on {url}; WebKit shows it");
                 super::on_main(move || with(move |b| fall_back(b, serial, url, true)));
@@ -1515,12 +1631,35 @@ fn start_session(e: &mut Inner, tab: TabId, nav: Navigation, width: f32, dark: b
     }
 }
 
+/// Whether the window can take another version of the page: it lays each out on the
+/// main thread, so a page that changes all the time gets at most a third of that.
+#[derive(Default)]
+struct Window(std::sync::Arc<std::sync::Mutex<(usize, Option<std::time::Instant>)>>);
+
+impl Window {
+    fn ready(&self) -> bool {
+        let w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        w.0 == 0 && w.1.is_none_or(|t| std::time::Instant::now() >= t)
+    }
+    /// A version is on its way; what's given is called (on any thread) once it's shown, with how long that took.
+    fn showing(&self) -> impl FnOnce(std::time::Duration) + Send + 'static {
+        let me = self.0.clone();
+        me.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
+        move |took| {
+            let mut w = me.lock().unwrap_or_else(|e| e.into_inner());
+            w.0 -= 1;
+            w.1 = Some(std::time::Instant::now() + took * 2);
+        }
+    }
+}
+
 /// The session thread: one page's whole life in Volant's engine.
-fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool, judge: bool, rx: std::sync::mpsc::Receiver<Cmd>) {
+#[allow(clippy::too_many_arguments)]
+fn run_session(serial: u64, tab: TabId, nav: Navigation, size: (f32, f32), dark: bool, judge: bool, rx: std::sync::mpsc::Receiver<Cmd>, wake: std::sync::mpsc::Sender<Cmd>) {
     use std::sync::mpsc::RecvTimeoutError;
     let started = std::time::Instant::now();
     volant_engine::canvas::set_text_host(Box::new(MacText));
-    let net = NetHost { own: nav.url.starts_with("volant://").then_some(tab) };
+    let net = NetHost { tab, own: nav.url.starts_with("volant://").then_some(tab) };
     // The page itself is always checked with the server (a 304 is cheap); its files may come from the cache.
     let mut headers = vec![("Accept".to_string(), "text/html,application/xhtml+xml,*/*;q=0.8".to_string()), ("Cache-Control".to_string(), "max-age=0".to_string())];
     if let Some(t) = &nav.content_type {
@@ -1554,7 +1693,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
     }
     let (html, charset) = volant_core::encoding::decode_html(&body, &reply.content_type);
     let host: Rc<dyn script::Host> = Rc::new(net);
-    let env = volant_engine::Env { width, height: 768.0, dark };
+    let env = volant_engine::Env { width: size.0, height: size.1, dark };
     let (early, scripting) = blocker_for(&url);
     let mut rt = script::Runtime::new_typed_with(&html, &url, &reply.content_type, env, host.clone(), scripting);
     rt.state.borrow_mut().charset = charset;
@@ -1575,6 +1714,12 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
     // Web fonts the page's style sheets ask for: (the face, the address its urls are relative to).
     let mut faces: Vec<(volant_engine::css::FontFace, String)> = Vec::new();
     let mut faces_seen: std::collections::HashSet<(String, u16, bool)> = Default::default();
+    let window = Window::default();
+    let mut spent = std::time::Duration::ZERO;
+    let waker = wake.clone();
+    rt.set_waker(Box::new(move || {
+        let _ = waker.send(Cmd::Wake);
+    }));
     let publish = |rt: &mut script::Runtime, sheets: &mut Vec<(String, String)>, faces: &mut Vec<(volant_engine::css::FontFace, String)>| {
         let snap = rt.snapshot();
         for text in volant_engine::style_sheets(&snap.dom) {
@@ -1608,7 +1753,12 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
         }
         let focused = rt.focused().is_some();
         let anchor = rt.take_anchor_scroll();
-        super::on_main(move || with(move |b| arrived(b, serial, tab, snap, texts, focused, anchor)));
+        let done = window.showing();
+        super::on_main(move || {
+            let started = std::time::Instant::now();
+            with(move |b| arrived(b, serial, tab, snap, texts, focused, anchor));
+            done(started.elapsed());
+        });
     };
     // Fetches new web fonts on a thread of their own, so the page isn't held up.
     let mut fonts_left = MAX_FACES;
@@ -1672,7 +1822,7 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
                 })
             });
         }
-        if !frozen && judge_at.is_some_and(|t| std::time::Instant::now() >= t) {
+        if !frozen && judge_at.is_some_and(|t| std::time::Instant::now() >= t && (rt.requests_waiting() == 0 || t.elapsed() > script::PATIENCE)) {
             judge_at = None;
             if let Some(why) = script::assess(&rt.snapshot(), errors) {
                 eprintln!("engine: {url}: {why}; WebKit shows it");
@@ -1683,15 +1833,23 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
         }
         let mut wait = if frozen {
             3_600_000
-        } else if rt.has_timers() {
-            150
         } else {
-            1000
+            // Until its next timer, a frame at the least, and as long again as its last work
+            // took (so one that's always busy leaves time for clicks and keys).
+            let rest = spent.as_millis().clamp(16, 200) as u64;
+            rt.next_timer().map_or(1000, |ms| (ms as u64).clamp(rest, 1000))
         };
-        if let Some(t) = judge_at {
-            wait = wait.min(t.saturating_duration_since(std::time::Instant::now()).as_millis() as u64 + 1);
+        // Changes to show, waiting for the window to have shown the last ones.
+        if !frozen && rt.generation() != shown {
+            wait = wait.min(16);
         }
-        match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
+        if let Some(t) = judge_at {
+            // (Past that time, the page's requests are being waited for.)
+            wait = wait.min((t.saturating_duration_since(std::time::Instant::now()).as_millis() as u64 + 1).max(if t.elapsed().is_zero() { 1 } else { 50 }));
+        }
+        let got = rx.recv_timeout(std::time::Duration::from_millis(wait));
+        let began = std::time::Instant::now();
+        match got {
             Ok(Cmd::Click(n)) => rt.click(n),
             Ok(Cmd::Hover(n)) => {
                 rt.hover(n);
@@ -1699,17 +1857,15 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
             Ok(Cmd::Choose(select, index)) => rt.choose(select, index),
             Ok(Cmd::Type(t)) => rt.type_text(&t),
             Ok(Cmd::Key(k)) => rt.key(k),
-            Ok(Cmd::Width(w, d)) => {
-                let changed = {
-                    let mut st = rt.state.borrow_mut();
-                    let was = (st.env.width, st.env.dark);
-                    st.env = volant_engine::Env { width: w, height: st.env.height, dark: d };
-                    was != (w, d)
-                };
-                if changed {
-                    let _ = rt.interp.run("dispatchEvent(new Event('resize'))");
+            Ok(Cmd::Size(w, h, d)) => rt.resize(w, h, d),
+            Ok(Cmd::Scroll(y, h)) => rt.scrolled(y, h),
+            Ok(Cmd::Wake) => {
+                // (A frozen page's answers wait for it.)
+                if !frozen {
+                    rt.pump();
                 }
             }
+            Ok(Cmd::Close) => break,
             Ok(Cmd::Eval(code)) => {
                 if let Err(e) = rt.interp.run(&code) {
                     eprintln!("page eval: {e}");
@@ -1728,11 +1884,23 @@ fn run_session(serial: u64, tab: TabId, nav: Navigation, width: f32, dark: bool,
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if rt.generation() != shown {
+        if rt.generation() != shown && !frozen && window.ready() {
             shown = rt.generation();
             publish(&mut rt, &mut sheets, &mut faces);
             load_fonts(&mut faces, &url);
         }
+        // A script scrolled the page (after what it did to the page is shown).
+        if let Some(y) = rt.take_scroll() {
+            super::on_main(move || {
+                super::try_with(|b| {
+                    let here = b.engine.0.try_borrow().is_ok_and(|e| e.serial == serial);
+                    if here {
+                        scroll_to(b, y as f64);
+                    }
+                });
+            });
+        }
+        spent = began.elapsed();
         // A click or key opened a `<select>`: its menu is native.
         if let Some((select, items)) = rt.take_menu() {
             super::on_main(move || with(move |b| show_menu(b, serial, select, items)));
@@ -1924,12 +2092,12 @@ pub fn claim(b: &mut Browser, tab: TabId, url: &str) {
         return;
     }
     let judge = b.sites.chosen(url) != Some(volant_core::sites::Engine::Simple) && !url.starts_with("volant://");
-    let (width, dark) = (b.ui.content.bounds().size.width as f32, theme::is_dark(b.mtm));
+    let (size, dark) = (room(b), theme::is_dark(b.mtm));
     {
         let Ok(mut e) = b.engine.0.try_borrow_mut() else { return };
         e.parked.insert(tab, Parked { trail: vec![url.to_string()], at: 0, live: None });
         adopt(&mut e, tab);
-        start_session(&mut e, tab, Navigation::get(url.to_string()), width, dark, judge);
+        start_session(&mut e, tab, Navigation::get(url.to_string()), size, dark, judge);
     }
     super::ui::update_row(b, tab);
     super::ui::update_chrome(b);
@@ -1939,6 +2107,7 @@ pub fn claim(b: &mut Browser, tab: TabId, url: &str) {
 pub fn forget(b: &Browser, tab: TabId) {
     if let Ok(mut e) = b.engine.0.try_borrow_mut() {
         e.parked.remove(&tab);
+        super::sitedata::forget_tab(tab);
         if e.sticky == Some(tab) {
             leave(&mut e);
         }
@@ -1978,8 +2147,8 @@ fn arrived(b: &mut Browser, serial: u64, tab: TabId, snap: Snapshot, sheets: Vec
         e.loading = false;
         visited = Some((url.clone(), snap.title.clone()));
         // A different page starts at its top (or at its #fragment); a #link on the page scrolls there.
-        let base = |u: &str| u.split('#').next().unwrap_or(u).to_string();
-        let new_page = e.page.as_ref().map(|p| base(&p.url) != base(&url)).unwrap_or(true);
+        // (A page that changes its own address with pushState stays where it is.)
+        let new_page = e.page.as_ref().is_none_or(|p| p.serial != serial);
         let fragment = url.split_once('#').map(|(_, f)| f.to_string());
         if anchor || (new_page && fragment.is_some()) {
             e.pending_anchor = Some(fragment.clone().unwrap_or_default());
@@ -1992,7 +2161,7 @@ fn arrived(b: &mut Browser, serial: u64, tab: TabId, snap: Snapshot, sheets: Vec
             }
         }
         e.tab = Some(tab);
-        e.page = Some(Canard { url, snap, sheets });
+        e.page = Some(Canard { serial, url, snap, sheets });
         e.focused = focused;
         e.laid = None;
         e.find_hits.clear();

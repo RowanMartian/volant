@@ -115,6 +115,16 @@ pub trait Host {
     fn background(&self) -> Option<Fetch> {
         None
     }
+    /// The network, usable from other threads while the page's scripts run
+    /// (`fetch` doesn't hold the page up, `WebSocket` works); None if the host only has [`Host::request`].
+    fn net(&self) -> Option<std::sync::Arc<dyn Net>> {
+        None
+    }
+    /// What the site at `origin` keeps in the browser (shared by its tabs), or in this
+    /// tab alone (`session`); None if the host keeps nothing: then it lasts as long as the page.
+    fn site_data(&self, _origin: &str, _session: bool) -> Option<Site> {
+        None
+    }
     /// Starts `urls` (for `page`) on their way, to be asked for soon; does nothing if the host can't.
     fn prefetch(&self, _urls: Vec<String>, _page: &str, _dest: Dest) {}
     /// Decodes a picture the engine can't (anything but PNG) into straight RGBA: (width, height, pixels).
@@ -237,6 +247,13 @@ impl Host for Preloading {
     }
     fn background(&self) -> Option<Fetch> {
         self.inner.background()
+    }
+    fn site_data(&self, origin: &str, session: bool) -> Option<Site> {
+        self.inner.site_data(origin, session)
+    }
+    fn net(&self) -> Option<std::sync::Arc<dyn Net>> {
+        let inner = self.inner.net()?;
+        Some(std::sync::Arc::new(net::PreloadedNet { inner, preload: self.preload.clone() }))
     }
     fn prefetch(&self, urls: Vec<String>, page: &str, dest: Dest) {
         if let Some(fetch) = self.inner.background() {
@@ -406,9 +423,17 @@ fn is_doctype_name(s: &str) -> bool {
 pub const STACK: usize = 512 << 20;
 /// The step budget for each script and each event (loop iterations and
 /// calls), unless [`Runtime::budget`] says otherwise.
-const BUDGET: u64 = 10_000_000;
+/// It's far past what real pages need (big web apps take tens of millions of
+/// steps to start): the time limit is what stops a page that never ends.
+const BUDGET: u64 = 2_000_000_000;
 /// And the time each may take, however few its steps (`interp.time_limit`).
-pub const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// A page has a thread of its own, so a long script holds up only that page.
+pub const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// The same once the page has started: clicks and keys wait for what's running.
+const LATER_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How long a page whose requests have had no answers yet is waited for before it's judged.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
 
 struct Listener {
     ty: String,
@@ -488,6 +513,10 @@ pub struct State {
     pub navigate: Option<Navigation>,
     /// Cookies when the host keeps none (tests, previews).
     cookies: volant_core::cookies::Jar,
+    /// The requests and sockets its scripts have under way.
+    inbox: net::Inbox,
+    /// Its IndexedDB transactions under way.
+    idb: HashMap<u32, storage::Open>,
     current_script: Option<NodeId>,
     /// document.readyState while the page loads: 0 loading, 1 interactive,
     /// 2 complete; 3 for a document not loaded through [`Runtime::run_scripts`].
@@ -516,6 +545,13 @@ pub struct State {
     anim_start: HashMap<(NodeId, String), f64>,
     /// Elements with a `scroll` event on its way.
     scroll_events: std::collections::HashSet<NodeId>,
+    /// How far down the window shows the page, and where a script scrolled it to
+    /// that the app hasn't heard of yet.
+    page_y: f32,
+    scrolled_to: Option<f32>,
+    page_scroll_event: bool,
+    /// What the observers last looked at: (generation, scroll, width, height).
+    observed: (u64, f32, f32, f32),
     /// The page's style sheets parsed, and a hash of their text, so they're
     /// parsed again only when they change.
     /// Each document's parsed sheets (the page's, and those of documents in frames), by its root.
@@ -526,6 +562,7 @@ pub struct State {
     base_cache: RefCell<Option<(u64, String, String)>>,
     /// The page's encoding (document.characterSet), as its loader decoded it.
     pub charset: &'static str,
+    lists: LiveLists,
     /// The document each node made by (or adopted into) a document other than
     /// the page's belongs to, where its tree doesn't say.
     owners: HashMap<NodeId, NodeId>,
@@ -801,6 +838,7 @@ fn attrs_mut(dom: &mut Dom, id: NodeId) -> Option<&mut Vec<(Box<str>, String)>> 
 }
 
 fn set_attr(dom: &mut Dom, id: NodeId, k: &str, v: &str) {
+    dom.version.1 = dom.version.1.wrapping_add(1);
     if dom.log.is_some() {
         let old = dom.attr(id, k).map(|s| s.to_string());
         if let Some(log) = dom.log.as_mut() {
@@ -816,6 +854,7 @@ fn set_attr(dom: &mut Dom, id: NodeId, k: &str, v: &str) {
 }
 
 fn remove_attr(dom: &mut Dom, id: NodeId, k: &str) {
+    dom.version.1 = dom.version.1.wrapping_add(1);
     if dom.log.is_some() {
         if let Some(old) = dom.attr(id, k).map(|s| s.to_string()) {
             if let Some(log) = dom.log.as_mut() {
@@ -875,6 +914,7 @@ fn detach(dom: &mut Dom, id: NodeId) {
                 log.push(Change::Removed { parent: p, node: id, index: at as u32, prev, next });
             }
         }
+        dom.version.0 = dom.version.0.wrapping_add(1);
         dom.nodes[p as usize].children.retain(|&c| c != id);
         dom.nodes[id as usize].parent = id;
     }
@@ -996,6 +1036,7 @@ fn insert(dom: &mut Dom, parent: NodeId, child: NodeId, before: Option<NodeId>) 
     let moving: Vec<NodeId> = if dom.tag(child) == Some(FRAGMENT) { dom.nodes[child as usize].children.clone() } else { vec![child] };
     for c in moving {
         detach(dom, c);
+        dom.version.0 = dom.version.0.wrapping_add(1);
         let kids = &mut dom.nodes[parent as usize].children;
         let at = before.and_then(|b| kids.iter().position(|&k| k == b)).unwrap_or(kids.len());
         kids.insert(at, c);
@@ -1871,6 +1912,113 @@ fn wrap_list(i: &Interp, st: &S, ids: Vec<NodeId>) -> Value {
     arr
 }
 
+/// What a live list holds, of the nodes under its root.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Lively {
+    ChildNodes,
+    Children,
+    /// `getElementsByTagName`: the name as given and lower-cased.
+    Tag(String, String),
+    TagNs(Option<String>, String),
+    Class(Vec<String>),
+    Name(String),
+}
+
+impl Lively {
+    fn find(&self, s: &State, id: NodeId) -> Vec<NodeId> {
+        let dom = &s.dom;
+        let under = |ok: &dyn Fn(NodeId) -> bool| descendants(dom, id).into_iter().filter(|&n| is_element(dom, n) && ok(n)).collect();
+        match self {
+            Lively::ChildNodes => dom.children(id).to_vec(),
+            Lively::Children => dom.children(id).iter().copied().filter(|&c| is_element(dom, c)).collect(),
+            // (In HTML documents HTML elements match the name lower-cased, others as given.)
+            Lively::Tag(t, lower) => {
+                let html_doc = in_html_doc(s, id);
+                under(&|n| t == "*" || dom.tag(n) == Some(if html_doc && ns_of(dom, n).0 == Some(HTML_NS) { lower.as_str() } else { t.as_str() }))
+            }
+            Lively::TagNs(ns, local) => under(&|n| {
+                let (en, ep) = ns_of(dom, n);
+                let tag = dom.tag(n).unwrap_or("");
+                let l = ep.and_then(|p| tag.strip_prefix(p)).and_then(|r| r.strip_prefix(':')).unwrap_or(tag);
+                (ns.as_deref() == Some("*") || ns.as_deref() == en) && (local == "*" || local == l)
+            }),
+            Lively::Class(want) if want.is_empty() => Vec::new(),
+            Lively::Class(want) => under(&|n| dom.attr(n, "class").is_some_and(|c| want.iter().all(|w| c.split_whitespace().any(|x| x == w)))),
+            Lively::Name(want) => under(&|n| dom.attr(n, "name") == Some(want)),
+        }
+    }
+    /// The part of [`Dom::version`] it depends on.
+    fn version(&self, dom: &Dom) -> (u32, u32) {
+        match self {
+            Lively::Class(_) | Lively::Name(_) => dom.version,
+            _ => (dom.version.0, 0),
+        }
+    }
+}
+
+type WeakObj = std::rc::Weak<RefCell<volant_js::interp::Object>>;
+
+/// The live lists scripts hold: each root's, by what they list, and by the array's address.
+#[derive(Default)]
+struct LiveLists {
+    by_root: HashMap<(NodeId, Lively), WeakObj>,
+    at: HashMap<usize, (WeakObj, NodeId, Lively, (u32, u32))>,
+    /// How many there were after the last clearing out of dropped ones.
+    kept: usize,
+}
+
+/// `el.childNodes` and the like: the same list each time while a script holds
+/// it, brought up to date before it's read (see [`refresh_list`]).
+fn wrap_live(i: &mut Interp, st: &S, root: NodeId, what: Lively) -> Value {
+    let key = (root, what);
+    let held = st.borrow().lists.by_root.get(&key).and_then(|w| w.upgrade());
+    if let Some(o) = held {
+        refresh_list(i, st, &o);
+        return Value::Obj(o);
+    }
+    let (nodes, seen) = {
+        let s = st.borrow();
+        (key.1.find(&s, root), key.1.version(&s.dom))
+    };
+    let list = wrap_list(i, st, nodes);
+    if let Value::Obj(o) = &list {
+        o.borrow_mut().live = true;
+        let weak = Rc::downgrade(o);
+        let mut s = st.borrow_mut();
+        let l = &mut s.lists;
+        if l.at.len() > 2 * l.kept + 256 {
+            l.at.retain(|_, v| v.0.strong_count() > 0);
+            l.by_root.retain(|_, w| w.strong_count() > 0);
+            l.kept = l.at.len();
+        }
+        l.at.insert(Rc::as_ptr(o) as usize, (weak.clone(), root, key.1.clone(), seen));
+        l.by_root.insert(key, weak);
+    }
+    list
+}
+
+/// Brings a live list up to date with the document, if that changed.
+fn refresh_list(i: &mut Interp, st: &S, o: &Obj) {
+    let nodes = {
+        let mut s = st.borrow_mut();
+        let at = Rc::as_ptr(o) as usize;
+        let Some((_, root, what, seen)) = s.lists.at.get(&at) else { return };
+        let now = what.version(&s.dom);
+        if *seen == now {
+            return;
+        }
+        let nodes = what.find(&s, *root);
+        if let Some(l) = s.lists.at.get_mut(&at) {
+            l.3 = now;
+        }
+        nodes
+    };
+    let items: Vec<Value> = nodes.into_iter().map(|n| wrap(i, st, n)).collect();
+    if let Kind::Array(a) = &mut o.borrow_mut().kind {
+        *a = items;
+    }
+}
+
 fn this_node(i: &Interp, this: &Value) -> Res<NodeId> {
     match node_of(this) {
         Some(n) => Ok(n),
@@ -2552,6 +2700,8 @@ fn script_source(st: &S, id: NodeId) -> Result<(String, String), String> {
         (s.dom.attr(id, "src").map(|x| resolve_url(&base, x)), s.dom.text(id), url, s.host.clone())
     };
     match src {
+        // (`src=""` isn't the page itself.)
+        Some(_) if st.borrow().dom.attr(id, "src").is_some_and(|x| x.trim().is_empty()) => Err("a script's src is empty".into()),
         Some(abs) => match host.get_as(&abs, &url, Dest::Script) {
             Some(r) if r.success() => Ok((decode_text(&r.body, &r.content_type), abs)),
             _ => Err(format!("couldn't load {abs}")),
@@ -2636,6 +2786,12 @@ impl PageLoader {
 }
 
 impl volant_js::module::Loader for PageLoader {
+    fn expect(&self, urls: Vec<String>) {
+        let urls: Vec<String> = urls.into_iter().filter(|u| u.starts_with("http://") || u.starts_with("https://")).collect();
+        if urls.len() > 1 {
+            self.host.prefetch(urls, &self.page, Dest::Script);
+        }
+    }
     fn resolve(&self, spec: &str, base: &str) -> String {
         let imports = self.imports.borrow();
         if let Some((_, target)) = imports.iter().find(|(k, _)| k == spec) {
@@ -2658,7 +2814,7 @@ impl volant_js::module::Loader for PageLoader {
             return Err("bare module names need an import map".into());
         }
         match self.host.get_as(url, &self.page, Dest::Script) {
-            Some(r) if r.success() => Ok(String::from_utf8_lossy(&r.body).into_owned()),
+            Some(r) if r.success() => Ok(decode_text(&r.body, "")),
             Some(r) => Err(format!("HTTP {}", r.status)),
             None => Err("network error".into()),
         }
@@ -2983,26 +3139,23 @@ fn cors_allows(headers: &[(String, String)], origin: &str, include: bool) -> boo
     allowed && (!include || h("access-control-allow-credentials") == Some("true"))
 }
 
-/// A page's `fetch`/XHR, under the same-origin policy: another origin's answer
-/// is only readable if it allows it (CORS, with a preflight when the request
-/// isn't a simple one), and cookies go to other origins only with
-/// `credentials: 'include'`. `Err` says why it was refused, as the console shows it.
-#[allow(clippy::too_many_arguments)]
-pub fn cors_fetch(
-    host: &dyn Host,
-    page: &str,
-    method: &str,
-    url: &str,
-    mut headers: Vec<(String, String)>,
-    body: Option<&[u8]>,
-    credentials: &str,
-    mode: &str,
-) -> Result<Reply, String> {
+/// A cross-origin check in progress: what [`cors_prepare`] settled.
+struct Cors {
+    origin: String,
+    include: bool,
+    /// Whether cookies go with the request.
+    cookies: bool,
+    /// `mode: 'no-cors'` to another origin: sent, but the page learns nothing of the answer.
+    opaque: bool,
+}
+
+/// Before a page's `fetch`/XHR goes out, under the same-origin policy: another
+/// origin's answer is only readable if it allows it (CORS, with a preflight,
+/// sent with `ask`, when the request isn't a simple one), and cookies go to
+/// other origins only with `credentials: 'include'`. Leaves in `headers` what
+/// to send. `Err` says why it was refused, as the console shows it.
+fn cors_prepare(ask: &mut dyn FnMut(&Request) -> Option<Reply>, page: &str, method: &str, url: &str, headers: &mut Vec<(String, String)>, credentials: &str, mode: &str) -> Result<Cors, String> {
     let fail = || format!("TypeError: Failed to fetch {url}");
-    // A data: URL's body is in the URL (Fetch's scheme fetch: any method, no CORS).
-    if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
-        return volant_core::base64::data_url(url).map(|(mime, body)| Reply::ok(200, &mime, body)).ok_or_else(fail);
-    }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(fail());
     }
@@ -3023,16 +3176,19 @@ pub fn cors_fetch(
     if !same {
         match mode {
             "same-origin" => return Err(format!("Blocked: {url} isn't on this page's origin (mode: same-origin)")),
+            // A worker's importScripts() runs scripts from anywhere, as <script> does
+            // (the prelude's own word: `fetch` takes no such mode from pages).
+            "classic-script" if simple_method => {
+                request_context(headers, page, method);
+                return Ok(Cors { origin: origin_of(url), include, cookies, opaque: false });
+            }
             "no-cors" => {
-                // Sent, but nothing about the answer reaches the page.
                 if !simple_method {
                     return Err(fail());
                 }
                 headers.retain(|(k, v)| safelisted(k, v));
-                request_context(&mut headers, page, method);
-                let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false, dest: Dest::Fetch };
-                host.request(&req).ok_or_else(fail)?;
-                return Ok(Reply::ok(0, "", Vec::new()));
+                request_context(headers, page, method);
+                return Ok(Cors { origin, include, cookies, opaque: true });
             }
             _ => {}
         }
@@ -3040,14 +3196,15 @@ pub fn cors_fetch(
         let mut extra: Vec<String> = headers.iter().filter(|(k, v)| !safelisted(k, v)).map(|(k, _)| k.to_ascii_lowercase()).collect();
         extra.sort();
         extra.dedup();
-        if !simple_method || !extra.is_empty() {
+        // (An EventSource's own headers need no asking: "event-source" is the prelude's word for it.)
+        if mode != "event-source" && (!simple_method || !extra.is_empty()) {
             let mut pre = vec![("Origin".to_string(), origin.clone()), ("Access-Control-Request-Method".to_string(), method.to_string())];
             if !extra.is_empty() {
                 pre.push(("Access-Control-Request-Headers".into(), extra.join(",")));
             }
             request_context(&mut pre, page, "OPTIONS");
             let req = Request { method: "OPTIONS", url, headers: &pre, body: None, credentials: false, initiator: Some(page), navigation: false, dest: Dest::Fetch };
-            let r = host.request(&req).ok_or_else(fail)?;
+            let r = ask(&req).ok_or_else(fail)?;
             let list = |n: &str| -> Vec<String> {
                 r.headers.iter().filter(|(k, _)| k == n).flat_map(|(_, v)| v.split(',').map(|x| x.trim().to_ascii_lowercase()).collect::<Vec<_>>()).collect()
             };
@@ -3063,23 +3220,44 @@ pub fn cors_fetch(
         }
         headers.push(("Origin".into(), origin.clone()));
     }
-    request_context(&mut headers, page, method);
-    let req = Request { method, url, headers: &headers, body, credentials: cookies, initiator: Some(page), navigation: false, dest: Dest::Fetch };
-    let mut r = host.request(&req).ok_or_else(fail)?;
+    request_context(headers, page, method);
+    Ok(Cors { origin, include, cookies, opaque: false })
+}
+
+/// The answer to a request [`cors_prepare`] let through, as the page may see it.
+fn cors_answer(c: &Cors, url: &str, mut r: Reply) -> Result<Reply, String> {
+    if c.opaque {
+        return Ok(Reply::ok(0, "", Vec::new()));
+    }
     // Where it ended up (a same-origin request may have been redirected away).
-    let landed = if r.url.is_empty() { url.to_string() } else { r.url.clone() };
-    if origin_of(&landed) != origin {
-        if !cors_allows(&r.headers, &origin, include) {
-            return Err(format!("Blocked by CORS: {landed} didn't allow {origin} to read it"));
+    if r.url.is_empty() {
+        r.url = url.to_string();
+    }
+    if origin_of(&r.url) != c.origin {
+        if !cors_allows(&r.headers, &c.origin, c.include) {
+            return Err(format!("Blocked by CORS: {} didn't allow {} to read it", r.url, c.origin));
         }
         // Only the headers the server chose to show.
         let expose: Vec<String> = r.headers.iter().filter(|(k, _)| k == "access-control-expose-headers").flat_map(|(_, v)| v.split(',').map(|x| x.trim().to_ascii_lowercase()).collect::<Vec<_>>()).collect();
-        let all = !include && expose.iter().any(|e| e == "*");
+        let all = !c.include && expose.iter().any(|e| e == "*");
         r.headers.retain(|(k, _)| {
             matches!(k.as_str(), "cache-control" | "content-language" | "content-length" | "content-type" | "expires" | "last-modified" | "pragma") || (all && k != "set-cookie") || expose.contains(k)
         });
     }
     Ok(r)
+}
+
+/// A page's `fetch`/XHR while it waits (see [`cors_prepare`] for the rules).
+#[allow(clippy::too_many_arguments)]
+pub fn cors_fetch(host: &dyn Host, page: &str, method: &str, url: &str, mut headers: Vec<(String, String)>, body: Option<&[u8]>, credentials: &str, mode: &str) -> Result<Reply, String> {
+    // A data: URL's body is in the URL (Fetch's scheme fetch: any method, no CORS).
+    if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+        return volant_core::base64::data_url(url).map(|(mime, body)| Reply::ok(200, &mime, body)).ok_or_else(|| format!("TypeError: Failed to fetch {url}"));
+    }
+    let c = cors_prepare(&mut |r| host.request(r), page, method, url, &mut headers, credentials, mode)?;
+    let req = Request { method, url, headers: &headers, body, credentials: c.cookies, initiator: Some(page), navigation: false, dest: Dest::Fetch };
+    let r = host.request(&req).ok_or_else(|| format!("TypeError: Failed to fetch {url}"))?;
+    cors_answer(&c, url, r)
 }
 
 /// `application/x-www-form-urlencoded` (spaces as `+`).
@@ -3761,16 +3939,8 @@ fn install(i: &mut Interp, st: &S) {
         let p = parent_of(st, id).filter(|&p| is_element(&st.borrow().dom, p));
         Ok(wrap_opt(i, st, p))
     });
-    getter(i, st, &node, "childNodes", |i, st, id| {
-        let kids = st.borrow().dom.children(id).to_vec();
-        Ok(wrap_list(i, st, kids))
-    });
-    getter(i, st, &node, "children", |i, st, id| {
-        let s = st.borrow();
-        let kids: Vec<NodeId> = s.dom.children(id).iter().copied().filter(|&c| is_element(&s.dom, c)).collect();
-        drop(s);
-        Ok(wrap_list(i, st, kids))
-    });
+    getter(i, st, &node, "childNodes", |i, st, id| Ok(wrap_live(i, st, id, Lively::ChildNodes)));
+    getter(i, st, &node, "children", |i, st, id| Ok(wrap_live(i, st, id, Lively::Children)));
     getter(i, st, &node, "childElementCount", |_i, st, id| {
         let s = st.borrow();
         Ok(Value::Num(s.dom.children(id).iter().filter(|&&c| is_element(&s.dom, c)).count() as f64))
@@ -4194,22 +4364,10 @@ fn install(i: &mut Interp, st: &S) {
         }
         query(i, st, id, &arg(&a, 0), true)
     });
-    // In HTML documents HTML elements match the name lower-cased, others as given.
     method(i, st, &node, "getElementsByTagName", |i, st, id, a| {
         let t = i.to_str(&arg(&a, 0))?.to_string();
         let lower = t.to_ascii_lowercase();
-        let found: Vec<NodeId> = {
-            let s = st.borrow();
-            let html_doc = in_html_doc(&s, id);
-            descendants(&s.dom, id)
-                .into_iter()
-                .filter(|&n| {
-                    is_element(&s.dom, n)
-                        && (t == "*" || s.dom.tag(n) == Some(if html_doc && ns_of(&s.dom, n).0 == Some(HTML_NS) { lower.as_str() } else { t.as_str() }))
-                })
-                .collect()
-        };
-        Ok(wrap_list(i, st, found))
+        Ok(wrap_live(i, st, id, Lively::Tag(t, lower)))
     });
     method(i, st, &node, "getElementsByTagNameNS", |i, st, id, a| {
         let ns = match arg(&a, 0) {
@@ -4217,44 +4375,15 @@ fn install(i: &mut Interp, st: &S) {
             v => Some(i.to_str(&v)?.to_string()).filter(|n| !n.is_empty()),
         };
         let local = i.to_str(&arg(&a, 1))?.to_string();
-        let found: Vec<NodeId> = {
-            let s = st.borrow();
-            descendants(&s.dom, id)
-                .into_iter()
-                .filter(|&n| {
-                    if !is_element(&s.dom, n) {
-                        return false;
-                    }
-                    let (en, ep) = ns_of(&s.dom, n);
-                    let tag = s.dom.tag(n).unwrap_or("");
-                    let l = ep.and_then(|p| tag.strip_prefix(p)).and_then(|r| r.strip_prefix(':')).unwrap_or(tag);
-                    (ns.as_deref() == Some("*") || ns.as_deref() == en) && (local == "*" || local == l)
-                })
-                .collect()
-        };
-        Ok(wrap_list(i, st, found))
+        Ok(wrap_live(i, st, id, Lively::TagNs(ns, local)))
     });
     method(i, st, &node, "getElementsByClassName", |i, st, id, a| {
         let want: Vec<String> = i.to_str(&arg(&a, 0))?.split_whitespace().map(str::to_string).collect();
-        let found: Vec<NodeId> = {
-            let s = st.borrow();
-            descendants(&s.dom, id)
-                .into_iter()
-                .filter(|&n| {
-                    let c = s.dom.attr(n, "class").unwrap_or("");
-                    !want.is_empty() && want.iter().all(|w| c.split_whitespace().any(|x| x == w))
-                })
-                .collect()
-        };
-        Ok(wrap_list(i, st, found))
+        Ok(wrap_live(i, st, id, Lively::Class(want)))
     });
     method(i, st, &node, "getElementsByName", |i, st, id, a| {
-        let want = i.to_str(&arg(&a, 0))?;
-        let found: Vec<NodeId> = {
-            let s = st.borrow();
-            descendants(&s.dom, id).into_iter().filter(|&n| is_element(&s.dom, n) && s.dom.attr(n, "name") == Some(&*want)).collect()
-        };
-        Ok(wrap_list(i, st, found))
+        let want = i.to_str(&arg(&a, 0))?.to_string();
+        Ok(wrap_live(i, st, id, Lively::Name(want)))
     });
     method(i, st, &node, "getElementById", |i, st, id, a| {
         let want = i.to_str(&arg(&a, 0))?;
@@ -5430,7 +5559,9 @@ fn install(i: &mut Interp, st: &S) {
     // Geometry, from a layout of the document as it is now (made when asked, and kept until it changes).
     let rect = |i: &mut Interp, st: &S, id: NodeId| -> Res<Value> {
         flush(i, st);
-        let [x, y, w, h] = geometry(st).boxes.get(&id).copied().unwrap_or_default().map(|v| v as f64);
+        let g = geometry(st);
+        let (at, view_h) = page_view(st);
+        let [x, y, w, h] = g.on_screen(id, at, view_h).unwrap_or_default().map(|v| v as f64);
         let proto = {
             let c = i.realms[0].0.borrow().get_own("DOMRect").cloned();
             match c {
@@ -5514,7 +5645,10 @@ fn install(i: &mut Interp, st: &S) {
     for (prop, side) in [("clientTop", "border-top-width"), ("clientLeft", "border-left-width")] {
         getter(i, st, &element, prop, move |_i, st, id| Ok(Value::Num(computed(st, id, side).trim_end_matches("px").parse::<f64>().unwrap_or(0.0).round())));
     }
-    accessor(i, st, &element, "scrollTop", |_i, st, id| Ok(Value::Num(st.borrow().dom.scroll.get(&id).map_or(0.0, |o| o.1) as f64)), |i, st, id, v| {
+    fn top_of(st: &S, id: NodeId) -> f32 {
+        if scrolls_page(st, id) { st.borrow().page_y } else { st.borrow().dom.scroll.get(&id).map_or(0.0, |o| o.1) }
+    }
+    accessor(i, st, &element, "scrollTop", |_i, st, id| Ok(Value::Num(top_of(st, id) as f64)), |i, st, id, v| {
         let v = i.to_number(&v)?;
         set_scroll(i, st, id, None, Some(v));
         Ok(())
@@ -5545,7 +5679,7 @@ fn install(i: &mut Interp, st: &S) {
                 _ => {}
             }
             if by {
-                let cur = st.borrow().dom.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+                let cur = (st.borrow().dom.scroll.get(&id).map_or(0.0, |o| o.0), top_of(st, id));
                 left = left.map(|l| cur.0 as f64 + if l.is_finite() { l } else { 0.0 });
                 top = top.map(|t| cur.1 as f64 + if t.is_finite() { t } else { 0.0 });
             }
@@ -5598,6 +5732,22 @@ fn install(i: &mut Interp, st: &S) {
                 break;
             }
             p = q;
+        }
+        // Then the window itself.
+        flush(i, st);
+        let g = geometry(st);
+        let (at, view_h) = page_view(st);
+        if let Some([_, y, _, h]) = g.on_screen(id, at, view_h) {
+            let to = match block.as_str() {
+                "end" => y + h - view_h,
+                "center" => y + h / 2.0 - view_h / 2.0,
+                "nearest" if y >= 0.0 && y + h <= view_h => 0.0,
+                "nearest" if y > 0.0 && h <= view_h => y + h - view_h,
+                _ => y,
+            };
+            if to != 0.0 {
+                scroll_page(i, st, (at + to) as f64);
+            }
         }
         Ok(Value::Undefined)
     });
@@ -6198,47 +6348,23 @@ fn install(i: &mut Interp, st: &S) {
     };
     let st2 = st.clone();
     let f = i.native(move |i, _t, a| {
-        // __fetch(method, url, body, [[name, value]…], credentials, mode)
-        //   → [status, contentType, text, finalUrl, headers], or null if it failed or wasn't allowed
-        let method = i.to_str(&arg(&a, 0))?.to_ascii_uppercase();
-        let credentials = match arg(&a, 4) {
-            Value::Undefined => "same-origin".to_string(),
-            v => i.to_str(&v)?.to_string(),
-        };
-        let mode = match arg(&a, 5) {
-            Value::Undefined => "cors".to_string(),
-            v => i.to_str(&v)?.to_string(),
-        };
-        let url = i.to_str(&arg(&a, 1))?;
-        let body = match arg(&a, 2) {
-            Value::Undefined | Value::Null => None,
-            b => Some(i.to_str(&b)?.to_string()),
-        };
-        let mut headers = Vec::new();
-        if let Value::Obj(list) = arg(&a, 3) {
-            let len = i.get(&Value::Obj(list.clone()), "length")?;
-            let n = i.to_number(&len).unwrap_or(0.0) as usize;
-            for k in 0..n.min(100) {
-                let pair = i.get(&Value::Obj(list.clone()), &k.to_string())?;
-                let name = i.get(&pair, "0")?;
-                let value = i.get(&pair, "1")?;
-                headers.push((i.to_str(&name)?.to_string(), i.to_str(&value)?.to_string()));
-            }
-        }
-        let (host, abs, page) = {
+        // __fetch(method, url, body, headers, credentials, mode), waiting for the whole answer:
+        // [status, content type, text, final URL, headers, bytes] or null
+        let w = net::wanted(i, &st2, &a)?;
+        let (host, page) = {
             let s = st2.borrow();
-            (s.host.clone(), resolve_url(&s.url, &url), s.url.clone())
+            (s.host.clone(), s.url.clone())
         };
-        let r = match i.waiting(|| cors_fetch(&*host, &page, &method, &abs, headers, body.as_deref().map(str::as_bytes), &credentials, &mode)) {
+        let r = match i.waiting(|| cors_fetch(&*host, &page, &w.method, &w.url, w.headers, w.body.as_deref(), &w.credentials, &w.mode)) {
             Ok(r) => r,
             Err(why) => {
-                i.output.push(format!("{why}"));
+                i.output.push(why);
                 return Ok(Value::Null);
             }
         };
         let text = String::from_utf8_lossy(&r.body).into_owned();
-        let head: String = r.headers.iter().filter(|(k, _)| k != "set-cookie" && k != "set-cookie2").map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-        let final_url = if r.url.is_empty() { abs } else { r.url };
+        let head = net::raw_headers(&r);
+        let final_url = if r.url.is_empty() { w.url } else { r.url };
         // Pictures, fonts and other binary bodies keep their bytes too (for blob() and arrayBuffer()).
         let ct = r.content_type.to_ascii_lowercase();
         let textual = ct.starts_with("text/") || ["json", "xml", "javascript", "ecmascript", "x-www-form-urlencoded"].iter().any(|t| ct.contains(t));
@@ -6461,12 +6587,64 @@ fn install(i: &mut Interp, st: &S) {
     let f = i.native(move |i, _t, a| {
         let u = i.to_str(&arg(&a, 0))?;
         let base = match arg(&a, 1) {
-            Value::Undefined => st2.borrow().url.clone(),
+            Value::Undefined => st2.borrow().base(),
             b => i.to_str(&b)?.to_string(),
         };
         Ok(str_val(&resolve_url(&base, &u)))
     });
     hook(i, "__resolve", f);
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, a| {
+        // __pageScroll(): how far down the page is; __pageScroll(y): scrolls it there
+        if let Some(y) = a.first() {
+            let y = i.to_number(y)?;
+            scroll_page(i, &st2, y);
+        }
+        Ok(Value::Num(st2.borrow().page_y as f64))
+    });
+    hook(i, "__pageScroll", f);
+    let st2 = st.clone();
+    let f = i.native(move |_i, _t, _a| Ok(Value::Num(st2.borrow().env.height as f64)));
+    hook(i, "__height", f);
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, a| {
+        // __box(element): [x, y, width, height] on the screen, then its content box's place in it
+        // and size [left, top, width, height]; null if it isn't laid out
+        let Some(id) = node_of(&arg(&a, 0)) else { return Ok(Value::Null) };
+        flush(i, &st2);
+        let g = geometry(&st2);
+        let (at, view_h) = page_view(&st2);
+        let Some([x, y, w, h]) = g.on_screen(id, at, view_h) else { return Ok(Value::Null) };
+        let side = |p: &str| computed(&st2, id, p).trim_end_matches("px").parse::<f32>().unwrap_or(0.0);
+        let edge = |s: &str| side(&format!("border-{s}-width")) + side(&format!("padding-{s}"));
+        let (l, t) = (edge("left"), edge("top"));
+        let (cw, ch) = ((w - l - edge("right")).max(0.0), (h - t - edge("bottom")).max(0.0));
+        Ok(i.array([x, y, w, h, side("padding-left"), side("padding-top"), cw, ch].iter().map(|v| Value::Num(*v as f64)).collect()))
+    });
+    hook(i, "__box", f);
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, a| {
+        // __at(x, y): the innermost element at a point of the window, or null
+        let (x, y) = (i.to_number(&arg(&a, 0))? as f32, i.to_number(&arg(&a, 1))? as f32);
+        flush(i, &st2);
+        let g = geometry(&st2);
+        let (at, view_h) = page_view(&st2);
+        let hit = g.page.hit_scrolled(x, y + at, at, view_h).and_then(|n| g.map.get(n as usize).copied());
+        let mut n = match hit {
+            Some(n) => n,
+            None => return Ok(Value::Null),
+        };
+        // (Text belongs to the element it's in.)
+        while !is_element(&st2.borrow().dom, n) {
+            let p = st2.borrow().dom.parent(n);
+            if p == n {
+                return Ok(Value::Null);
+            }
+            n = p;
+        }
+        Ok(wrap(i, &st2, n))
+    });
+    hook(i, "__at", f);
     let f = i.native(move |i, _t, a| {
         let u = i.to_str(&arg(&a, 0))?;
         Ok(str_val(&origin_of(&u)))
@@ -6723,6 +6901,56 @@ fn box_sizes(i: &mut Interp, st: &S, id: NodeId) -> [f32; 6] {
     [w, h, cw, ch, sw, sh]
 }
 
+/// How far down the page is scrolled, and how tall the window is.
+fn page_view(st: &S) -> (f32, f32) {
+    let s = st.borrow();
+    (s.page_y, s.env.height)
+}
+
+/// Whether an element's scroll position is the window's: the root element's
+/// (`<body>`'s, in a page without a doctype).
+fn scrolls_page(st: &S, id: NodeId) -> bool {
+    let s = st.borrow();
+    match s.dom.tag(id) {
+        Some("html") => s.dom.parent(id) == ROOT,
+        Some("body") => !s.dom.children(ROOT).iter().any(|&c| matches!(s.dom.nodes[c as usize].data, Data::Doctype { .. })),
+        _ => false,
+    }
+}
+
+/// A script scrolls the page: kept within its height, and the app hears of it.
+fn scroll_page(i: &mut Interp, st: &S, top: f64) {
+    flush(i, st);
+    let tall = geometry(st).page.height;
+    let y = {
+        let s = st.borrow();
+        let y = if top.is_finite() { top as f32 } else { 0.0 };
+        y.min(tall - s.env.height).max(0.0)
+    };
+    if y != st.borrow().page_y {
+        let mut s = st.borrow_mut();
+        s.page_y = y;
+        s.scrolled_to = Some(y);
+        drop(s);
+        page_scrolled(i, st);
+    }
+}
+
+/// The page was scrolled: a `scroll` event at the document, once for as many
+/// scrolls as come before it goes out.
+fn page_scrolled(i: &mut Interp, st: &S) {
+    if std::mem::replace(&mut st.borrow_mut().page_scroll_event, true) {
+        return;
+    }
+    let st2 = st.clone();
+    let f = i.native(move |i, _t, _a| {
+        st2.borrow_mut().page_scroll_event = false;
+        fire(i, &st2, ROOT, "scroll", true);
+        Ok(Value::Undefined)
+    });
+    i.add_timer(f, 0.0, Vec::new(), false);
+}
+
 /// Whether scripts can scroll an element: it's rendered and clips its overflow
 /// (not with `overflow: clip`).
 fn scroller(st: &S, id: NodeId) -> bool {
@@ -6738,6 +6966,12 @@ fn scroller(st: &S, id: NodeId) -> bool {
 /// Scrolls an element to (left, top), each kept within how far it can go (unchanged
 /// when not given); if it moved, a `scroll` event follows (one per element at a time).
 fn set_scroll(i: &mut Interp, st: &S, id: NodeId, left: Option<f64>, top: Option<f64>) {
+    if scrolls_page(st, id) {
+        if let Some(t) = top {
+            scroll_page(i, st, t);
+        }
+        return;
+    }
     if !scroller(st, id) {
         return;
     }
@@ -6776,13 +7010,27 @@ fn set_scroll(i: &mut Interp, st: &S, id: NodeId, left: Option<f64>, top: Option
 /// Where everything was laid out, for scripts: each node's border box (x, y,
 /// width, height; an inline element's spans its pieces) and how far its
 /// content reaches (scrollWidth and scrollHeight).
-#[derive(Default)]
 struct Geometry {
     generation: u64,
     boxes: HashMap<NodeId, [f32; 4]>,
     extents: HashMap<NodeId, [f32; 2]>,
     /// For boxes that clip their overflow, the area scripts can scroll them through.
     areas: HashMap<NodeId, [f32; 2]>,
+    /// The page as laid out, for hit testing and for where fixed and sticky boxes are
+    /// (without its items), and the document's nodes its nodes stand for.
+    page: crate::Page,
+    map: Vec<NodeId>,
+    /// The fixed or sticky layer each box is in.
+    layers: HashMap<NodeId, usize>,
+}
+
+impl Geometry {
+    /// A node's border box as the window shows it, with the page scrolled to `y` in a window `view_h` tall.
+    fn on_screen(&self, id: NodeId, y: f32, view_h: f32) -> Option<[f32; 4]> {
+        let [x, top, w, h] = self.boxes.get(&id).copied()?;
+        let moved = self.layers.get(&id).map_or(0.0, |&l| self.page.layer_offset(&self.page.layers[l], y, view_h));
+        Some([x, top + moved - y, w, h])
+    }
 }
 
 /// The layout scripts see: made again when the document has changed since,
@@ -6836,30 +7084,41 @@ fn geometry(st: &S) -> Rc<Geometry> {
             guard += 1;
         }
     }
-    let mut g = Geometry { generation: s.generation, ..Default::default() };
+    let mut page = page;
+    page.items = Vec::new();
+    page.pictures = HashMap::new();
+    let (mut boxes, mut extents, mut areas, mut layers) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
     for (&n, &(w, h)) in &page.scroll_areas {
         if let Some(&n) = snap.map.get(n as usize) {
-            g.areas.insert(n, [w, h]);
+            areas.insert(n, [w, h]);
         }
     }
     for (&n, b) in &inner {
         if !own.contains_key(&n) {
-            g.boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+            boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
         }
     }
     for (&n, b) in &own {
-        g.boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+        boxes.insert(n, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
         if let Some(c) = inner.get(&n) {
-            g.extents.insert(n, [c[2] - b[0], c[3] - b[1]]);
+            extents.insert(n, [c[2] - b[0], c[3] - b[1]]);
         }
     }
     // (A scrolled box's content was drawn moved up and left: how far it reaches doesn't change.)
     for (n, (sx, sy)) in &s.dom.scroll {
-        if let Some(e) = g.extents.get_mut(n) {
+        if let Some(e) = extents.get_mut(n) {
             e[0] += sx;
             e[1] += sy;
         }
     }
+    for (l, layer) in page.layers.iter().enumerate() {
+        for h in &page.hits[layer.hits.0..layer.hits.1] {
+            if let Some(&n) = snap.map.get(h.node as usize) {
+                layers.insert(n, l);
+            }
+        }
+    }
+    let g = Geometry { generation: s.generation, boxes, extents, areas, page, map: snap.map, layers };
     drop(s);
     let g = Rc::new(g);
     let mut s = st.borrow_mut();
@@ -7968,6 +8227,8 @@ impl Runtime {
             focus: None,
             navigate: None,
             cookies: volant_core::cookies::Jar::new(),
+            inbox: net::Inbox::default(),
+            idb: HashMap::new(),
             caret: 0,
             hover: None,
             hover_rules: None,
@@ -7993,10 +8254,15 @@ impl Runtime {
             anim_running: HashMap::new(),
             anim_start: HashMap::new(),
             scroll_events: Default::default(),
+            page_y: 0.0,
+            scrolled_to: None,
+            page_scroll_event: false,
+            observed: (u64::MAX, 0.0, 0.0, 0.0),
             cascade: HashMap::new(),
             selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
             charset: "UTF-8",
+            lists: LiveLists::default(),
             owners: HashMap::new(),
             doc_urls: HashMap::new(),
             documents: HashMap::new(),
@@ -8015,6 +8281,12 @@ impl Runtime {
         interp.base_url = url.into();
         interp.loader = Some(state.borrow().loader.clone());
         install(&mut interp, &state);
+        net::install(&mut interp, &state);
+        let origin = origin_of(url);
+        let kept = |session| Some(&origin).filter(|o| *o != "null").and_then(|o| host.site_data(o, session)).unwrap_or_default();
+        storage::install(&mut interp, &state, kept(false), kept(true));
+        let st = state.clone();
+        interp.live_hook = Some(Rc::new(move |i, o| refresh_list(i, &st, o)));
         install_message_handlers(&interp, &host, url);
         // (VOLANT_NO_TIME_LIMIT=1 lifts it, for profiling under a slow tool.)
         interp.time_limit = if std::env::var_os("VOLANT_NO_TIME_LIMIT").is_some() { None } else { Some(TIME_LIMIT) };
@@ -8100,6 +8372,9 @@ impl Runtime {
         fire(i, &self.state, WINDOW, "load", false);
         fire(i, &self.state, WINDOW, "pageshow", false);
         self.interp.run_microtasks();
+        if self.interp.time_limit == Some(TIME_LIMIT) {
+            self.interp.time_limit = Some(LATER_LIMIT);
+        }
         self.settle(1000.0);
     }
 
@@ -8112,6 +8387,7 @@ impl Runtime {
         scan_transitions(&mut self.interp, &self.state);
         scan_animations(&mut self.interp, &self.state);
         let mut jobs = 20_000;
+        let mut first = true;
         loop {
             let due = self.interp.timers.iter().map(|t| t.due).fold(f64::INFINITY, f64::min);
             let next = (self.interp.now + 16.0).max(due).min(until);
@@ -8123,16 +8399,115 @@ impl Runtime {
             if self.interp.now >= until || jobs == 0 {
                 break;
             }
+            // (Observers look after the first frame and the last: each look is a layout.)
+            if std::mem::take(&mut first) {
+                self.observe();
+            }
         }
         self.interp.now = self.interp.now.max(until);
+        self.observe();
+    }
+
+    /// Gives the page what its network brought since last time, each as a task.
+    /// True if there was anything.
+    pub fn pump(&mut self) -> bool {
+        let mut any = false;
+        // (Not for ever: a socket can bring messages faster than the page reads them.)
+        for _ in 0..256 {
+            let Some(args) = net::next_event(&mut self.interp, &self.state) else { break };
+            any = true;
+            let f = self.interp.realms[0].0.borrow().get_own("__netEvent").cloned();
+            let Some(Slot::Data(f)) = f else { break };
+            self.interp.reset_steps(self.budget);
+            // (It reports its own handlers' errors, as events do.)
+            let _ = self.interp.call(&f, Value::Undefined, args);
+            self.interp.run_microtasks();
+        }
+        if any {
+            flush(&mut self.interp, &self.state);
+        }
+        any
+    }
+
+    /// The app scrolled the page (or its window changed height): scripts hear of it.
+    pub fn scrolled(&mut self, y: f32, view_h: f32) {
+        let (moved, resized) = {
+            let mut s = self.state.borrow_mut();
+            // (Where a script just scrolled to counts until the app has gone there.)
+            let y = if s.scrolled_to.is_some() { s.page_y } else { y.max(0.0) };
+            let was = (s.page_y, s.env.height);
+            s.page_y = y;
+            s.env.height = view_h;
+            if was.1 != view_h {
+                s.geometry = None;
+            }
+            (was.0 != y, was.1 != view_h)
+        };
+        if moved {
+            page_scrolled(&mut self.interp, &self.state);
+        }
+        if resized {
+            fire(&mut self.interp, &self.state, WINDOW, "resize", false);
+        }
+    }
+
+    /// The window's size (or appearance) changed.
+    pub fn resize(&mut self, width: f32, height: f32, dark: bool) {
+        {
+            let mut s = self.state.borrow_mut();
+            if (s.env.width, s.env.height, s.env.dark) == (width, height, dark) {
+                return;
+            }
+            s.env = Env { width, height, dark };
+            s.geometry = None;
+        }
+        fire(&mut self.interp, &self.state, WINDOW, "resize", false);
+        self.interp.run_microtasks();
+    }
+
+    /// Where a script scrolled the page to, for the app to follow.
+    pub fn take_scroll(&mut self) -> Option<f32> {
+        self.state.borrow_mut().scrolled_to.take()
+    }
+
+    /// Lets the page's ResizeObservers and IntersectionObservers look, if anything they could see changed.
+    fn observe(&mut self) {
+        let now = {
+            let s = self.state.borrow();
+            (s.generation, s.page_y, s.env.width, s.env.height)
+        };
+        let f = self.interp.realms[0].0.borrow().get_own("__observe").cloned();
+        let Some(Slot::Data(f)) = f else { return };
+        let changed = std::mem::replace(&mut self.state.borrow_mut().observed, now) != now;
+        let _ = self.interp.call(&f, Value::Undefined, vec![Value::Bool(changed)]);
+        self.interp.run_microtasks();
+    }
+
+    /// Calls `w` (from another thread) whenever [`Runtime::pump`] has something to do.
+    pub fn set_waker(&self, w: Box<dyn Fn() + Send>) {
+        self.state.borrow().inbox.set_waker(w);
+    }
+
+    /// Requests the page made that have had no answer yet.
+    pub fn requests_waiting(&self) -> usize {
+        self.state.borrow().inbox.waiting()
+    }
+
+    /// Milliseconds until the page's next timer is due; None if it has none.
+    pub fn next_timer(&self) -> Option<f64> {
+        let real = self.started.elapsed().as_secs_f64() * 1000.0 + 1000.0;
+        self.interp.timers.iter().map(|t| t.due).fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.min(d)))).map(|d| (d - real).max(0.0))
     }
 
     /// Lets the page's clock catch up with real time (timers, animations).
     pub fn tick(&mut self) {
+        self.pump();
         let real = self.started.elapsed().as_secs_f64() * 1000.0 + 1000.0;
         if real > self.interp.now {
             let ms = real - self.interp.now;
             self.settle(ms);
+        } else {
+            self.observe();
         }
     }
 
@@ -8519,7 +8894,7 @@ impl Runtime {
 /// and the (copy, original) pairs of its canvases.
 fn snapshot_of(s: &State) -> (Snapshot, Vec<(NodeId, NodeId)>) {
     {
-        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default(), shadow: Default::default(), scroll: Default::default() };
+        let mut dom = Dom { nodes: vec![Node { parent: ROOT, children: Vec::new(), data: Data::Document }], ns: Default::default(), attr_ns: Default::default(), contents: Default::default(), log: None, live: Default::default(), shadow: Default::default(), scroll: Default::default(), version: (0, 0) };
         let mut map = vec![ROOT];
         // Interaction states, marked on the copy for `:hover`, `:focus`, `:focus-within` and `:target`.
         let mut marks: HashMap<NodeId, Vec<&'static str>> = HashMap::new();
@@ -8781,6 +9156,10 @@ pub fn stylesheet_links(dom: &Dom, base: &str) -> Vec<(String, String)> {
 }
 
 mod canvas_run;
+mod net;
+mod storage;
+pub use net::{Net, Part};
+pub use storage::Site;
 #[cfg(test)]
 mod tests;
 

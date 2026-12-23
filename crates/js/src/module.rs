@@ -20,6 +20,8 @@ pub trait Loader {
     fn resolve(&self, spec: &str, base: &str) -> String;
     /// The source of the module at `url`.
     fn load(&self, url: &str) -> Result<String, String>;
+    /// These will be loaded next: a loader that can starts on them all at once.
+    fn expect(&self, _urls: Vec<String>) {}
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +101,13 @@ impl Interp {
         let m = Rc::new(RefCell::new(Module { url: url.into(), ns: ns.clone(), body: Some(body), deps: Vec::new(), state: State::Linked, error: None }));
         // In the cache before its imports, so a cycle finds it.
         self.modules.insert(url.into(), m.clone());
+        if let Some(l) = self.loader.clone() {
+            let specs = info.imports.iter().map(|x| &x.0).chain(info.reexports.iter().map(|x| &x.0)).chain(&info.star);
+            let mut next: Vec<String> = specs.map(|s| l.resolve(s, url)).filter(|u| !self.modules.contains_key(u.as_str())).collect();
+            next.sort();
+            next.dedup();
+            l.expect(next);
+        }
         let mut deps = Vec::new();
         for (spec, slot) in &info.imports {
             let dep = self.dependency(spec, url)?;

@@ -123,6 +123,7 @@ fn fast_get(o: &Obj, k: &str, ic: &Cell<u32>) -> Option<Value> {
     match &b.kind {
         Kind::Plain | Kind::Error | Kind::Function(_) => {}
         // An array's length, and its methods (index keys take the slow path).
+        Kind::Array(_) if b.live => return None,
         Kind::Array(a) => {
             if k == "length" {
                 return Some(Value::Num(a.len() as f64));
@@ -137,6 +138,7 @@ fn fast_get(o: &Obj, k: &str, ic: &Cell<u32>) -> Option<Value> {
         ic.set(i as u32);
         return match b.slot_at(i) {
             Slot::Data(v) => Some(v.clone()),
+            Slot::Accessor(Some(g), _) => plain_getter(g),
             _ => None,
         };
     }
@@ -150,6 +152,21 @@ fn fast_get(o: &Obj, k: &str, ic: &Cell<u32>) -> Option<Value> {
         Slot::Data(v) => Some(v.clone()),
         _ => None,
     }
+}
+
+/// The value of a getter that does nothing but return an outer variable
+/// (`get x() { return y }`, `() => y`), without calling it. Bundlers write
+/// every imported name as one, so these are read constantly.
+#[inline]
+pub(crate) fn plain_getter(g: &Obj) -> Option<Value> {
+    let Ok(g) = g.try_borrow() else { return None };
+    let Kind::Function(Callable::Closure(c)) = &g.kind else { return None };
+    let [Op::GetEnv(d, i), Op::Return, ..] = c.code.ops[..] else { return None };
+    if c.code.has_env || c.code.is_async || c.code.is_gen {
+        return None;
+    }
+    let v = env_at(&c.env, d)?.vars.try_borrow().ok()?.get(i as usize)?.clone();
+    Some(v)
 }
 
 fn env_at(env: &Option<Rc<Env>>, depth: u32) -> Option<&Rc<Env>> {
@@ -288,9 +305,9 @@ impl Interp {
     }
 
     #[inline]
-    fn enter(&mut self, code: &Rc<Code>) {
+    fn enter(&mut self, code: &Code) {
         self.frames += 1;
-        self.call_stack.push(code.clone());
+        self.call_stack.push(code);
         // A function runs with the globals of the realm it was made in.
         let r = code.realm.get();
         if r != self.realm {
@@ -303,7 +320,8 @@ impl Interp {
         self.frames = self.frames.saturating_sub(1);
         self.call_stack.pop();
         let r = match self.call_stack.last() {
-            Some(c) => c.realm.get(),
+            // SAFETY: see `Interp::call_stack`.
+            Some(&c) => unsafe { &*c }.realm.get(),
             None => self.base_realm,
         };
         if r != self.realm {
@@ -563,6 +581,27 @@ impl Interp {
         r
     }
 
+    /// Every so often while a script runs: has it run too long? (And, when
+    /// profiling, which function is running.)
+    #[cold]
+    #[inline(never)]
+    fn look_up(&mut self) -> bool {
+        if self.out_of_time() {
+            return true;
+        }
+        if self.profile.is_some() {
+            let who = self.callers().next().map_or((None, 0, None), |c| (c.name.clone(), c.line, c.url.clone()));
+            let now = std::time::Instant::now();
+            // Gaps longer than a second are time outside scripts (network, layout).
+            let ns = self.profile_at.map(|t| now.duration_since(t).as_nanos() as u64).filter(|&ns| ns < 1_000_000_000).unwrap_or(0);
+            self.profile_at = Some(now);
+            if let Some(p) = &mut self.profile {
+                *p.entry(who).or_insert(0) += ns;
+            }
+        }
+        false
+    }
+
     // ------------------------------------------------------------ the loop
 
     pub(crate) fn execute(&mut self, mut stack: Vec<Value>, mut f: Frame, input: Input) -> Res<Exit> {
@@ -574,7 +613,9 @@ impl Interp {
             self.leave();
             return Err(self.error("RangeError", "the script ran too long and was stopped"));
         }
-        let mut code = f.code.clone();
+        // SAFETY: `f` (or the frame it's in) holds the code for as long as it runs here;
+        // `code` changes whenever `f` does.
+        let mut code: &Code = unsafe { &*Rc::as_ptr(&f.code) };
         // The running function's instructions, read without a bounds check: every
         // function ends in a Return and every jump lands inside it.
         let mut ops: *const Op = code.ops.as_ptr();
@@ -687,18 +728,8 @@ impl Interp {
                     macro_rules! tick {
                         () => {
                             self.steps += 1;
-                            if self.steps & 127 == 0 {
-                                if self.out_of_time() {
-                                    break 'inner self.error("RangeError", "the script ran too long and was stopped");
-                                }
-                                if let Some(p) = &mut self.profile {
-                                    let (name, at, url) = self.call_stack.last().map_or((None, 0, None), |c| (c.name.clone(), c.line, c.url.clone()));
-                                    let now = std::time::Instant::now();
-                                    // Gaps longer than a second are time outside scripts (network, layout).
-                                    let ns = self.profile_at.map(|t| now.duration_since(t).as_nanos() as u64).filter(|&ns| ns < 1_000_000_000).unwrap_or(0);
-                                    self.profile_at = Some(now);
-                                    *p.entry((name, at, url)).or_insert(0) += ns;
-                                }
+                            if self.steps & 127 == 0 && self.look_up() {
+                                break 'inner self.error("RangeError", "the script ran too long and was stopped");
                             }
                         };
                     }
@@ -835,19 +866,19 @@ impl Interp {
                             }
                         }
                         Op::GetGlobal(k, ic) => {
-                            let v = tri!(self.get_global(cstr(&code, k), &code.ics[ic as usize..ic as usize + 2]));
+                            let v = tri!(self.get_global(cstr(code, k), &code.ics[ic as usize..ic as usize + 2]));
                             stack.push(v);
                         }
                         Op::SetGlobal(k, ic) => {
                             let v = top!().clone();
-                            tri!(self.set_global(cstr(&code, k), v, &code.ics[ic as usize..ic as usize + 2]));
+                            tri!(self.set_global(cstr(code, k), v, &code.ics[ic as usize..ic as usize + 2]));
                         }
                         Op::PutGlobal(k, ic) => {
                             let v = pop!();
-                            tri!(self.set_global(cstr(&code, k), v, &code.ics[ic as usize..ic as usize + 2]));
+                            tri!(self.set_global(cstr(code, k), v, &code.ics[ic as usize..ic as usize + 2]));
                         }
                         Op::TypeofGlobal(k) => {
-                            let k = cstr(&code, k);
+                            let k = cstr(code, k);
                             let v = if self.global_lex.borrow().get_own(k).is_some() || self.has_property(&self.global_obj.clone(), k) {
                                 let v = tri!(self.get_global(k, &[Cell::new(0), Cell::new(u32::MAX)]));
                                 Interp::typeof_(&v)
@@ -858,18 +889,18 @@ impl Interp {
                         }
                         Op::DeclareLex(k, constant) => {
                             let v = pop!();
-                            let k = cstr(&code, k);
+                            let k = cstr(code, k);
                             let mut lex = self.global_lex.borrow_mut();
                             lex.set_own_rc(k, v, 0);
                             lex.set_readonly(k, constant);
                         }
                         Op::DeclareVar(k) => {
-                            let k = cstr(&code, k);
+                            let k = cstr(code, k);
                             if self.global_lex.borrow().get_own(k).is_none() && self.global_obj.borrow().get_own(k).is_none() {
                                 self.global_obj.borrow_mut().set_own_rc(k, Value::Undefined, 0);
                             }
                         }
-                        Op::ConstAssign(k) => break 'inner self.error("TypeError", &format!("assignment to constant '{}'", cstr(&code, k))),
+                        Op::ConstAssign(k) => break 'inner self.error("TypeError", &format!("assignment to constant '{}'", cstr(code, k))),
                         Op::PushEnv(n) => f.env = Some(Rc::new(Env::new(n, f.env.take()))),
                         Op::PopEnv => f.env = f.env.take().and_then(|e| e.parent.clone()),
                         Op::CloneEnv => {
@@ -880,7 +911,7 @@ impl Interp {
                         }
                         Op::WithGet(k, skip) => {
                             let w = pop!();
-                            let k = cstr(&code, k);
+                            let k = cstr(code, k);
                             if tri!(self.has(&w, k)) {
                                 let v = tri!(self.get(&w, k));
                                 stack.push(v);
@@ -889,7 +920,7 @@ impl Interp {
                         }
                         Op::WithSet(k, flags) => {
                             let w = pop!();
-                            let k = cstr(&code, k);
+                            let k = cstr(code, k);
                             if tri!(self.has(&w, k)) {
                                 let v = top!().clone();
                                 tri!(self.set(&w, k, v));
@@ -900,7 +931,7 @@ impl Interp {
                             }
                         }
                         Op::GetProp(k, ic) => {
-                            let key = cstr(&code, k);
+                            let key = cstr(code, k);
                             let cell = &code.ics[ic as usize];
                             let fast = match stack.last() {
                                 Some(Value::Obj(o)) => fast_get(o, key, cell),
@@ -919,7 +950,7 @@ impl Interp {
                             *top!() = v;
                         }
                         Op::GetMethod(k, ic) => {
-                            let key = cstr(&code, k);
+                            let key = cstr(code, k);
                             let cell = &code.ics[ic as usize];
                             let fast = match stack.last() {
                                 Some(Value::Obj(o)) => fast_get(o, key, cell),
@@ -938,7 +969,7 @@ impl Interp {
                             let v = pop!();
                             let o = pop!();
                             self.set_refused = false;
-                            tri!(self.set_hint(&o, cstr(&code, k), v, Some(&code.ics[ic as usize])));
+                            tri!(self.set_hint(&o, cstr(code, k), v, Some(&code.ics[ic as usize])));
                             if self.set_refused {
                                 self.set_refused = false;
                                 if code.strict {
@@ -947,7 +978,7 @@ impl Interp {
                             }
                         }
                         Op::GetLocalProp(l, k, ic) => {
-                            let key = cstr(&code, k);
+                            let key = cstr(code, k);
                             let cell = &code.ics[ic as usize];
                             let slot = f.lp + l as usize;
                             let fast = match &stack[slot] {
@@ -967,7 +998,7 @@ impl Interp {
                             let v = pop!();
                             let o = pop!();
                             self.set_refused = false;
-                            tri!(self.set_hint(&o, cstr(&code, k), v.clone(), Some(&code.ics[ic as usize])));
+                            tri!(self.set_hint(&o, cstr(code, k), v.clone(), Some(&code.ics[ic as usize])));
                             if self.set_refused {
                                 self.set_refused = false;
                                 if code.strict {
@@ -1017,7 +1048,7 @@ impl Interp {
                         }
                         Op::DelProp(k) => {
                             let o = pop!();
-                            let r = tri!(self.delete_property(&o, cstr(&code, k)));
+                            let r = tri!(self.delete_property(&o, cstr(code, k)));
                             if !r && code.strict {
                                 break 'inner self.error("TypeError", "can't delete a non-configurable property");
                             }
@@ -1034,7 +1065,7 @@ impl Interp {
                             stack.push(Value::Bool(r));
                         }
                         Op::DelGlobal(k) => {
-                            self.global_obj.borrow_mut().delete(cstr(&code, k));
+                            self.global_obj.borrow_mut().delete(cstr(code, k));
                             stack.push(Value::Bool(true));
                         }
                         Op::In => {
@@ -1043,8 +1074,13 @@ impl Interp {
                             if !matches!(o, Value::Obj(_)) {
                                 break 'inner self.error("TypeError", "'in' needs an object");
                             }
-                            let k = tri!(self.key(&k));
-                            let r = tri!(self.has(&o, &k));
+                            let r = match &k {
+                                Value::Str(s) => tri!(self.has(&o, s)),
+                                k => {
+                                    let k = tri!(self.key(k));
+                                    tri!(self.has(&o, &k))
+                                }
+                            };
                             stack.push(Value::Bool(r));
                         }
                         Op::InstanceOf => {
@@ -1217,7 +1253,7 @@ impl Interp {
                                     stack.truncate(f.bp - 2);
                                     stack.push(v);
                                     f = prev;
-                                    code = f.code.clone();
+                                    code = unsafe { &*Rc::as_ptr(&f.code) };
                                     ops = code.ops.as_ptr();
                                     pc = f.pc;
                                 }
@@ -1256,13 +1292,7 @@ impl Interp {
                             // f.call(t, ...) and f.apply(t, list) to a compiled function:
                             // the stack becomes what f(...) with `this` t would have, so f
                             // runs as an ordinary frame instead of through the built-in.
-                            if !is_new {
-                                if let Some(n) = self.unwrap_call_apply(&mut stack, fpos, argc) {
-                                    argc = n;
-                                    fpos = stack.len() - argc - 1;
-                                }
-                            }
-                            let inline = match &stack[fpos] {
+            let plain = |v: &Value| match v {
                                 Value::Obj(o) => match &o.borrow().kind {
                                     Kind::Function(Callable::Closure(c)) if !c.code.is_gen && !c.code.is_async && !(is_new && c.code.arrow) => {
                                         Some((c.code.clone(), c.env.clone(), c.code.class_ctor && c.sup.is_none()))
@@ -1271,6 +1301,14 @@ impl Interp {
                                 },
                                 _ => None,
                             };
+                            let mut inline = plain(&stack[fpos]);
+                            if inline.is_none() && !is_new {
+                                if let Some(n) = self.unwrap_call_apply(&mut stack, fpos, argc) {
+                                    argc = n;
+                                    fpos = stack.len() - argc - 1;
+                                    inline = plain(&stack[fpos]);
+                                }
+                            }
                             tick!();
                             if let Some((c2, env2, base_class)) = inline {
                                 if self.frames >= frame_limit {
@@ -1299,10 +1337,10 @@ impl Interp {
                                 let sloppy = matches!(stack[bp - 2], Value::Undefined | Value::Null);
                                 let nf = self.make_frame(&mut stack, c2, env2, sloppy, bp, argc, is_new);
                                 frames.push(std::mem::replace(&mut f, nf));
-                                code = f.code.clone();
+                                code = unsafe { &*Rc::as_ptr(&f.code) };
                                     ops = code.ops.as_ptr();
                                 pc = 0;
-                                self.enter(&code);
+                                self.enter(code);
                                 continue;
                             }
                             if !Interp::is_callable(&stack[fpos]) {
@@ -1469,13 +1507,13 @@ impl Interp {
                         Op::AddProp(k) => {
                             let v = pop!();
                             if let Value::Obj(o) = top!() {
-                                o.borrow_mut().append(cstr(&code, k).clone(), v);
+                                o.borrow_mut().append(cstr(code, k).clone(), v);
                             }
                         }
                         Op::InitProp(k) => {
                             let v = pop!();
                             if let Value::Obj(o) = top!() {
-                                o.borrow_mut().set_own_rc(cstr(&code, k), v, 0);
+                                o.borrow_mut().set_own_rc(cstr(code, k), v, 0);
                             }
                         }
                         Op::InitElem => {
@@ -1489,7 +1527,7 @@ impl Interp {
                         Op::InitAccessor(k, getter) => {
                             let fv = pop!();
                             if let Value::Obj(o) = top!() {
-                                define_accessor(o, cstr(&code, k), fv, getter, true);
+                                define_accessor(o, cstr(code, k), fv, getter, true);
                             }
                         }
                         Op::InitAccessorElem(getter) => {
@@ -1545,7 +1583,7 @@ impl Interp {
                         Op::DefMethod(_, flags) | Op::DefMethodElem(flags) => {
                             let fv = pop!();
                             let key = match op {
-                                Op::DefMethod(k, _) => cstr(&code, k).clone(),
+                                Op::DefMethod(k, _) => cstr(code, k).clone(),
                                 _ => {
                                     let k = pop!();
                                     tri!(self.key(&k))
@@ -1788,7 +1826,7 @@ impl Interp {
                     Some(prev) => {
                         stack.truncate(f.bp.saturating_sub(2));
                         f = prev;
-                        code = f.code.clone();
+                        code = unsafe { &*Rc::as_ptr(&f.code) };
                                     ops = code.ops.as_ptr();
                     }
                     None => {
@@ -1889,6 +1927,7 @@ impl Interp {
         if let Value::Num(n) = k {
             let i = *n as usize;
             if i as f64 == *n {
+                self.freshen(o);
                 match o {
                     Value::Obj(ob) => match &ob.borrow().kind {
                         Kind::Array(a) => {
@@ -2131,6 +2170,13 @@ impl Interp {
     /// The iterator's next value, or None when it's done.
     pub(crate) fn iter_next(&mut self, it: &Value) -> Res<Option<Value>> {
         let Value::Obj(o) = it else { return Ok(None) };
+        let list = match &o.borrow().kind {
+            Kind::Iter(IterState::Array(a, _)) if a.borrow().live => Some(Value::Obj(a.clone())),
+            _ => None,
+        };
+        if let Some(l) = list {
+            self.freshen(&l);
+        }
         {
             let mut b = o.borrow_mut();
             match &mut b.kind {

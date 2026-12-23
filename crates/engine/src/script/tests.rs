@@ -243,7 +243,7 @@ fn platform_apis() {
           const fd = new FormData(); fd.append('a', 1); out.push('form ' + [...fd.keys()].join())
           async function go() { const r = await fetch('/echo', { method: 'PUT', body: JSON.stringify({ n: 1 }) }); out.push('async ' + await r.text()) }
           go()
-          setTimeout(() => console.log(out.join(' | ')), 10)
+          setTimeout(() => console.log(out.join(' | ')), 40)
         </script></body>"#,
     );
     assert_eq!(
@@ -1223,4 +1223,254 @@ fn scripting_off() {
     }
     rt.tick();
     assert!(rt.snapshot().title.is_empty());
+}
+
+/// A network that takes its time, on other threads.
+struct SlowNet(std::sync::Mutex<Vec<String>>);
+
+impl Net for SlowNet {
+    fn request(&self, req: &Request) -> Option<Reply> {
+        let name = req.url.rsplit('/').next().unwrap_or("");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let body = req.body.map(|b| format!("{b:?}")).unwrap_or_default();
+        self.0.lock().unwrap().push(format!("{} {name} {body}", req.method));
+        (name != "gone").then(|| Reply::ok(200, "application/json", format!("{{\"n\":\"{name}\"}}").into_bytes()))
+    }
+    fn stream(&self, req: &Request, sink: &mut dyn FnMut(Part) -> bool) -> bool {
+        if req.url.ends_with("/events") {
+            let id = req.headers.iter().find(|(k, _)| k == "last-event-id").map(|(_, v)| v.clone()).unwrap_or_default();
+            if !sink(Part::Head(Reply::ok(200, "text/event-stream", Vec::new()))) {
+                return true;
+            }
+            for d in ["retry: 5\nid: 7\nda", "ta: one\ndata: two\n\n", ": note\nevent: tick\r\ndata:3\r\n\r\n"] {
+                sink(Part::Data(if id.is_empty() { d.into() } else { format!("data: again after {id}\n\n").into_bytes() }));
+            }
+            return true;
+        }
+        if req.url.ends_with("/slow") {
+            sink(Part::Head(Reply::ok(200, "text/plain", Vec::new())));
+            for k in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if !sink(Part::Data(format!("{k};").into_bytes())) {
+                    self.0.lock().unwrap().push("stopped".into());
+                    return false;
+                }
+            }
+            return true;
+        }
+        let Some(mut r) = self.request(req) else { return false };
+        let b = std::mem::take(&mut r.body);
+        sink(Part::Head(r)) && sink(Part::Data(b))
+    }
+    fn socket(&self, url: &str, page: &str, protocols: &[String], commands: std::sync::mpsc::Receiver<volant_core::ws::Command>, _again: std::sync::mpsc::Sender<volant_core::ws::Command>, tell: &mut dyn FnMut(volant_core::ws::Event) -> bool) {
+        use volant_core::ws::{Command, Event};
+        tell(Event::Open(protocols[0].clone()));
+        tell(Event::Text(format!("{url} from {page}")));
+        for c in commands {
+            match c {
+                Command::Text(t) => tell(Event::Text(t)),
+                Command::Binary(b) => tell(Event::Binary(b)),
+                Command::Close(code, why) => {
+                    tell(Event::Closed(code.unwrap_or(1005), why, true));
+                    return;
+                }
+                _ => true,
+            };
+        }
+    }
+}
+
+struct SlowHost(std::sync::Arc<SlowNet>);
+
+impl Host for SlowHost {
+    fn request(&self, _: &Request) -> Option<Reply> {
+        panic!("nothing should hold the page up");
+    }
+    fn net(&self) -> Option<std::sync::Arc<dyn Net>> {
+        Some(self.0.clone())
+    }
+}
+
+fn until(rt: &mut Runtime, done: &str) {
+    for _ in 0..400 {
+        rt.tick();
+        if matches!(rt.interp.run(done), Ok(Value::Bool(true))) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("never: {done}\n{:?}\n{:?}", rt.interp.run("JSON.stringify(window.out)").map(|v| format!("{v:?}")), rt.take_console());
+}
+
+#[test]
+fn the_page_runs_while_its_requests_do() {
+    let net = std::sync::Arc::new(SlowNet(Default::default()));
+    let env = Env { width: 800.0, height: 600.0, dark: false };
+    let mut rt = Runtime::new("<body></body>", "https://example.com/", env, Rc::new(SlowHost(net.clone())));
+    rt.run_scripts();
+    let get = |rt: &mut Runtime, js: &str| -> String {
+        let v = rt.interp.run(js).unwrap();
+        rt.interp.to_str(&v).unwrap().to_string()
+    };
+    // Six requests at once take about as long as one, and the page goes on meanwhile.
+    let t = std::time::Instant::now();
+    rt.interp.run("window.out = []; for (const n of 'abcdef') fetch('/' + n).then(r => r.json()).then(j => out.push(j.n)); out.push('first')").unwrap();
+    assert_eq!(rt.requests_waiting(), 6);
+    until(&mut rt, "out.length === 7");
+    assert!(t.elapsed().as_millis() < 300, "{:?}", t.elapsed());
+    assert_eq!(get(&mut rt, "out[0] + [...out.slice(1)].sort().join('')"), "firstabcdef");
+    // Bytes go out as bytes; a failed request rejects.
+    rt.interp.run("out = []; fetch('/up', {method: 'POST', body: new Uint8Array([0, 255])}).then(r => r.text()).then(t => out.push(t)); fetch('/gone').catch(e => out.push(e.name))").unwrap();
+    until(&mut rt, "out.length === 2");
+    assert!(net.0.lock().unwrap().iter().any(|l| l == "POST up [0, 255]"), "{:?}", net.0.lock().unwrap());
+    assert_eq!(get(&mut rt, "out.sort().join()"), "TypeError,{\"n\":\"up\"}");
+    // A body read as it comes, then stopped.
+    rt.interp.run("out = []; const ac = new AbortController(); fetch('/slow', {signal: ac.signal}).then(async r => { const rd = r.body.getReader(); const d = new TextDecoder(); for (let k = 0; k < 2; k++) out.push(d.decode((await rd.read()).value)); ac.abort(); await rd.read() }).catch(e => out.push(e.name))").unwrap();
+    until(&mut rt, "out.length === 3");
+    assert_eq!(get(&mut rt, "out.join()"), "0;,1;,AbortError");
+    // XMLHttpRequest: its states, its response types.
+    rt.interp.run("out = []; const x = new XMLHttpRequest(); x.open('GET', '/x'); x.responseType = 'json'; x.onreadystatechange = () => out.push(x.readyState); x.onloadend = () => out.push(x.response.n, x.status, x.statusText); x.send()").unwrap();
+    until(&mut rt, "out.length === 6");
+    assert_eq!(get(&mut rt, "out.join()"), "2,3,4,x,200,OK");
+    // Server-sent events, and connecting again after the end.
+    rt.interp.run("out = []; const es = new EventSource('/events'); es.onmessage = e => out.push(e.data + '#' + e.lastEventId); es.addEventListener('tick', e => out.push('tick ' + e.data)); es.onerror = () => out.push('error ' + es.readyState)").unwrap();
+    until(&mut rt, "out.length >= 4");
+    assert_eq!(get(&mut rt, "es.close(); JSON.stringify(out.slice(0, 4))"), r#"["one\ntwo#7","tick 3","error 0","again after 7#7"]"#);
+    // WebSockets.
+    rt.interp.run("out = []; const ws = new WebSocket('/live', 'chat'); ws.binaryType = 'arraybuffer'; ws.onopen = () => { out.push('open ' + ws.protocol + ' ' + ws.url); ws.send('hi'); ws.send(new Uint8Array([1, 2])); ws.close(3001, 'done') }; ws.onmessage = e => out.push(typeof e.data === 'string' ? e.data : new Uint8Array(e.data).join()); ws.onclose = e => out.push(e.code + e.reason + e.wasClean + ws.readyState)").unwrap();
+    until(&mut rt, "out.length === 2 || out.length === 5");
+    until(&mut rt, "ws.readyState === 3");
+    assert_eq!(get(&mut rt, "out[0]"), "open chat wss://example.com/live");
+    assert_eq!(get(&mut rt, "out[out.length - 1]"), "3001donetrue3");
+    assert_eq!(get(&mut rt, "(() => { try { new WebSocket('ws://other.com/') } catch (e) { return e.name } })()"), "SecurityError");
+}
+
+#[test]
+fn dom_lists_are_live() {
+    let mut rt = page("<div id=d><i class=x></i><b class=x></b>t</div><p id=o></p>");
+    rt.interp
+        .run(
+            "const d = document.getElementById('d'), out = [];
+             const kids = d.childNodes, els = d.children, xs = document.getElementsByClassName('x'), bs = d.getElementsByTagName('B');
+             out.push(kids === d.childNodes, kids.length, els.length, xs.length, bs.length);
+             d.appendChild(document.createElement('b'));
+             out.push(kids.length, els.length, xs.length, bs.length, bs[1] === d.lastChild);
+             bs[1].className = 'x y';
+             out.push(xs.length, [...xs].length, Array.from(els).length, [].map.call(kids, n => n.nodeName).join('/'));
+             let n = 0; while (xs.length) { xs[0].remove(); n++ }
+             const f = document.createDocumentFragment(); while (kids.length) f.appendChild(kids[0]);
+             out.push(n, kids.length, f.childNodes.length, document.querySelectorAll('p').length);
+             document.getElementById('o').textContent = out.join()",
+        )
+        .unwrap();
+    assert_eq!(text_of(&rt, "o"), "true,3,2,2,1,4,3,2,2,true,3,3,3,I/B/#text/B,3,0,1,1");
+}
+
+#[test]
+fn scrolling_and_observers() {
+    let mut rt = page(
+        "<!DOCTYPE html><style>body{margin:0} div{height:500px} #bar{margin:0;position:fixed;top:10px;left:0;width:50px;height:20px} #pad{width:200px;height:40px;padding:5px;border:1px solid}</style>
+         <p id=bar></p><div id=a></div><div id=b></div><div id=c></div><div id=pad></div><script>
+         const out = [], $ = id => document.getElementById(id), seen = [], sizes = [];
+         const io = new IntersectionObserver(l => l.forEach(e => seen.push(e.target.id + (e.isIntersecting ? '+' + e.intersectionRatio.toFixed(1) : '-'))), { threshold: [0, 0.5] });
+         for (const k of 'abc') io.observe($(k));
+         new ResizeObserver(l => sizes.push(...l.map(e => [e.contentRect.width, e.contentRect.height, e.contentRect.left, e.borderBoxSize[0].inlineSize].join('x')))).observe($('pad'));
+         let scrolls = 0; addEventListener('scroll', () => scrolls++); document.addEventListener('scroll', e => { if (e.target === document) scrolls += 10 });
+         </script>",
+    );
+    let get = |rt: &mut Runtime, js: &str| -> String {
+        let v = rt.interp.run(js).unwrap();
+        rt.interp.to_str(&v).unwrap().to_string()
+    };
+    rt.tick();
+    // The window is 600 tall: a is all in it, b a fifth, c not at all.
+    assert_eq!(get(&mut rt, "[innerHeight, scrollY, document.documentElement.scrollHeight].join()"), "600,0,1552");
+    assert_eq!(get(&mut rt, "seen.splice(0).join()"), "a+1.0,b+0.2,c-");
+    assert_eq!(get(&mut rt, "sizes.splice(0).join()"), "200x40x5x212");
+    // The person scrolls.
+    rt.scrolled(450.0, 600.0);
+    rt.scrolled(500.0, 600.0);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    rt.tick();
+    assert_eq!(get(&mut rt, "[scrollY, document.documentElement.scrollTop, scrolls, $('b').getBoundingClientRect().top, $('bar').getBoundingClientRect().top, $('b').offsetTop].join()"), "500,500,11,0,10,500");
+    assert_eq!(get(&mut rt, "seen.splice(0).join()"), "a+0.0,b+1.0,c+0.2");
+    assert_eq!(get(&mut rt, "[document.elementFromPoint(100, 50).id, document.elementFromPoint(100, 550).id, document.elementFromPoint(20, 15).id, document.elementFromPoint(-1, 0)].join()"), "b,c,bar,");
+    assert_eq!(rt.take_scroll(), None);
+    // A script does: no further than the page goes.
+    rt.interp.run("scrollBy(0, 100); scrollTo({ top: 1e9 })").unwrap();
+    assert_eq!(rt.take_scroll(), Some(952.0));
+    rt.interp.run("$('a').scrollIntoView(); $('pad').style.width = '300px'").unwrap();
+    assert_eq!(rt.take_scroll(), Some(0.0));
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    rt.tick();
+    assert_eq!(get(&mut rt, "[scrollY, sizes.join(), seen.join()].join(' ')"), "0 300x40x5x312 a+1.0,b+0.2,c-");
+}
+
+/// Keeps what sites store, as the app does.
+#[derive(Default)]
+struct Keeper(RefCell<HashMap<(String, bool), Site>>);
+
+impl Host for Keeper {
+    fn request(&self, _: &Request) -> Option<Reply> {
+        None
+    }
+    fn site_data(&self, origin: &str, session: bool) -> Option<Site> {
+        Some(self.0.borrow_mut().entry((origin.into(), session)).or_default().clone())
+    }
+}
+
+#[test]
+fn storage_outlives_the_page() {
+    let host = Rc::new(Keeper::default());
+    let open = |url: &str| {
+        let mut rt = Runtime::new("<body></body>", url, Env { width: 800.0, height: 600.0, dark: false }, host.clone());
+        rt.run_scripts();
+        rt
+    };
+    let get = |rt: &mut Runtime, js: &str| -> String {
+        let v = rt.interp.run(js).unwrap();
+        rt.interp.to_str(&v).unwrap().to_string()
+    };
+    let mut a = open("https://example.com/a");
+    assert_eq!(
+        get(&mut a, "localStorage.setItem('b', 2); localStorage.token = 'x'; localStorage['a'] = null; sessionStorage.s = 1; delete localStorage.b; \
+             [localStorage.length, Object.keys(localStorage).join(), 'token' in localStorage, localStorage.nope, localStorage.getItem('nope'), localStorage.key(1), localStorage instanceof Storage, JSON.stringify(localStorage)].join(' ')"),
+        r#"2 a,token true   token true {"a":"null","token":"x"}"#
+    );
+    a.interp
+        .run("window.out = []; const r = indexedDB.open('d', 2);
+             r.onupgradeneeded = e => { out.push('up' + e.oldVersion + e.newVersion); const s = r.result.createObjectStore('s', { keyPath: 'id', autoIncrement: true }); s.createIndex('w', 'w', { multiEntry: true }) };
+             r.onsuccess = async () => {
+               const db = r.result, p = q => new Promise((y, n) => { q.onsuccess = () => y(q.result); q.onerror = () => n(q.error) });
+               let t = db.transaction('s', 'readwrite'), s = t.objectStore('s');
+               out.push(await p(s.add({ w: ['x', 'y'], d: new Date(5), f: new File(['hi'], 'n.txt', { type: 'text/plain' }) })), await p(s.put({ id: 7, w: ['y'] })), await p(s.add({ w: 'z' })));
+               try { await p(s.add({ id: 7 })) } catch (e) { out.push(e.name) }
+             }")
+        .unwrap();
+    until(&mut a, "out.length === 5");
+    assert_eq!(get(&mut a, "out.join()"), "up02,1,7,8,ConstraintError");
+    drop(a);
+    // Another page of the site, after the browser saved and read it back. (The failed add took its transaction back.)
+    {
+        let kept = host.0.borrow()[&("https://example.com".to_string(), false)].clone();
+        let mut d = kept.lock().unwrap();
+        assert!(d.dirty);
+        *d = volant_core::sitedata::SiteData::load(&d.save()).unwrap();
+    }
+    let mut b = open("https://example.com/b");
+    assert_eq!(get(&mut b, "localStorage.token + sessionStorage.s"), "x1");
+    b.interp
+        .run("window.out = []; const r = indexedDB.open('d'); r.onsuccess = () => {
+               const s = r.result.transaction('s', 'readwrite').objectStore('s'); out.push(r.result.version);
+               s.count().onsuccess = e => out.push(e.target.result);
+               s.add({ w: ['x', 'y'], f: new File(['hi'], 'n.txt', { type: 'text/plain' }) }); s.put({ id: 7, w: ['y'] });
+               s.transaction.oncomplete = () => {
+                 const ix = r.result.transaction('s').objectStore('s').index('w');
+                 ix.openCursor(null, 'prev').onsuccess = e => { const c = e.target.result; if (c) { out.push(c.key + c.primaryKey); c.continue() } else ix.get('x').onsuccess = async e => { const f = e.target.result.f; out.push(f instanceof File, f.name, f.type, await f.text()) } } } }")
+        .unwrap();
+    until(&mut b, "out.length === 9");
+    assert_eq!(get(&mut b, "out.join()"), "2,0,y7,y1,x1,true,n.txt,text/plain,hi");
+    // Another site sees none of it.
+    let mut c = open("https://other.com/");
+    assert_eq!(get(&mut c, "localStorage.length + String(localStorage.token)"), "0undefined");
 }

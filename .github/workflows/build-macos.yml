@@ -57,6 +57,7 @@ jobs:
           SITE="$RUNNER_TEMP/smoke-site"; mkdir -p "$SITE"; cp scripts/smoke/* "$SITE/"
           cp "$(ls /System/Library/Fonts/Supplemental/*.ttf | head -1)" "$SITE/face.ttf"
           python3 -m http.server 8765 --bind :: --directory "$SITE" > smoke/server-log.txt 2>&1 &
+          python3 scripts/smoke/live.py 8766 > smoke/live-log.txt 2>&1 &
           START=$(date +%s)
           ( dist/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
           PID=$!

@@ -476,16 +476,52 @@ pub fn inspect(i: &mut Interp, v: &Value, top: bool, depth: u32) -> String {
     }
 }
 
+/// Where `n` first is in `s`. Scripts mostly look for short text in short
+/// text, where preparing a clever search costs more than a simple one takes.
+fn find_text(s: &str, n: &str) -> Option<usize> {
+    let (h, p) = (s.as_bytes(), n.as_bytes());
+    let Some((&first, rest)) = p.split_first() else { return Some(0) };
+    if p.len() > h.len() {
+        return None;
+    }
+    if h.len() > 2048 && p.len() > 1 {
+        return s.find(n);
+    }
+    let last = h.len() - p.len();
+    let mut at = 0;
+    while at <= last {
+        at += h[at..=last].iter().position(|&b| b == first)?;
+        if &h[at + 1..at + p.len()] == rest {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// What [`structured_clone`] has cloned so far, by the original's address (kept alive meanwhile).
+#[derive(Default)]
+pub struct CloneMemo(std::collections::HashMap<usize, (Obj, Value)>);
+
+impl CloneMemo {
+    fn get(&self, o: &Obj) -> Option<&Value> {
+        self.0.get(&(Rc::as_ptr(o) as usize)).map(|c| &c.1)
+    }
+    fn push(&mut self, (o, c): (Obj, Value)) {
+        self.0.insert(Rc::as_ptr(&o) as usize, (o, c));
+    }
+}
+
 /// The structured clone algorithm (`structuredClone`, `postMessage`):
 /// a deep copy keeping shared and cyclic references, Maps, Sets, Dates,
 /// RegExps, buffers and errors; functions and symbols cannot be cloned.
-pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut Vec<(Obj, Value)>) -> Res<Value> {
+pub fn structured_clone(i: &mut Interp, v: &Value, memo: &mut CloneMemo) -> Res<Value> {
     let o = match v {
         Value::Obj(o) => o.clone(),
         Value::Str(s) if s.starts_with("\0@") => return Err(i.error("DataCloneError", "Symbol() could not be cloned.")),
         _ => return Ok(v.clone()),
     };
-    if let Some((_, c)) = memo.iter().find(|(k, _)| Rc::ptr_eq(k, &o)) {
+    if let Some(c) = memo.get(&o) {
         return Ok(c.clone());
     }
     enum Shape {
@@ -793,6 +829,14 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
                 Kind::Array(a) if !o.borrow().arguments => Some(a.clone()),
                 _ => None,
             };
+            // (Through a proxy: what its traps say.)
+            let mut under = v.clone();
+            let mut proxy = false;
+            while let Some((t, _)) = Interp::proxy_parts(&under) {
+                under = t;
+                proxy = true;
+            }
+            let array = if proxy && matches!(&under, Value::Obj(o) if o.borrow().is_array()) { Some(items(i, v)?) } else { array };
             let out = if let Some(a) = array {
                 let mut parts = Vec::new();
                 for x in &a {
@@ -804,7 +848,7 @@ fn json_stringify(i: &mut Interp, v: &Value, indent: &str, cur: &str, seen: &mut
                     format!("[{open}{}{close}{cur}]", parts.join(sep))
                 }
             } else {
-                let keys = o.borrow().own_keys();
+                let keys = if proxy { i.enumerable_keys_of(v)? } else { o.borrow().own_keys() };
                 let mut parts = Vec::new();
                 for k in keys {
                     if k.starts_with("\0@") {
@@ -2026,9 +2070,8 @@ pub fn install(i: &mut Interp) {
     def(i, &sp, "indexOf", move |i, t, a| {
         let s = this_str(i, &t)?;
         let n = i.to_str(&arg(&a, 0))?;
-        let from = pos_arg(i, &a, 1, 0.0, utf16_len(&s))?;
-        let start = byte_at16(&s, from);
-        Ok(Value::Num(s[start..].find(&*n).map(|p| index16(&s, start + p) as f64).unwrap_or(-1.0)))
+        let start = if a.len() < 2 { 0 } else { byte_at16(&s, pos_arg(i, &a, 1, 0.0, utf16_len(&s))?) };
+        Ok(Value::Num(find_text(&s[start..], &n).map(|p| index16(&s, start + p) as f64).unwrap_or(-1.0)))
     });
     def(i, &sp, "lastIndexOf", move |i, t, a| {
         let s = this_str(i, &t)?;
@@ -2053,8 +2096,8 @@ pub fn install(i: &mut Interp) {
             return i.throw("TypeError", "the first argument to includes can't be a regular expression");
         }
         let n = i.to_str(&nv)?;
-        let from = pos_arg(i, &a, 1, 0.0, utf16_len(&s))?;
-        Ok(Value::Bool(s[byte_at16(&s, from)..].contains(&*n)))
+        let start = if a.len() < 2 { 0 } else { byte_at16(&s, pos_arg(i, &a, 1, 0.0, utf16_len(&s))?) };
+        Ok(Value::Bool(find_text(&s[start..], &n).is_some()))
     });
     def(i, &sp, "startsWith", move |i, t, a| {
         let s = this_str(i, &t)?;
@@ -3070,7 +3113,7 @@ pub fn install(i: &mut Interp) {
 
     // ---------------------------------------------------------- misc
     let structured = i.native(|i, _t, a| {
-        let mut memo = Vec::new();
+        let mut memo = CloneMemo::default();
         structured_clone(i, &arg(&a, 0), &mut memo)
     });
     global(i, "structuredClone", structured);

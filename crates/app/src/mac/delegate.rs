@@ -35,6 +35,7 @@ define_class!(
                 actions::save_session(b);
             });
             super::net::save_cookies();
+            super::sitedata::save();
             NSApplicationTerminateReply::TerminateNow
         }
 
@@ -186,6 +187,7 @@ pub fn start_timers(b: &Browser) {
 fn housekeeping(b: &mut Browser) {
     actions::save_session(b);
     super::net::save_cookies();
+    super::sitedata::save_soon();
     actions::sleep_idle(b);
     super::blocking::maybe_update(b);
     super::weather::tick(b);
@@ -537,7 +539,25 @@ pub fn smoke_test(b: &mut Browser) {
         let title = b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default();
         rep9.lock().unwrap().push_str(&format!("canard back to the first tab: {}\n", if title.contains("typed volant") { "resumed as it was" } else { "reloaded" }));
     }));
-    step(91.0, Box::new(move |_b| {
+    // A live page (scripts/smoke/live.py is its server): timers, scrolling, sockets, streams, storage.
+    const LIVE: &str = "http://127.0.0.1:8765/live.html";
+    let title = |b: &Browser| b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default();
+    step(91.0, Box::new(|b| actions::navigate(b, LIVE)));
+    step(94.0, Box::new(|b| super::engine_view::scroll_to(b, 1800.0)));
+    let rep10 = report.clone();
+    step(95.5, Box::new(move |b| {
+        rep10.lock().unwrap().push_str(&format!("canard live: {}\n", title(b)));
+        super::engine_view::eval(b, "scrollTo(0, 300)");
+    }));
+    let rep11 = report.clone();
+    step(96.5, Box::new(move |b| {
+        rep11.lock().unwrap().push_str(&format!("canard live, scrolled by its script: {:.0}\n", super::engine_view::scrolled(b)));
+        super::sitedata::save();
+        actions::navigate(b, "http://127.0.0.1:8765/live.html?again");
+    }));
+    let rep12 = report.clone();
+    step(99.0, Box::new(move |b| rep12.lock().unwrap().push_str(&format!("canard live, again: {}\n", title(b)))));
+    step(99.5, Box::new(move |_b| {
         let _ = std::fs::write(format!("{dir2}/report.txt"), rep.lock().unwrap().as_str());
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         app.terminate(None);

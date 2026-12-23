@@ -2928,12 +2928,11 @@ impl<'r> Ctx<'_> {
     /// (taking in any layers inside it).
     fn add_layer(&mut self, items_at: usize, hits_at: usize, links_at: usize, kind: LayerKind) {
         let (ni, nh, nl) = (self.items.len(), self.hits.len(), self.links.len());
-        // (One that draws nothing still moves, for where scripts see it, in a scroller.)
-        let in_scroller = matches!(kind, LayerKind::Sticky { scroller, .. } if scroller != NodeId::MAX);
-        if ni == items_at && !(in_scroller && nh > hits_at) {
+        // (One that draws nothing still moves, for where scripts see it.)
+        if ni == items_at && nh == hits_at {
             return;
         }
-        self.layers.retain(|l| !(l.items.0 >= items_at && l.items.1 <= ni));
+        self.layers.retain(|l| !(l.items.0 >= items_at && l.items.1 <= ni && l.hits.0 >= hits_at));
         self.layers.push(Layer { items: (items_at, ni), hits: (hits_at, nh), links: (links_at, nl), kind });
     }
 
@@ -5688,6 +5687,10 @@ fn soft_break(word: &str, prev: char, next: char, s: &Style) -> bool {
     let all = s.break_all;
     if s.line_break == 3 {
         return true;
+    }
+    // Inside an ordinary word, as nearly every call is.
+    if next.is_ascii_alphanumeric() && prev.is_ascii_alphanumeric() {
+        return all;
     }
     // Closing punctuation and the like never start a line; opening punctuation never ends one.
     const NO_BEFORE: &str = ")]}!?:;,.、。，．？！）」』】〕〉》〗〙〛］｝｠\u{301c}\u{30a0}｡､";

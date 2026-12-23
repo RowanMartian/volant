@@ -495,6 +495,11 @@ pub fn blocks(url: &str, page: &str, dest: volant_engine::script::Dest) -> bool 
     s.rules.network.blocks(&blocker::Req::new(url, &host, t))
 }
 
+/// [`blocks`], for a page's WebSocket.
+pub fn blocks_socket(url: &str, page: &str) -> bool {
+    shared_for(page).is_some_and(|(s, host)| s.rules.network.blocks(&blocker::Req::new(url, &host, ty::WEBSOCKET)))
+}
+
 /// A style sheet hiding the ads on a page in Volant's engine: a rule for each
 /// filter whose class or id is on the page (`keys`: ".class" and "#id"), and the
 /// few with neither. Empty when there's nothing to hide.

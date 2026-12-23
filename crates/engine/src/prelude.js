@@ -4,6 +4,8 @@
 (function (g) {
   'use strict'
   const noop = () => {}
+  // (The originals: pages put their own in their place, some built on what's below.)
+  const { setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask } = g
   const define = (o, k, get, set) => Object.defineProperty(o, k, { get, set: set || noop })
 
   // ---------------------------------------------------------------- DOMException
@@ -200,20 +202,63 @@
     }
   }
   g.EventTarget = EventTarget
+  // Dispatches through a target and what it's in: IndexedDB's request, transaction and database
+  // (idb.js). True if a listener threw.
+  g.__firePath = (e, path) => {
+    let threw = false
+    const call = (t, f, passive) => {
+      if (!f) return
+      e['\0passive'] = passive
+      try {
+        if (typeof f === 'function') { if (g.__fullyActive(f)) f.call(t, e) } else f.handleEvent(e)
+      } catch (err) { threw = true; g.reportError(err) } finally { e['\0passive'] = false }
+    }
+    const at = (t, phase, capture) => {
+      if (e['\0stop']) return
+      try { e.currentTarget = t; e.eventPhase = phase } catch (_) {}
+      const all = targetListeners.get(t), l = (all && all.get(e.type)) || []
+      const h = capture ? null : t['on' + e.type]
+      if (h) call(t, h)
+      for (const x of l.slice()) {
+        if (e['\0stopNow']) break
+        if (x.removed || x.capture !== capture) continue
+        if (x.once) t.removeEventListener(e.type, x.f, { capture })
+        call(t, x.f, x.passive)
+      }
+    }
+    e['\0dispatching'] = true
+    try { e.isTrusted = true; e.target = path[0]; e.srcElement = path[0] } catch (_) {}
+    for (let i = path.length - 1; i > 0; i--) at(path[i], 1, true)
+    at(path[0], 2, true); at(path[0], 2, false)
+    if (e.bubbles) for (let i = 1; i < path.length; i++) at(path[i], 3, false)
+    e['\0dispatching'] = e['\0stop'] = e['\0stopNow'] = false
+    try { e.eventPhase = 0; e.currentTarget = null } catch (_) {}
+    return threw
+  }
+  // IndexedDB is read in when a script first asks for any of it.
+  for (const k of ['indexedDB', 'IDBCursor', 'IDBCursorWithValue', 'IDBDatabase', 'IDBFactory', 'IDBIndex', 'IDBKeyRange', 'IDBObjectStore', 'IDBOpenDBRequest', 'IDBRecord', 'IDBRequest', 'IDBTransaction', 'IDBVersionChangeEvent', 'DOMStringList']) {
+    Object.defineProperty(g, k, { get() { __idbLoad(); return g[k] }, set(v) { Object.defineProperty(g, k, { value: v, writable: true, configurable: true, enumerable: true }) }, configurable: true, enumerable: k === 'indexedDB' })
+  }
 
   class AbortSignal extends EventTarget {
     constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null }
     throwIfAborted() { if (this.aborted) throw this.reason }
     static abort(reason) { const c = new AbortController(); c.abort(reason); return c.signal }
-    static timeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(new Error('TimeoutError')), ms); return c.signal }
-    static any(list) { const c = new AbortController(); for (const s of list) s.addEventListener('abort', () => c.abort(s.reason)); return c.signal }
+    static timeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms); return c.signal }
+    static any(list) {
+      const c = new AbortController(), all = [...list]
+      const gone = all.find(s => s.aborted)
+      if (gone) c.abort(gone.reason)
+      else for (const s of all) s.addEventListener('abort', () => c.abort(s.reason), { once: true })
+      return c.signal
+    }
   }
   class AbortController {
     constructor() { this.signal = new AbortSignal() }
     abort(reason) {
       if (this.signal.aborted) return
       this.signal.aborted = true
-      this.signal.reason = reason === undefined ? new Error('AbortError') : reason
+      this.signal.reason = reason === undefined ? new DOMException('The operation was aborted.', 'AbortError') : reason
       this.signal.dispatchEvent(new Event('abort'))
     }
   }
@@ -398,11 +443,16 @@
   }
   g.screen = { width: 1512, height: 982, availWidth: 1512, availHeight: 950, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener: noop } }
   for (const k of ['innerWidth', 'outerWidth']) define(g, k, () => __width())
-  define(g, 'innerHeight', () => 900)
-  define(g, 'outerHeight', () => 1000)
+  define(g, 'innerHeight', () => __height())
+  define(g, 'outerHeight', () => __height() + 80)
   g.devicePixelRatio = 2
-  for (const k of ['scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) g[k] = 0
-  g.scrollTo = g.scrollBy = g.scroll = noop
+  for (const k of ['scrollY', 'pageYOffset']) define(g, k, () => __pageScroll())
+  for (const k of ['scrollX', 'pageXOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) g[k] = 0
+  // scroll(x, y) or scroll({ top }): the window scrolls down only (Canard fits pages to its width).
+  const scrollY = a => { const v = a.length > 1 ? a[1] : a[0] && typeof a[0] === 'object' ? a[0].top : undefined; return v === undefined ? null : +v || 0 }
+  g.scroll = function scroll(...a) { const y = scrollY(a); if (y !== null) __pageScroll(y) }
+  g.scrollTo = function scrollTo(...a) { const y = scrollY(a); if (y !== null) __pageScroll(y) }
+  g.scrollBy = function scrollBy(...a) { const y = scrollY(a); if (y) __pageScroll(__pageScroll() + y) }
   g.alert = noop
   g.print = noop
   g.confirm = () => false
@@ -480,26 +530,46 @@
     })
   }
 
+  // localStorage and sessionStorage: the site's own store (__local, __session), with its names as properties.
+  const stores = new WeakMap()
+  const storeOf = s => { const f = stores.get(s); if (!f) throw new TypeError('Illegal invocation'); return f }
   class Storage {
-    constructor() { Object.defineProperty(this, '_d', { value: new Map() }) }
-    get length() { return this._d.size }
-    key(i) { return [...this._d.keys()][i] ?? null }
-    getItem(k) { return this._d.has(String(k)) ? this._d.get(String(k)) : null }
-    setItem(k, v) { this._d.set(String(k), String(v)) }
-    removeItem(k) { this._d.delete(String(k)) }
-    clear() { this._d.clear() }
+    constructor() { throw new TypeError('Illegal constructor') }
+    get length() { return storeOf(this)('len') }
+    key(i) { if (!arguments.length) throw new TypeError("Failed to execute 'key' on 'Storage': 1 argument required, but only 0 present."); return storeOf(this)('key', i >>> 0) }
+    getItem(k) { if (!arguments.length) throw new TypeError("Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present."); return storeOf(this)('get', String(k)) }
+    setItem(k, v) {
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'setItem' on 'Storage': 2 arguments required, but only ${arguments.length} present.`)
+      if (!storeOf(this)('set', String(k), String(v))) throw new DOMException(`Failed to execute 'setItem' on 'Storage': Setting the value of '${k}' exceeded the quota.`, 'QuotaExceededError')
+    }
+    removeItem(k) { if (!arguments.length) throw new TypeError("Failed to execute 'removeItem' on 'Storage': 1 argument required, but only 0 present."); storeOf(this)('delete', String(k)) }
+    clear() { storeOf(this)('clear') }
   }
+  Object.defineProperty(Storage.prototype, Symbol.toStringTag, { value: 'Storage', configurable: true })
   g.Storage = Storage
   // Window's attributes are accessors on the window itself (scripts read
   // Object.getOwnPropertyDescriptor(window, 'localStorage').get).
   {
-    const local = new Storage(), session = new Storage()
+    const open = f => {
+      const has = (t, k) => typeof k === 'string' && !(k in t) && f('get', k) !== null
+      const p = new Proxy(Object.create(Storage.prototype), {
+        get(t, k) { if (typeof k !== 'string' || k in t) return Reflect.get(t, k, p); const v = f('get', k); return v === null ? undefined : v },
+        set(t, k, v) { if (typeof k !== 'string') return Reflect.set(t, k, v); p.setItem(k, v); return true },
+        has(t, k) { return k in t || has(t, k) },
+        deleteProperty(t, k) { if (has(t, k)) f('delete', k); else delete t[k]; return true },
+        ownKeys(t) { return [...new Set([...f('keys'), ...Reflect.ownKeys(t)])] },
+        getOwnPropertyDescriptor(t, k) { return has(t, k) ? { value: f('get', k), writable: true, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k) },
+        defineProperty(t, k, d) { if (typeof k !== 'string') return Reflect.defineProperty(t, k, d); p.setItem(k, d.value); return true },
+      })
+      stores.set(p, f)
+      return p
+    }
+    const local = open(__local), session = open(__session)
     Object.defineProperties(g, {
       localStorage: { get: Object.getOwnPropertyDescriptor({ get localStorage() { return local } }, 'localStorage').get, enumerable: true, configurable: true },
       sessionStorage: { get: Object.getOwnPropertyDescriptor({ get sessionStorage() { return session } }, 'sessionStorage').get, enumerable: true, configurable: true },
     })
   }
-
 
   // ---------------------------------------------------------------- network
   class Headers {
@@ -545,6 +615,7 @@
     _all() {
       if (this.bodyUsed) return Promise.reject(new TypeError('The body has already been read'))
       this.bodyUsed = true
+      if (this._feed && !this._stream) return this._feed.all()
       const s = this._stream
       if (!s) return Promise.resolve(this._bytes ? this._bytes.slice(0) : new TextEncoder().encode(this._body || '').buffer)
       if (s.locked) return Promise.reject(new TypeError('The body is locked'))
@@ -564,7 +635,7 @@
       return pump()
     }
     text() {
-      if (!this._stream && this._bytes === undefined) { if (this.bodyUsed) return Promise.reject(new TypeError('The body has already been read')); this.bodyUsed = true; return Promise.resolve(this._body) }
+      if (!this._feed && !this._stream && this._bytes === undefined) { if (this.bodyUsed) return Promise.reject(new TypeError('The body has already been read')); this.bodyUsed = true; return Promise.resolve(this._body) }
       return this._all().then(b => new TextDecoder().decode(b))
     }
     json() { return this.text().then(t => JSON.parse(t)) }
@@ -577,6 +648,7 @@
       const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url })
       r.type = this.type; r.redirected = this.redirected
       if (this._stream) { const [a, b] = this._stream.tee(); this._stream = a; r._stream = b }
+      else if (this._feed) r._feed = this._feed
       else { r._body = this._body; r._bytes = this._bytes && this._bytes.slice(0); r._btype = this._btype }
       return r
     }
@@ -606,20 +678,27 @@
     if (b instanceof URLSearchParams) return [b.toString(), 'application/x-www-form-urlencoded;charset=UTF-8']
     if (b instanceof FormData) {
       const boundary = '----VolantFormBoundary' + Math.random().toString(36).slice(2, 14)
-      let out = ''
+      const parts = [], q = s => String(s).replace(/\r?\n|\r/g, '%0D%0A').replace(/"/g, '%22')
       for (const [k, v] of b._e) {
         const file = v instanceof g.Blob
-        out += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + String(k).replace(/"/g, '%22') + '"' +
-          (file ? '; filename="' + (v.name || 'blob') + '"\r\nContent-Type: ' + (v.type || 'application/octet-stream') : '') +
-          '\r\n\r\n' + (file ? (v._t || '') : v) + '\r\n'
+        parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="' + q(k) + '"' +
+          (file ? '; filename="' + q(v.name || 'blob') + '"\r\nContent-Type: ' + (v.type || 'application/octet-stream') : '') + '\r\n\r\n', v, '\r\n')
       }
-      return [out + '--' + boundary + '--\r\n', 'multipart/form-data; boundary=' + boundary]
+      parts.push('--' + boundary + '--\r\n')
+      // (Files keep their bytes: a picture isn't text.)
+      return [parts.some(p => p instanceof g.Blob) ? new g.Blob(parts)._u8() : parts.join(''), 'multipart/form-data; boundary=' + boundary]
     }
-    if (b instanceof g.Blob) return [b._t || '', b.type || null]
-    if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [new TextDecoder().decode(b), null]
+    if (b instanceof g.Blob) return ['_tx' in b._d ? b._d._tx : b._u8(), b.type || null]
+    if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [b, null]
     return [String(b), 'text/plain;charset=UTF-8']
   }
-  // Volant's request: [status, contentType, text, finalUrl, headers] or null.
+  const requestHeaders = (headers, type) => {
+    const h = []
+    headers.forEach((v, k) => h.push([k, v]))
+    if (type && !headers.has('content-type')) h.push(['content-type', type])
+    return h
+  }
+  // Volant's request, waiting for the answer: [status, contentType, text, finalUrl, headers, bytes] or null.
   const send = (method, url, headers, body, credentials, mode) => {
     const u = String(url)
     if (u.startsWith('blob:')) {
@@ -628,11 +707,26 @@
       const bytes = b._u8()
       return [200, b.type, b._t, u, `content-type: ${b.type}\r\ncontent-length: ${bytes.length}\r\n`, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)]
     }
-    const [text, type] = encodeBody(body)
-    const h = []
-    headers.forEach((v, k) => h.push([k, v]))
-    if (type && !headers.has('content-type')) h.push(['content-type', type])
-    return __fetch(method, url, text, h, credentials || 'same-origin', mode || 'cors')
+    const [data, type] = encodeBody(body)
+    return __fetch(method, url, data, requestHeaders(headers, type), credentials || 'same-origin', mode || 'cors')
+  }
+  // What the network brings to requests and sockets under way, by id (see script/net.rs).
+  const underWay = new Map()
+  g.__netEvent = (id, kind, ...a) => {
+    const h = underWay.get(id)
+    if (!h) return
+    if (kind === 'end' || kind === 'fail' || kind === 'closed') underWay.delete(id)
+    try { h(kind, ...a) } catch (e) { g.reportError(e) }
+  }
+  const drop = id => { underWay.delete(id); __fetchStop(id) }
+  // Starts a request that doesn't hold the page up; `on(kind, ...)` hears head, data, end or fail.
+  // Null if it has to be made with `send` (blob: and data: URLs, hosts with no other way).
+  const start = (method, url, headers, body, credentials, mode, on) => {
+    if (/^(blob|data):/i.test(url)) return null
+    const [data, type] = encodeBody(body)
+    const id = __fetchStart(method, url, data, requestHeaders(headers, type), credentials || 'same-origin', mode || 'cors')
+    if (id !== null) underWay.set(id, on)
+    return id
   }
   const parseHeaders = raw => {
     const h = new Headers()
@@ -642,98 +736,492 @@
     }
     return h
   }
-  g.fetch = (input, init) => {
-    init = init || {}
-    const req = input instanceof Request ? input : null
-    const url = req ? req.url : String(input)
-    const method = (init.method || (req && req.method) || 'GET').toUpperCase()
-    if (init.signal && init.signal.aborted) return Promise.reject(init.signal.reason)
-    const headers = new Headers(init.headers || (req && req.headers))
-    const credentials = init.credentials || (req && req.credentials) || 'same-origin'
-    const mode = init.mode || (req && req.mode) || 'cors'
-    const r = send(method, url, headers, init.body !== undefined ? init.body : req && req.body, credentials, mode)
-    if (!r) return Promise.reject(new TypeError('Failed to fetch'))
-    const res = new Response(r[2], { status: r[0], headers: parseHeaders(r[4]), url: r[3] })
-    if (r[5]) Object.defineProperty(res, '_bytes', { value: r[5] })
-    if (r[0] === 0) { res.type = 'opaque'; res.url = ''; return Promise.resolve(res) }
-    if (__origin(r[3]) !== __origin(location.href)) res.type = 'cors'
-    if (!res.headers.has('content-type') && r[1]) res.headers.set('content-type', r[1])
-    res.redirected = r[3] !== __resolve(url)
-    return Promise.resolve(res)
+  const joined = parts => {
+    if (parts.length === 1) return parts[0]
+    let n = 0
+    for (const p of parts) n += p.byteLength
+    const out = new Uint8Array(n)
+    let at = 0
+    for (const p of parts) { out.set(new Uint8Array(p), at); at += p.byteLength }
+    return out.buffer
+  }
+  // A body still arriving: its pieces so far, for whoever wants them all or as they come.
+  class Feed {
+    constructor(stop) { this.parts = []; this.done = false; this.err = null; this.waits = []; this.streams = []; this.stop = stop }
+    data(buf) { this.parts.push(buf); for (const c of this.streams) try { c.enqueue(new Uint8Array(buf)) } catch (_) {} }
+    end() { this.done = true; for (const [res] of this.waits.splice(0)) res(this.joined()); for (const c of this.streams.splice(0)) try { c.close() } catch (_) {} }
+    fail(e) { if (this.done || this.err) return; this.err = [e]; for (const w of this.waits.splice(0)) w[1](e); for (const c of this.streams.splice(0)) try { c.error(e) } catch (_) {} }
+    joined() { const b = joined(this.parts); if (this.parts.length !== 1) this.parts = [b]; return b.slice(0) }
+    all() { return this.err ? Promise.reject(this.err[0]) : this.done ? Promise.resolve(this.joined()) : new Promise((res, rej) => this.waits.push([res, rej])) }
+    into(c) {
+      for (const p of this.parts) if (p.byteLength) c.enqueue(new Uint8Array(p.slice(0)))
+      if (this.err) c.error(this.err[0])
+      else if (this.done) c.close()
+      else this.streams.push(c)
+    }
+  }
+  g.fetch = function fetch(input, init) {
+    let method, url, headers, body, credentials, mode, signal
+    try {
+      init = init || {}
+      const req = input instanceof Request ? input : null
+      url = __resolve(req ? req.url : String(input))
+      method = (init.method || (req && req.method) || 'GET').toUpperCase()
+      signal = init.signal || (req && req.signal)
+      if (signal && signal.aborted) return Promise.reject(signal.reason)
+      headers = new Headers(init.headers || (req && req.headers))
+      credentials = init.credentials || (req && req.credentials) || 'same-origin'
+      mode = init.mode || (req && req.mode) || 'cors'
+      if (!['cors', 'no-cors', 'same-origin', 'navigate'].includes(mode)) throw new TypeError(`Failed to execute 'fetch': '${mode}' is not a valid RequestMode.`)
+      body = init.body !== undefined ? init.body : req && req.body
+    } catch (e) { return Promise.reject(e) }
+    // A stream as the body: read to its end, then sent.
+    if (body && g.ReadableStream && body instanceof g.ReadableStream) {
+      return new Response(body).arrayBuffer().then(b => g.fetch(url, Object.assign({}, init, { method, headers, credentials, mode, signal, body: b })))
+    }
+    const answer = (status, type, at, raw) => {
+      const res = new Response(null, { status: status || 200, headers: parseHeaders(raw), url: at })
+      if (status === 0) { res.status = 0; res.ok = false; res.type = 'opaque'; res.url = ''; return res }
+      if (__origin(at) !== __origin(location.href)) res.type = 'cors'
+      if (!res.headers.has('content-type') && type) res.headers.set('content-type', type)
+      res.redirected = at !== url
+      return res
+    }
+    return new Promise((resolve, reject) => {
+      let feed = null, id = null
+      const abort = () => { if (id !== null) drop(id); const why = signal.reason; reject(why); if (feed) feed.fail(why) }
+      const over = () => { if (signal) signal.removeEventListener('abort', abort) }
+      id = start(method, url, headers, body, credentials, mode, (kind, ...a) => {
+        if (kind === 'head') {
+          const res = answer(...a)
+          feed = new Feed(() => { drop(id); over() })
+          Object.defineProperty(res, '_feed', { value: feed, writable: true })
+          resolve(res)
+        } else if (kind === 'data') feed.data(a[0])
+        else if (kind === 'end') { over(); if (feed) feed.end() }
+        else { over(); const e = new TypeError('Failed to fetch'); reject(e); if (feed) feed.fail(e) }
+      })
+      if (id !== null) { if (signal) signal.addEventListener('abort', abort); return }
+      const r = send(method, url, headers, body, credentials, mode)
+      if (!r) { reject(new TypeError('Failed to fetch')); return }
+      const res = answer(r[0], r[1], r[3], r[4])
+      res._body = r[2]
+      if (r[5]) Object.defineProperty(res, '_bytes', { value: r[5] })
+      resolve(res)
+    })
   }
 
-  class XMLHttpRequest extends EventTarget {
+  class XMLHttpRequestEventTarget extends EventTarget {}
+  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
+  // Each request's insides: how it was opened, and what has come back.
+  const xhrs = new WeakMap()
+  const XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']
+  class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super()
-      this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''
-      this.responseType = ''; this.responseURL = ''; this.timeout = 0; this.withCredentials = false
-      this.upload = new EventTarget()
-      this._type = ''
+      const upload = new XMLHttpRequestUpload()
+      for (const k of XHR_EVENTS) { this['on' + k] = null; upload['on' + k] = null }
+      this.onreadystatechange = null
+      this.timeout = 0; this.withCredentials = false
+      xhrs.set(this, { state: 0, status: 0, text: '', type: '', url: '', headers: null, mine: new Headers(), parts: [], id: null, rtype: '', upload, async: true, run: 0 })
     }
-    open(method, url) { this._method = String(method).toUpperCase(); this._url = String(url); if (!__urlParse(this._url, document.baseURI)) throw new DOMException(this._url + ' is not a valid URL.', 'SyntaxError'); this._headers = new Headers(); this.readyState = 1 }
-    setRequestHeader(k, v) { (this._headers || (this._headers = new Headers())).append(k, v) }
-    overrideMimeType() {}
-    getResponseHeader(k) { return this._res ? this._res.get(k) : null }
-    getAllResponseHeaders() { let out = ''; if (this._res) this._res.forEach((v, k) => { out += k + ': ' + v + '\r\n' }); return out }
-    abort() { this._aborted = true }
+    get readyState() { return xhrs.get(this).state }
+    get status() { return xhrs.get(this).status }
+    get statusText() { return STATUS[xhrs.get(this).status] || '' }
+    get responseURL() { return xhrs.get(this).url.split('#')[0] }
+    get upload() { return xhrs.get(this).upload }
+    get responseType() { return xhrs.get(this).rtype }
+    set responseType(t) {
+      const x = xhrs.get(this)
+      t = String(t)
+      if (x.state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", 'InvalidStateError')
+      if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(t)) x.rtype = t
+    }
+    get responseText() {
+      const x = xhrs.get(this)
+      if (x.rtype !== '' && x.rtype !== 'text') throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + x.rtype + "').", 'InvalidStateError')
+      return xhrText(x)
+    }
+    get responseXML() {
+      const x = xhrs.get(this)
+      if (x.rtype !== '' && x.rtype !== 'document') throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document'.", 'InvalidStateError')
+      return xhrDocument(x)
+    }
+    get response() {
+      const x = xhrs.get(this)
+      if (x.rtype === '' || x.rtype === 'text') return xhrText(x)
+      if (x.state !== 4 || x.failed) return null
+      if ('made' in x) return x.made
+      const ct = xhrType(x)
+      if (x.rtype === 'json') { try { x.made = JSON.parse(new TextDecoder().decode(joined(x.parts))) } catch (_) { x.made = null } }
+      else if (x.rtype === 'document') x.made = xhrDocument(x)
+      else { const b = joined(x.parts); x.made = x.rtype === 'blob' ? new g.Blob([b], { type: ct }) : b.slice(0) }
+      return x.made
+    }
+    open(method, url, async) {
+      const x = xhrs.get(this)
+      method = String(method)
+      const at = __urlParse(String(url), document.baseURI)
+      if (!at) throw new DOMException(url + ' is not a valid URL.', 'SyntaxError')
+      if (!/^[!#$%&'*+\-.^_`|~\w]+$/.test(method)) throw new DOMException("'" + method + "' is not a valid HTTP method.", 'SyntaxError')
+      if (/^(connect|trace|track)$/i.test(method)) throw new DOMException("'" + method + "' HTTP method is unsupported.", 'SecurityError')
+      if (x.id !== null) drop(x.id)
+      Object.assign(x, { method: /^(get|post|head|put|delete|options)$/i.test(method) ? method.toUpperCase() : method, at: at[0], async: arguments.length < 3 || !!async,
+        mine: new Headers(), headers: null, parts: [], id: null, status: 0, url: '', failed: false, sent: false, text: '', mime: x.mime, run: x.run + 1 })
+      delete x.made
+      if (x.state !== 1) { x.state = 1; this.dispatchEvent(new Event('readystatechange')) }
+    }
+    setRequestHeader(k, v) {
+      const x = xhrs.get(this)
+      if (x.state !== 1 || x.sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
+      x.mine.append(k, String(v).trim())
+    }
+    overrideMimeType(t) { xhrs.get(this).mime = String(t) }
+    getResponseHeader(k) { const h = xhrs.get(this).headers; return h ? h.get(k) : null }
+    getAllResponseHeaders() { const h = xhrs.get(this).headers; return h ? [...h].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, v]) => k + ': ' + v + '\r\n').join('') : '' }
+    abort() {
+      const x = xhrs.get(this)
+      if (x.id !== null) { drop(x.id); x.id = null }
+      x.run++
+      if ((x.state === 1 && x.sent) || x.state === 2 || x.state === 3) xhrFail(this, x, 'abort')
+      if (x.state === 4) x.state = 0
+    }
     send(body) {
-      const r = send(this._method || 'GET', this._url, this._headers || new Headers(), body, this.withCredentials ? 'include' : 'same-origin', 'cors')
-      setTimeout(() => {
-        if (this._aborted) return
-        if (!r) {
-          this.readyState = 4
-          this.dispatchEvent(new Event('readystatechange'))
-          this.dispatchEvent(new Event('error'))
-          this.dispatchEvent(new Event('loadend'))
-          return
-        }
-        this.status = r[0]; this.statusText = r[0] === 200 ? 'OK' : ''; this._type = r[1]; this.responseURL = r[3]
-        this._res = parseHeaders(r[4])
-        if (!this._res.has('content-type') && r[1]) this._res.set('content-type', r[1])
-        this.responseText = r[2]
-        if (this.responseType === 'json') { try { this.response = JSON.parse(r[2]) } catch (_) { this.response = null } }
-        else if (this.responseType === 'document') { this.response = new DOMParser().parseFromString(r[2], 'text/html') }
-        else this.response = r[2]
-        this.readyState = 4
+      const x = xhrs.get(this)
+      if (x.state !== 1 || x.sent) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
+      x.sent = true
+      if (x.method === 'GET' || x.method === 'HEAD') body = null
+      if (body && body.nodeType === 9) body = new XMLSerializer().serializeToString(body)
+      const cred = this.withCredentials ? 'include' : 'same-origin'
+      const run = x.run
+      const step = n => { x.state = n; this.dispatchEvent(new Event('readystatechange')) }
+      const progress = (t, k) => { const total = +(x.headers && !x.headers.has('content-encoding') && x.headers.get('content-length')) || 0; const loaded = x.parts.reduce((n, p) => n + p.byteLength, 0); t.dispatchEvent(new ProgressEvent(k, { lengthComputable: total > 0, loaded, total })) }
+      const head = (status, type, at, raw) => {
+        x.status = status; x.url = at; x.headers = parseHeaders(raw)
+        if (!x.headers.has('content-type') && type) x.headers.set('content-type', type)
+      }
+      const finish = () => { x.id = null; x.state = 4; this.dispatchEvent(new Event('readystatechange')); if (x.run !== run) return; progress(this, 'load'); progress(this, 'loadend') }
+      const whole = r => {
+        if (!r) return false
+        head(r[0], r[1], r[3], r[4])
+        x.parts = [r[5] || new TextEncoder().encode(r[2]).buffer]
+        return true
+      }
+      if (!x.async) {
+        if (!whole(send(x.method, x.at, x.mine, body, cred, 'cors'))) { x.state = 4; x.failed = true; throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + x.at + "'.", 'NetworkError') }
+        x.state = 4
         this.dispatchEvent(new Event('readystatechange'))
-        this.dispatchEvent(new Event('load'))
-        this.dispatchEvent(new Event('loadend'))
+        this.dispatchEvent(new ProgressEvent('load')); this.dispatchEvent(new ProgressEvent('loadend'))
+        return
+      }
+      const up = body != null
+      const uploaded = () => { if (!up || x.uploaded === run) return; x.uploaded = run; for (const k of ['progress', 'load', 'loadend']) x.upload.dispatchEvent(new ProgressEvent(k)) }
+      this.dispatchEvent(new ProgressEvent('loadstart'))
+      if (up) x.upload.dispatchEvent(new ProgressEvent('loadstart'))
+      if (x.run !== run || x.state !== 1) return
+      let last = 0
+      x.id = start(x.method, x.at, x.mine, body, cred, 'cors', (kind, ...a) => {
+        if (x.run !== run) return
+        if (kind === 'head') { uploaded(); head(...a); step(2) }
+        else if (kind === 'data') {
+          x.parts.push(a[0])
+          if (x.state !== 3) x.state = 3
+          this.dispatchEvent(new Event('readystatechange'))
+          const now = performance.now()
+          if (x.run === run && now - last > 50) { last = now; progress(this, 'progress') }
+        }
+        else if (kind === 'end') finish()
+        else xhrFail(this, x, 'error')
+      })
+      if (this.timeout > 0) setTimeout(() => { if (x.run !== run || x.state === 4) return; if (x.id !== null) drop(x.id); xhrFail(this, x, 'timeout') }, this.timeout)
+      if (x.id !== null) return
+      const r = send(x.method, x.at, x.mine, body, cred, 'cors')
+      setTimeout(() => {
+        if (x.run !== run) return
+        if (!whole(r)) { xhrFail(this, x, 'error'); return }
+        uploaded(); step(2); if (x.run !== run) return
+        step(3); if (x.run !== run) return
+        progress(this, 'progress'); finish()
       }, 0)
     }
   }
-  Object.assign(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })
-  g.XMLHttpRequest = XMLHttpRequest
-  g.WebSocket = class WebSocket extends EventTarget {
-    constructor(url) { super(); this.url = url; this.readyState = 3; setTimeout(() => { this.dispatchEvent(new Event('error')); this.dispatchEvent(new Event('close')) }, 0) }
-    send() {} close() {}
+  const STATUS = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized',
+    403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 410: 'Gone', 413: 'Payload Too Large', 422: 'Unprocessable Entity', 429: 'Too Many Requests', 500: 'Internal Server Error',
+    502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' }
+  const xhrType = x => x.mime || (x.headers && x.headers.get('content-type')) || 'text/xml'
+  const xhrFail = (xhr, x, kind) => {
+    Object.assign(x, { id: null, state: 4, sent: false, status: 0, url: '', headers: null, parts: [], failed: true })
+    x.run++
+    xhr.dispatchEvent(new Event('readystatechange'))
+    xhr.dispatchEvent(new ProgressEvent(kind)); xhr.dispatchEvent(new ProgressEvent('loadend'))
   }
-  g.EventSource = class EventSource extends EventTarget { constructor(url) { super(); this.url = url; this.readyState = 2 } close() {} }
+  // The text so far, in the encoding the answer names (UTF-8 otherwise), decoded again only when there's more.
+  const xhrText = x => {
+    if (x.state < 3 || x.failed) return ''
+    if (x.textOf === x.parts && x.textAt === x.parts.length) return x.text
+    const named = /charset=["']?([^"';\s]+)/i.exec(xhrType(x))
+    let d
+    try { d = new TextDecoder(named ? named[1] : 'utf-8') } catch (_) { d = new TextDecoder() }
+    x.text = d.decode(joined(x.parts)); x.textOf = x.parts; x.textAt = x.parts.length
+    return x.text
+  }
+  const xhrDocument = x => {
+    if (x.state !== 4 || x.failed) return null
+    if ('doc' in x && x.docOf === x.parts) return x.doc
+    const t = xhrType(x).split(';')[0].trim().toLowerCase()
+    const kind = t === 'text/html' ? (x.rtype === 'document' ? 'text/html' : null) : t === 'text/xml' || t === 'application/xml' || t.endsWith('+xml') ? 'application/xml' : null
+    x.docOf = x.parts
+    x.doc = null
+    if (kind) { const doc = new DOMParser().parseFromString(xhrText(x), kind); if (kind === 'text/html' || !doc.getElementsByTagName('parsererror').length) x.doc = doc }
+    return x.doc
+  }
+  for (const C of [XMLHttpRequest, XMLHttpRequest.prototype]) for (const [k, v] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })) Object.defineProperty(C, k, { value: v, enumerable: true })
+  Object.assign(g, { XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest })
+
+  const states = (C, names) => { for (const o of [C, C.prototype]) names.forEach((n, i) => Object.defineProperty(o, n, { value: i, enumerable: true })) }
+  const sockets = new WeakMap()
+  g.WebSocket = class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      super()
+      if (!arguments.length) throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.")
+      const p = __urlParse(String(url), document.baseURI)
+      if (!p) throw new DOMException(`Failed to construct 'WebSocket': The URL '${url}' is invalid.`, 'SyntaxError')
+      const href = p[0].replace(/^http/, 'ws')
+      if (!/^wss?:/.test(href)) throw new DOMException(`Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'.`, 'SyntaxError')
+      if (href.includes('#')) throw new DOMException(`Failed to construct 'WebSocket': The URL contains a fragment identifier.`, 'SyntaxError')
+      const list = protocols === undefined ? [] : typeof protocols === 'string' ? [protocols] : [...protocols].map(String)
+      if (new Set(list).size !== list.length || list.some(x => !/^[!#$%&'*+\-.^_`|~\w]+$/.test(x))) throw new DOMException(`Failed to construct 'WebSocket': The subprotocol list is invalid.`, 'SyntaxError')
+      const host = new URL(href.replace(/^ws/, 'http')).hostname
+      if (href.startsWith('ws:') && location.protocol === 'https:' && !/^(localhost|127\.|\[::1\])/.test(host)) throw new DOMException(`Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.`, 'SecurityError')
+      const s = { url: href, state: 0, protocol: '', binary: 'blob', id: null, waiting: 0 }
+      sockets.set(this, s)
+      this.onopen = this.onmessage = this.onerror = this.onclose = null
+      const closed = (code, reason, clean) => {
+        if (s.state === 3) return
+        s.state = 3
+        if (!clean) this.dispatchEvent(new Event('error'))
+        this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean: clean }))
+      }
+      s.closed = closed
+      s.id = __wsOpen(href.replace(/^ws/, 'http'), ...list)
+      if (s.id === null) { setTimeout(() => closed(1006, '', false), 0); return }
+      const origin = __origin(href.replace(/^ws/, 'http')).replace(/^http/, 'ws')
+      const message = data => { if (s.state === 1) this.dispatchEvent(new MessageEvent('message', { data, origin })) }
+      underWay.set(s.id, (kind, ...a) => {
+        if (kind === 'open') { if (s.state === 0) { s.state = 1; s.protocol = a[0]; this.dispatchEvent(new Event('open')) } }
+        else if (kind === 'text') message(a[0])
+        else if (kind === 'binary') message(s.binary === 'blob' ? new g.Blob([a[0]]) : a[0])
+        else closed(...a)
+      })
+    }
+    get url() { return sockets.get(this).url }
+    get readyState() { return sockets.get(this).state }
+    get protocol() { return sockets.get(this).protocol }
+    get extensions() { return '' }
+    get bufferedAmount() { return sockets.get(this).waiting }
+    get binaryType() { return sockets.get(this).binary }
+    set binaryType(v) { if (v === 'blob' || v === 'arraybuffer') sockets.get(this).binary = v }
+    send(data) {
+      if (!arguments.length) throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.")
+      const s = sockets.get(this)
+      if (s.state === 0) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError')
+      const d = data instanceof g.Blob ? data._u8() : data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : String(data)
+      if (s.state !== 1) { s.waiting += typeof d === 'string' ? d.length : d.byteLength; return }
+      __wsSend(s.id, d)
+    }
+    close(code, reason) {
+      const s = sockets.get(this)
+      if (code !== undefined && (code = +code) !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException(`Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError')
+      reason = reason === undefined ? '' : String(reason)
+      if (new TextEncoder().encode(reason).length > 123) throw new DOMException("Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.", 'SyntaxError')
+      if (s.state >= 2) return
+      const early = s.state === 0
+      s.state = 2
+      if (s.id === null) return
+      __wsClose(s.id, code === undefined ? (reason ? 1000 : undefined) : code, reason)
+      if (early) { underWay.delete(s.id); setTimeout(() => s.closed(1006, '', false), 0) }
+    }
+  }
+  states(g.WebSocket, ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'])
+  Object.defineProperty(g.WebSocket.prototype, Symbol.toStringTag, { value: 'WebSocket', configurable: true })
+
+  // Server-sent events: a GET whose answer never ends, read line by line; dropped connections are made again.
+  const sources = new WeakMap()
+  g.EventSource = class EventSource extends EventTarget {
+    constructor(url, init) {
+      super()
+      const p = __urlParse(String(url), document.baseURI)
+      if (!p) throw new DOMException(`Failed to construct 'EventSource': Cannot open an EventSource to '${url}'. The URL is invalid.`, 'SyntaxError')
+      const s = { url: p[0], state: 0, retry: 3000, last: '', id: null, cred: !!(init && init.withCredentials) }
+      sources.set(this, s)
+      this.onopen = this.onmessage = this.onerror = null
+      const connect = () => {
+        if (s.state === 2) return
+        const h = new Headers({ Accept: 'text/event-stream', 'Cache-Control': 'no-store' })
+        if (s.last) h.set('Last-Event-ID', s.last)
+        const dec = new TextDecoder()
+        let rest = '', data = [], type = '', origin = '', lastId = s.last
+        const line = l => {
+          if (l === '') {
+            s.last = lastId
+            if (data.length) { const e = new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }); data = []; type = ''; if (s.state !== 2) this.dispatchEvent(e) }
+            type = ''
+            return
+          }
+          const k = l.indexOf(':')
+          if (k === 0) return
+          const f = k < 0 ? l : l.slice(0, k)
+          let v = k < 0 ? '' : l.slice(k + 1)
+          if (v[0] === ' ') v = v.slice(1)
+          if (f === 'data') data.push(v)
+          else if (f === 'event') type = v
+          else if (f === 'id') { if (!v.includes('\0')) lastId = v }
+          else if (f === 'retry' && /^\d+$/.test(v)) s.retry = +v
+        }
+        const text = t => {
+          rest += t
+          let at = 0
+          for (;;) {
+            const m = /\r\n|\n|\r/g
+            m.lastIndex = at
+            const e = m.exec(rest)
+            // (A \r at the very end may be half of a \r\n.)
+            if (!e || (e[0] === '\r' && e.index === rest.length - 1)) break
+            line(rest.slice(at, e.index))
+            at = e.index + e[0].length
+          }
+          rest = rest.slice(at)
+        }
+        const over = again => {
+          if (s.state === 2) return
+          s.id = null
+          s.state = again ? 0 : 2
+          this.dispatchEvent(new Event('error'))
+          if (again) setTimeout(connect, s.retry)
+        }
+        s.id = start('GET', s.url, h, null, s.cred ? 'include' : 'same-origin', 'event-source', (kind, ...a) => {
+          if (s.state === 2) return
+          if (kind === 'head') {
+            if (a[0] !== 200 || !/^text\/event-stream\b/i.test(a[1])) { drop(s.id); over(false); return }
+            origin = __origin(a[2])
+            s.state = 1
+            this.dispatchEvent(new Event('open'))
+          } else if (kind === 'data') text(dec.decode(a[0], { stream: true }))
+          else over(true)
+        })
+        if (s.id === null) setTimeout(() => over(false), 0)
+      }
+      connect()
+    }
+    get url() { return sources.get(this).url }
+    get readyState() { return sources.get(this).state }
+    get withCredentials() { return sources.get(this).cred }
+    close() { const s = sources.get(this); s.state = 2; if (s.id !== null) { drop(s.id); s.id = null } }
+  }
+  states(g.EventSource, ['CONNECTING', 'OPEN', 'CLOSED'])
 
   // ---------------------------------------------------------------- observers
-  g.ResizeObserver = class ResizeObserver { constructor(cb) { this.cb = cb } observe() {} unobserve() {} disconnect() {} }
+  // Both kinds look when __observe is called: after the page's work, once its layout,
+  // its scroll position or its window may have changed (and soon after observe()).
+  const resizers = new Set(), watchers = new Set()
+  let unseen = false
+  const report = (o, cb, list) => { try { cb.call(o, list, o) } catch (e) { g.reportError(e) } }
+  const boxOf = b => new g.DOMRectReadOnly(b[0], b[1], b[2], b[3])
+  const needElement = (el, what) => { if (!(el && el.nodeType === 1)) throw new TypeError(`Failed to execute 'observe' on '${what}': parameter 1 is not of type 'Element'.`) }
+  g.__observe = changed => {
+    if (!changed && !unseen) return
+    unseen = false
+    // Sizes first, over again while callbacks change them (deeper ones only, as the specification has it, so it ends).
+    for (let depth = 0, round = 0; round < 8; round++) {
+      let least = Infinity
+      const due = []
+      for (const o of resizers) {
+        const list = []
+        for (const [el, t] of o._t) {
+          const at = t.depth()
+          if (round && at <= depth) continue
+          const b = (el.isConnected && __box(el)) || [0, 0, 0, 0, 0, 0, 0, 0]
+          const w = t.border ? b[2] : b[6], h = t.border ? b[3] : b[7]
+          if (w === t.w && h === t.h) continue
+          t.w = w; t.h = h
+          least = Math.min(least, at)
+          const size = (w, h) => Object.freeze([Object.assign(Object.create(ResizeObserverSize.prototype), { inlineSize: w, blockSize: h })])
+          const k = g.devicePixelRatio
+          list.push(Object.assign(Object.create(ResizeObserverEntry.prototype), { target: el, contentRect: boxOf([b[4], b[5], b[6], b[7]]), borderBoxSize: size(b[2], b[3]), contentBoxSize: size(b[6], b[7]), devicePixelContentBoxSize: size(Math.round(b[6] * k), Math.round(b[7] * k)) }))
+        }
+        if (list.length) due.push([o, list])
+      }
+      if (!due.length) break
+      depth = least
+      for (const [o, list] of due) report(o, o._cb, list)
+    }
+    for (const o of [...watchers]) {
+      if (!o._t.size) continue
+      const root = o.root && o.root.nodeType === 1 ? o.root : null
+      const rb = root ? __box(root) : [0, 0, g.innerWidth, g.innerHeight]
+      const list = [], time = performance.now()
+      const R = rb && [rb[0] - o._m[3](rb[2]), rb[1] - o._m[0](rb[3]), rb[0] + rb[2] + o._m[1](rb[2]), rb[1] + rb[3] + o._m[2](rb[3])]
+      for (const [el, was] of o._t) {
+        const b = R && el.isConnected && (!root || (root !== el && root.contains(el))) ? __box(el) : null
+        let hit = false, ratio = 0, x = [0, 0, 0, 0]
+        if (b) {
+          const l = Math.max(b[0], R[0]), t = Math.max(b[1], R[1]), r = Math.min(b[0] + b[2], R[2]), m = Math.min(b[1] + b[3], R[3])
+          hit = r >= l && m >= t
+          if (hit) { x = [l, t, r - l, m - t]; ratio = b[2] * b[3] > 0 ? Math.min(1, (x[2] * x[3]) / (b[2] * b[3])) : 1 }
+        }
+        let at = 0
+        if (hit) { at = o.thresholds.findIndex(v => v > ratio); if (at < 0) at = o.thresholds.length }
+        if (was.at === at && was.hit === hit) continue
+        o._t.set(el, { at, hit })
+        list.push(new IntersectionObserverEntry({ time, target: el, rootBounds: R ? boxOf([R[0], R[1], R[2] - R[0], R[3] - R[1]]) : null, boundingClientRect: boxOf(b || [0, 0, 0, 0]), intersectionRect: boxOf(x), isIntersecting: hit, intersectionRatio: ratio, isVisible: false }))
+      }
+      if (list.length) report(o, o._cb, list)
+    }
+  }
+  const look = () => { unseen = true }
+  class ResizeObserverEntry { constructor() { throw new TypeError('Illegal constructor') } }
+  class ResizeObserverSize { constructor() { throw new TypeError('Illegal constructor') } }
+  g.ResizeObserverEntry = ResizeObserverEntry
+  g.ResizeObserverSize = ResizeObserverSize
+  g.ResizeObserver = class ResizeObserver {
+    constructor(cb) {
+      if (typeof cb !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'.")
+      Object.defineProperties(this, { _cb: { value: cb }, _t: { value: new Map() } })
+    }
+    observe(el, o) {
+      needElement(el, 'ResizeObserver')
+      this._t.delete(el)
+      this._t.set(el, { w: 0, h: 0, border: !!o && o.box === 'border-box', depth: () => { let n = 0; for (let e = el; e; e = e.parentElement) n++; return n } })
+      resizers.add(this)
+      look()
+    }
+    unobserve(el) { needElement(el, 'ResizeObserver'); this._t.delete(el); if (!this._t.size) resizers.delete(this) }
+    disconnect() { this._t.clear(); resizers.delete(this) }
+  }
   g.ReportingObserver = class ReportingObserver { observe() {} disconnect() {} }
-  // Everything counts as on screen: lazy loaders load at once.
   class IntersectionObserverEntry {
     constructor(init) { Object.assign(this, init) }
   }
   g.IntersectionObserverEntry = IntersectionObserverEntry
   g.IntersectionObserver = class IntersectionObserver {
-    constructor(cb, opts) { this.cb = cb; this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; const t = opts && opts.threshold; this.thresholds = t === undefined ? [0] : [].concat(t); this._on = true; this._queue = new Set() }
-    // Targets observed in one go are reported together, in one callback, as browsers do.
-    observe(el) {
-      this._on = true
-      this._queue.add(el)
-      if (this._queue.size > 1) return
-      setTimeout(() => {
-        const els = [...this._queue]
-        this._queue.clear()
-        if (!this._on || !els.length) return
-        const time = performance.now()
-        this.cb(els.map(target => { const r = target.getBoundingClientRect(); return new IntersectionObserverEntry({ target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time }) }), this)
-      }, 0)
+    constructor(cb, opts) {
+      if (typeof cb !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.")
+      opts = opts || {}
+      const parts = String(opts.rootMargin === undefined ? '0px' : opts.rootMargin).trim().split(/\s+/).filter(Boolean)
+      const m = (parts.length ? parts : ['0px']).map(p => { const v = /^([+-]?[\d.]+)(px|%)?$/.exec(p); if (!v || (!v[2] && +v[1])) throw new DOMException("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.", 'SyntaxError'); return [+v[1], v[2] === '%' ? '%' : 'px'] })
+      if (m.length > 4) throw new DOMException("Failed to construct 'IntersectionObserver': Extra text found at the end of rootMargin.", 'SyntaxError')
+      const sides = [m[0], m[1] || m[0], m[2] || m[0], m[3] || m[1] || m[0]]
+      const t = (opts.threshold === undefined ? [0] : [].concat(opts.threshold)).map(Number)
+      if (t.some(v => !(v >= 0 && v <= 1))) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1")
+      if (!t.length) t.push(0)
+      this.root = opts.root || null
+      this.rootMargin = sides.map(v => v[0] + v[1]).join(' ')
+      this.thresholds = Object.freeze(t.sort((a, b) => a - b))
+      Object.defineProperties(this, { _cb: { value: cb }, _t: { value: new Map() }, _m: { value: sides.map(([n, u]) => len => u === '%' ? n * len / 100 : n) } })
     }
-    unobserve(el) { this._queue.delete(el) }
-    disconnect() { this._on = false; this._queue.clear() }
+    observe(el) { needElement(el, 'IntersectionObserver'); if (this._t.has(el)) return; this._t.set(el, { at: -1, hit: null }); watchers.add(this); look() }
+    unobserve(el) { needElement(el, 'IntersectionObserver'); this._t.delete(el); if (!this._t.size) watchers.delete(this) }
+    disconnect() { this._t.clear(); watchers.delete(this) }
     takeRecords() { return [] }
   }
 
@@ -852,6 +1340,20 @@
       return new Blob([u.slice(s, Math.max(s, e))], { type: type === undefined ? '' : type })
     }
     stream() { const u = this._u8(); return new ReadableStream({ start(c) { c.enqueue(new Uint8Array(u)); c.close() } }) }
+  }
+  // Blobs and files can be cloned (they share their bytes, which never change) and stored (script/storage.rs).
+  Object.defineProperty(g.Blob.prototype, Symbol.toStringTag, { value: 'Blob', configurable: true })
+  Object.defineProperty(g.Blob.prototype, '\0clone', { value() {
+    const c = Object.create(Object.getPrototypeOf(this))
+    Object.defineProperty(c, '_d', { value: this._d })
+    for (const k of ['type', 'name', 'lastModified']) if (k in this) c[k] = this[k]
+    return c
+  } })
+  Object.defineProperty(g.Blob.prototype, '\0save', { value() { const f = g.File && this instanceof g.File; return ['Blob', this._u8(), this.type, f ? this.name : null, f ? this.lastModified : null] } })
+  g.__revive = ([kind, bytes, type, name, at]) => {
+    if (kind !== 'Blob') return null
+    if (name === null) return new g.Blob([bytes], { type })
+    return Object.assign(new g.File([bytes], name, { type }), { lastModified: at })
   }
   // ---- Streams: ReadableStream, WritableStream, TransformStream and the
   // encoder/decoder streams, with the queueing the specification describes.
@@ -1244,6 +1746,10 @@
     Object.assign(g, { ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream, TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream })
     // A response's body as a stream of bytes.
     const bodyStream = r => {
+      if (r._stream === undefined && r._feed) {
+        const f = r._feed
+        r._stream = new ReadableStream({ start(c) { f.into(c) }, cancel() { f.stop() } })
+      }
       if (r._stream === undefined) {
         const has = r._bytes || (r._body !== undefined && r._body !== '')
         r._stream = has ? new ReadableStream({
@@ -1289,9 +1795,19 @@
     const numOf = v => Number(Array.isArray(v) ? strOf(v) : v)
     const boolOf = v => Array.isArray(v) ? v.length > 0 : typeof v === 'string' ? v.length > 0 : !!v
     const kids = n => Array.from(n.childNodes || [])
-    const desc = (n, out) => { for (const c of kids(n)) { out.push(c); desc(c, out) } return out }
+    const desc = (n, out) => { for (let c = n.firstChild; c; c = c.nextSibling) { out.push(c); desc(c, out) } return out }
+    // In document order, each once. (Many nodes: by their places in one walk of the tree, kept until it changes.)
+    let places = null, placesOf = null, placesAt = -1
     const order = list => {
+      if (list.length < 2) return list
       const uniq = [...new Set(list)]
+      if (uniq.length > 8 && uniq.every(n => n.nodeType !== 2)) {
+        let root = uniq[0]
+        while (root.parentNode) root = root.parentNode
+        const now = g.__generation()
+        if (placesOf !== root || placesAt !== now) { places = new Map(); placesOf = root; placesAt = now; [root, ...desc(root, [])].forEach((n, i) => places.set(n, i)) }
+        if (uniq.every(n => places.has(n))) return uniq.sort((a, b) => places.get(a) - places.get(b))
+      }
       return uniq.sort((a, b) => a === b ? 0 : (a.compareDocumentPosition(b) & 4) ? -1 : 1)
     }
     function evaluate(expr, ctx) {
@@ -1336,16 +1852,17 @@
         for (const n of nodes) {
           let got = axisNodes(n, axis).filter(x => nameTest(x, test, axis))
           for (const pr of preds) got = got.filter((x, i) => { const v = sub(pr, x, i + 1, got.length); return typeof v === 'number' ? v === i + 1 : boolOf(v) })
-          out = out.concat(got)
+          for (const x of got) out.push(x)
         }
-        return order(out)
+        // (One node's children, descendants or attributes are in order already.)
+        return nodes.length === 1 && !axis.startsWith('preceding') && !axis.startsWith('ancestor') ? out : order(out)
       }
       const path = (start) => {
         let nodes
         if (peek() === '/' || peek() === '//') {
           const root = ctx.nodeType === 9 ? ctx : ctx.ownerDocument
           nodes = [root]
-          if (next() === '//') nodes = order([root, ...desc(root, [])])
+          if (next() === '//') nodes = [root, ...desc(root, [])]
           if (p >= t.length || /^[)\],|=<>!]/.test(peek()) || peek() === 'and' || peek() === 'or') return nodes
         } else nodes = start
         nodes = step(nodes)
@@ -1464,7 +1981,8 @@
     item(i) { return this[i] ?? null }
     *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i] }
   }
-  g.File = class File extends g.Blob { constructor(parts, name, opts) { super(parts, opts); this.name = name; this.lastModified = Date.now() } }
+  g.File = class File extends g.Blob { constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = opts && opts.lastModified !== undefined ? Number(opts.lastModified) : Date.now() } }
+  Object.defineProperty(g.File.prototype, Symbol.toStringTag, { value: 'File', configurable: true })
   g.FileReader = class FileReader extends EventTarget {
     readAsText(b) { b.text().then(t => { this.result = t; this.readyState = 2; this.dispatchEvent(new Event('load')); this.dispatchEvent(new Event('loadend')) }) }
     readAsDataURL(b) {
@@ -3204,6 +3722,40 @@
   // The window is a Window (and so an EventTarget), as pages check.
   if (Object.getPrototypeOf(g) === Object.prototype) Object.setPrototypeOf(g, g.Window.prototype)
   g.HTMLCollection = g.NodeList
+  // Media elements: Canard has no decoders yet, so they say they can't play anything (pages then
+  // show a poster, a link or a message, or go to WebKit) instead of having no methods at all.
+  if (g.HTMLMediaElement) {
+    const M = g.HTMLMediaElement.prototype, own = new WeakMap()
+    const of = el => own.get(el) || (own.set(el, { volume: 1, muted: null, rate: 1, defaultRate: 1, at: 0, error: null }), own.get(el))
+    class TimeRanges { get length() { return 0 } start() { throw new DOMException('The index is not in the allowed range.', 'IndexSizeError') } end() { throw new DOMException('The index is not in the allowed range.', 'IndexSizeError') } }
+    class MediaError { constructor(code, message) { this.code = code; this.message = message } }
+    Object.assign(MediaError, { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 })
+    g.TimeRanges = TimeRanges
+    g.MediaError = MediaError
+    const noSource = el => { const s = of(el); s.error = new MediaError(4, 'No supported source was found.'); setTimeout(() => el.dispatchEvent(new Event('error')), 0) }
+    const tracks = () => Object.assign([], { onaddtrack: null, onremovetrack: null, onchange: null, addEventListener: noop, removeEventListener: noop, getTrackById: () => null })
+    const add = (k, get, set) => { if (!(k in M)) Object.defineProperty(M, k, { get, set: set || noop, configurable: true, enumerable: true }) }
+    const method = (k, value) => { if (!(k in M)) Object.defineProperty(M, k, { value, writable: true, configurable: true, enumerable: true }) }
+    for (const [k, v] of Object.entries({ paused: true, ended: false, seeking: false, readyState: 0, networkState: 3, duration: NaN, videoWidth: 0, videoHeight: 0 })) add(k, () => v)
+    for (const k of ['buffered', 'played', 'seekable']) add(k, () => new TimeRanges())
+    add('error', function () { return of(this).error })
+    add('currentTime', function () { return of(this).at }, function (v) { of(this).at = +v || 0 })
+    add('volume', function () { return of(this).volume }, function (v) { v = +v; if (!(v >= 0 && v <= 1)) throw new DOMException('The volume provided is outside the range [0, 1].', 'IndexSizeError'); of(this).volume = v; setTimeout(() => this.dispatchEvent(new Event('volumechange')), 0) })
+    add('muted', function () { const m = of(this).muted; return m === null ? this.hasAttribute('muted') : m }, function (v) { of(this).muted = !!v; setTimeout(() => this.dispatchEvent(new Event('volumechange')), 0) })
+    add('playbackRate', function () { return of(this).rate }, function (v) { of(this).rate = +v })
+    add('defaultPlaybackRate', function () { return of(this).defaultRate }, function (v) { of(this).defaultRate = +v })
+    add('currentSrc', function () { return this.src || '' })
+    add('srcObject', function () { return of(this).stream || null }, function (v) { of(this).stream = v })
+    for (const k of ['textTracks', 'audioTracks', 'videoTracks']) add(k, function () { const s = of(this); return s[k] || (s[k] = tracks()) })
+    method('canPlayType', function canPlayType() { if (!arguments.length) throw new TypeError("Failed to execute 'canPlayType' on 'HTMLMediaElement': 1 argument required, but only 0 present."); return '' })
+    method('play', function play() { noSource(this); return Promise.reject(new DOMException('The element has no supported sources.', 'NotSupportedError')) })
+    method('pause', function pause() {})
+    method('load', function load() { if (this.hasAttribute('src') || this.querySelector('source')) noSource(this) })
+    method('fastSeek', function fastSeek(t) { this.currentTime = t })
+    method('addTextTrack', function addTextTrack(kind, label, language) { return { kind, label: label || '', language: language || '', mode: 'hidden', cues: [], activeCues: [], addCue: noop, removeCue: noop, addEventListener: noop, removeEventListener: noop } })
+    method('setSinkId', function setSinkId() { return Promise.reject(new DOMException('No audio output.', 'NotFoundError')) })
+    for (const [k, v] of Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 })) for (const o of [g.HTMLMediaElement, M]) if (!(k in o)) Object.defineProperty(o, k, { value: v, enumerable: true })
+  }
 
   // ------------------------------------------------- tree walking
   const NodeFilter = {
@@ -3415,9 +3967,12 @@
     for (let i = 0; i < a.length; i++) if (!a[i].isEqualNode(b[i])) return false
     return true
   }
-  // Without a laid-out hit test from scripts yet, the body is what's at any point on the page.
-  Document.prototype.elementFromPoint = function (x, y) { return x >= 0 && y >= 0 && x <= g.innerWidth && y <= g.innerHeight ? this.body : null }
-  Document.prototype.elementsFromPoint = function (x, y) { const e = this.elementFromPoint(x, y); return e ? [e, this.documentElement] : [] }
+  Document.prototype.elementFromPoint = function (x, y) {
+    if (!(x >= 0 && y >= 0 && x <= g.innerWidth && y <= g.innerHeight)) return null
+    return (this === g.document && __at(x, y)) || this.documentElement
+  }
+  // (The element there and what it's in.)
+  Document.prototype.elementsFromPoint = function (x, y) { const out = []; for (let e = this.elementFromPoint(x, y); e; e = e.parentElement) out.push(e); return out }
   Document.prototype.caretRangeFromPoint = () => null
   if (g.HTMLSelectElement) {
     const SP = HTMLSelectElement.prototype
@@ -3477,7 +4032,7 @@
     WorkerLocation.prototype.toString = function () { return this._u.href }
     for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation]) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true })
     const fetchText = (u, what) => {
-      const r = send('GET', u, new Headers(), null, 'same-origin', 'same-origin')
+      const r = send('GET', u, new Headers(), null, 'same-origin', what === 'importScripts' ? 'classic-script' : 'same-origin')
       if (!r || r[0] < 200 || r[0] > 299) throw new DOMException(`${what}: couldn't load ${u}`, 'NetworkError')
       return r[2]
     }

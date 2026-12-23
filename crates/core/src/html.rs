@@ -48,6 +48,8 @@ pub struct Dom {
     pub shadow: Shadow,
     /// How far scripts have scrolled boxes that clip their overflow: (left, top).
     pub scroll: std::collections::HashMap<NodeId, (f32, f32)>,
+    /// Bumped by scripts' changes to the tree, and to attributes: what live lists go by.
+    pub version: (u32, u32),
 }
 
 /// Shadow trees. In a page's tree: each host's shadow root (a detached

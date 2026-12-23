@@ -17,7 +17,7 @@
 //!                                              (then JS, typing into the focused field, more JS)
 //!                                              (other files fetched with curl; console printed)
 //! volant-tools js FILE.js                      run a script with Volant's own JavaScript engine
-//! volant-tools survey SITES.txt OUT_DIR [--jobs N] [--only TEXT]
+//! volant-tools survey SITES.txt OUT_DIR [--jobs N] [--only TEXT] [--apps]
 //!                                              run each site through Canard's steps and
 //!                                              report what shows, what falls back, errors and timings
 //! volant-tools wpt WPT_DIR LIST OUT_DIR [--jobs N] [--baseline FILE [--write-baseline]]
@@ -44,7 +44,87 @@ pub(crate) fn user_agent() -> String {
     std::env::var("VOLANT_UA").unwrap_or_else(|_| volant_engine::script::USER_AGENT.to_string())
 }
 
+impl volant_engine::script::Net for CurlHost {
+    fn request(&self, req: &volant_engine::script::Request) -> Option<volant_engine::script::Reply> {
+        volant_engine::script::Host::request(self, req)
+    }
+    fn stream(&self, req: &volant_engine::script::Request, sink: &mut dyn FnMut(volant_engine::script::Part) -> bool) -> bool {
+        use volant_engine::script::{Part, Reply};
+        let events = req.headers.iter().any(|(_, v)| v.contains("text/event-stream"));
+        if !req.url.starts_with("http://") || (req.method == "GET" && !events) {
+            let Some(mut r) = volant_engine::script::Host::request(self, req) else { return false };
+            let body = std::mem::take(&mut r.body);
+            return sink(Part::Head(r)) && sink(Part::Data(body));
+        }
+        let opts = volant_core::http::Options { headers: req.headers.to_vec(), method: req.method.into(), body: req.body.map(<[u8]>::to_vec), ..Default::default() };
+        volant_core::http::send_streaming(&PlainTcp, req.url, &opts, None, &mut |p| match p {
+            volant_core::http::Part::Head(r) => {
+                let ty = r.header("content-type").unwrap_or("").to_string();
+                sink(Part::Head(Reply { status: r.status, content_type: ty, body: Vec::new(), url: r.url, headers: r.headers }))
+            }
+            volant_core::http::Part::Data(d) => sink(Part::Data(d)),
+        })
+        .is_ok()
+    }
+    fn socket(
+        &self,
+        url: &str,
+        page: &str,
+        protocols: &[String],
+        commands: std::sync::mpsc::Receiver<volant_core::ws::Command>,
+        again: std::sync::mpsc::Sender<volant_core::ws::Command>,
+        tell: &mut dyn FnMut(volant_core::ws::Event) -> bool,
+    ) {
+        match volant_core::http::Url::parse(url) {
+            Some(u) => volant_core::ws::run(&PlainTcp, &u, &volant_engine::script::origin_of(page), protocols, &Default::default(), None, commands, again, tell),
+            None => {
+                tell(volant_core::ws::Event::Closed(1006, String::new(), false));
+            }
+        }
+    }
+}
+
+/// Connections without TLS, for pages' sockets and streams to servers on this machine (curl does the rest).
+struct PlainTcp;
+
+struct PlainConn(std::net::TcpStream);
+
+impl volant_core::http::Transport for PlainTcp {
+    type Conn = PlainConn;
+    fn connect(&self, host: &str, port: u16, tls: bool, timeout: std::time::Duration) -> Result<PlainConn, String> {
+        use std::net::ToSocketAddrs;
+        if tls {
+            return Err("these tools have no TLS of their own".into());
+        }
+        let at = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
+        std::net::TcpStream::connect_timeout(&at, timeout).map(PlainConn).map_err(|e| e.to_string())
+    }
+}
+
+impl volant_core::http::Connection for PlainConn {
+    fn send(&mut self, data: &[u8]) -> Result<(), String> {
+        std::io::Write::write_all(&mut self.0, data).map_err(|e| e.to_string())
+    }
+    fn recv(&mut self, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, String> {
+        self.0.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+        let mut b = vec![0u8; 16384];
+        match std::io::Read::read(&mut self.0, &mut b) {
+            Ok(0) => Ok(None),
+            Ok(n) => Ok(Some(b[..n].to_vec())),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Err(volant_core::http::QUIET.into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn writer(&self) -> Option<volant_core::http::Writer> {
+        let mut s = self.0.try_clone().ok()?;
+        Some(Box::new(move |d| std::io::Write::write_all(&mut s, d).map_err(|e| e.to_string())))
+    }
+}
+
 impl volant_engine::script::Host for CurlHost {
+    fn net(&self) -> Option<std::sync::Arc<dyn volant_engine::script::Net>> {
+        Some(std::sync::Arc::new(CurlHost))
+    }
     fn background(&self) -> Option<volant_engine::script::Fetch> {
         Some(std::sync::Arc::new(|url: &str, page: &str, dest| volant_engine::script::Host::get_as(&CurlHost, url, page, dest)))
     }

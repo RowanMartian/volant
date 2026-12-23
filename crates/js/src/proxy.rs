@@ -30,7 +30,7 @@ impl Interp {
     pub(crate) fn proxy_get(&mut self, target: Value, handler: Value, k: &str, receiver: &Value) -> Res<Value> {
         match self.trap(&handler, "get")? {
             Some(t) => self.call(&t, handler, vec![target, key_value(k), receiver.clone()]),
-            None => self.get(&target, k),
+            None => self.get_for(&target, k, receiver),
         }
     }
 
@@ -250,7 +250,14 @@ pub fn install(i: &mut Interp) {
     };
     def(i, &reflect, "get", |i, _t, a| {
         let k = i.key(&arg(&a, 1))?;
-        i.get(&arg(&a, 0), &k)
+        let target = arg(&a, 0);
+        if !matches!(target, Value::Obj(_)) {
+            return i.throw("TypeError", "Reflect.get called on a non-object");
+        }
+        match a.get(2) {
+            Some(r) => i.get_for(&target, &k, r),
+            None => i.get(&target, &k),
+        }
     });
     // Reflect.set(target, key, value, receiver?): whether the assignment took.
     def(i, &reflect, "set", |i, _t, a| {

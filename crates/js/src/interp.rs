@@ -32,6 +32,9 @@ impl std::fmt::Debug for Value {
     }
 }
 
+/// See [`Interp::live_hook`].
+pub type LiveHook = Rc<dyn Fn(&mut Interp, &Obj)>;
+
 pub type Native = Rc<dyn Fn(&mut Interp, Value, Vec<Value>) -> Res<Value>>;
 
 pub enum Callable {
@@ -125,11 +128,14 @@ pub struct Object {
     /// array methods stay fast), but not an Array to scripts (`Array.isArray`,
     /// `concat`, JSON and `Object.prototype.toString` see an ordinary object).
     pub arguments: bool,
+    /// An array the host keeps up to date with something else (a DOM list):
+    /// [`Interp::freshen`] is called before it's read.
+    pub live: bool,
 }
 
 impl Object {
     pub fn new(proto: Option<Obj>, kind: Kind) -> Self {
-        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false, arguments: false }
+        Object { props: Vec::new(), index: None, proto, kind, writes: 0, lock: 0, fixed_len: false, arguments: false, live: false }
     }
     /// An Array exotic object (what `Array.isArray` answers).
     #[inline]
@@ -413,10 +419,22 @@ pub fn key_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    if a.len() > 16 {
-        return std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b;
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) {
+        return true;
     }
-    a.iter().zip(b).all(|(x, y)| x == y)
+    // Names are short: the first and last eight bytes (which may overlap) settle most.
+    match a.len() {
+        8..=16 => {
+            let word = |s: &[u8], at: usize| u64::from_ne_bytes(s[at..at + 8].try_into().expect("8 bytes"));
+            word(a, 0) == word(b, 0) && word(a, a.len() - 8) == word(b, b.len() - 8)
+        }
+        4..=7 => {
+            let word = |s: &[u8], at: usize| u32::from_ne_bytes(s[at..at + 4].try_into().expect("4 bytes"));
+            word(a, 0) == word(b, 0) && word(a, a.len() - 4) == word(b, b.len() - 4)
+        }
+        0..=3 => a.iter().zip(b).all(|(x, y)| x == y),
+        _ => a == b,
+    }
 }
 
 /// A small, fast hash for property names (FxHash).
@@ -442,8 +460,11 @@ impl std::hash::Hasher for FxHasher {
             let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
             h = (h.rotate_left(5) ^ w).wrapping_mul(K);
         }
-        for &b in chunks.remainder() {
-            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(K);
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut w = [0u8; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(w) ^ (rest.len() as u64) << 56).wrapping_mul(K);
         }
         self.0 = h;
     }
@@ -464,7 +485,8 @@ impl std::hash::Hasher for FxHasher {
         self.write_u64(n as u64)
     }
     fn finish(&self) -> u64 {
-        self.0
+        // (Tables go by the low bits, and a multiplication mixes upwards.)
+        self.0.rotate_left(26)
     }
 }
 
@@ -594,9 +616,13 @@ pub struct Interp {
     /// that raise it run the interpreter on a thread with a large stack.
     pub max_depth: u32,
     /// The JS functions being called, innermost last (for error messages and stack traces).
-    pub(crate) call_stack: Vec<Rc<crate::compile::Code>>,
+    /// The functions running, outermost first. Each is held by its frame, which
+    /// leaves this list before it goes (see `Interp::leave` in the VM).
+    pub(crate) call_stack: Vec<*const crate::compile::Code>,
     /// Fetches modules (`import`); without one, imports fail.
     pub loader: Option<Rc<dyn crate::module::Loader>>,
+    /// Brings a [`Object::live`] array up to date.
+    pub live_hook: Option<LiveHook>,
     /// Modules by URL, loaded once each.
     pub(crate) modules: HashMap<Rc<str>, crate::module::ModuleRef>,
     /// What classic scripts' `import()` resolves against (the document's URL).
@@ -618,7 +644,8 @@ impl Interp {
     pub fn new() -> Self {
         let object_proto = Rc::new(RefCell::new(Object::new(None, Kind::Plain)));
         let mk = |kind: Kind| Rc::new(RefCell::new(Object::new(Some(object_proto.clone()), kind)));
-        let function_proto = mk(Kind::Plain);
+        // (A function itself, one that does nothing: some libraries call it.)
+        let function_proto = mk(Kind::Function(Callable::Native(Rc::new(|_, _, _| Ok(Value::Undefined)))));
         let global_obj = mk(Kind::Plain);
         let global_lex = Rc::new(RefCell::new(Object::new(None, Kind::Plain)));
         let mut i = Interp {
@@ -674,6 +701,7 @@ impl Interp {
             max_depth: 400,
             call_stack: Vec::new(),
             loader: None,
+            live_hook: None,
             modules: HashMap::new(),
             base_url: "".into(),
             profile: None,
@@ -768,7 +796,7 @@ impl Interp {
         let mut out = String::new();
         // Ten frames, or the whole chain when tracing errors for debugging.
         let depth = if std::env::var_os("VOLANT_TRACE_ERRORS").is_some() { 200 } else { 10 };
-        for c in self.call_stack.iter().rev().take(depth) {
+        for c in self.callers().take(depth) {
             let at = crate::parse::Where::unpack(c.line);
             let n = c.name.as_deref().unwrap_or("<anonymous>");
             match &c.url {
@@ -1045,6 +1073,56 @@ impl Interp {
     }
 
     /// A property read; `ic` remembers where the name was found, to look there first next time.
+    /// `v[k]` as read through `receiver` (`Reflect.get`'s third argument, a proxy
+    /// standing in front of `v`): getters see that as `this`.
+    pub fn get_for(&mut self, v: &Value, k: &str, receiver: &Value) -> Res<Value> {
+        let mut cur = match (v, receiver) {
+            (Value::Obj(a), Value::Obj(b)) if Rc::ptr_eq(a, b) => None,
+            (Value::Obj(a), _) => Some(a.clone()),
+            _ => None,
+        };
+        while let Some(o) = cur {
+            let proxy = match &o.borrow().kind {
+                Kind::Proxy(t, h) => Some(((**t).clone(), h.clone())),
+                _ => None,
+            };
+            if let Some((t, h)) = proxy {
+                return self.proxy_get(t, h, k, receiver);
+            }
+            let found = match o.borrow().get_own(k) {
+                Some(Slot::Accessor(g, _)) => Some(g.clone()),
+                Some(Slot::Data(_)) => break,
+                None => None,
+            };
+            match found {
+                Some(Some(g)) => return self.call(&Value::Obj(g), receiver.clone(), vec![]),
+                Some(None) => return Ok(Value::Undefined),
+                None => {}
+            }
+            let up = o.borrow().proto.clone();
+            cur = up;
+        }
+        // (Not a getter: the same whoever asks.)
+        self.get(v, k)
+    }
+
+    /// Brings `v` up to date if it's a live list.
+    #[inline]
+    pub(crate) fn freshen(&mut self, v: &Value) {
+        if let Value::Obj(o) = v {
+            if o.borrow().live {
+                self.freshen_now(o);
+            }
+        }
+    }
+
+    #[cold]
+    fn freshen_now(&mut self, o: &Obj) {
+        if let Some(h) = self.live_hook.clone() {
+            h(self, o);
+        }
+    }
+
     pub(crate) fn get_hint(&mut self, v: &Value, k: &str, ic: Option<&Cell<u32>>) -> Res<Value> {
         match v {
             Value::Undefined | Value::Null => return self.throw("TypeError", &format!("can't read '{}' of {}", show_key(k), if matches!(v, Value::Null) { "null" } else { "undefined" })),
@@ -1057,7 +1135,12 @@ impl Interp {
                 }
             }
             Value::Obj(o) => {
-                let b = o.borrow();
+                let mut b = o.borrow();
+                if b.live {
+                    drop(b);
+                    self.freshen_now(o);
+                    b = o.borrow();
+                }
                 match &b.kind {
                     Kind::Plain | Kind::Function(_) | Kind::Error => {}
                     Kind::Proxy(t, h) => {
@@ -1112,6 +1195,10 @@ impl Interp {
                         }
                         match b.slot_at(i) {
                             Slot::Data(val) => return Ok(val.clone()),
+                            Slot::Accessor(Some(g), _) => match crate::vm::plain_getter(g) {
+                                Some(val) => return Ok(val),
+                                None => Some(Some(g.clone())),
+                            },
                             Slot::Accessor(g, _) => Some(g.clone()),
                         }
                     }
@@ -1595,10 +1682,16 @@ impl Interp {
         r
     }
 
+    /// The functions running, innermost first.
+    pub(crate) fn callers(&self) -> impl Iterator<Item = &crate::compile::Code> {
+        // SAFETY: see `call_stack`.
+        self.call_stack.iter().rev().map(|&c| unsafe { &*c })
+    }
+
     /// "too much recursion", naming the functions going round (to make the loop findable).
     pub(crate) fn recursion_error(&self) -> Value {
         let mut names: Vec<String> = Vec::new();
-        for c in self.call_stack.iter().rev().take(12) {
+        for c in self.callers().take(12) {
             names.push(format!("{} {}", c.name.as_deref().unwrap_or("function"), crate::parse::Where::unpack(c.line)));
         }
         self.error("RangeError", &format!("too much recursion (in {})", names.join(" ← ")))
@@ -1623,7 +1716,13 @@ impl Interp {
             _ => return self.throw("TypeError", "not a function"),
         };
         match native {
-            Some(n) => n(self, this, args),
+            Some(n) => {
+                self.freshen(&this);
+                for a in &args {
+                    self.freshen(a);
+                }
+                n(self, this, args)
+            }
             None => self.call_closure(f, this, args, false),
         }
     }

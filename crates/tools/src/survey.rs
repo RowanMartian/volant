@@ -5,7 +5,7 @@
 //!
 //! `survey SITES.txt OUT_DIR` writes `OUT_DIR/survey.md` (summary, top errors,
 //! slowest phases, every site) and `OUT_DIR/survey.tsv` (one line per site, to
-//! compare runs).
+//! compare runs). `--apps` runs the web apps WebKit normally draws as well.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -47,6 +47,9 @@ impl script::Host for TimedHost {
         let r = crate::CurlHost.request(req);
         self.spent.set(self.spent.get() + t.elapsed().as_secs_f64() * 1000.0);
         r
+    }
+    fn net(&self) -> Option<std::sync::Arc<dyn script::Net>> {
+        script::Host::net(&crate::CurlHost)
     }
     fn background(&self) -> Option<script::Fetch> {
         script::Host::background(&crate::CurlHost)
@@ -120,7 +123,7 @@ pub fn one(url: &str) {
     let ty = reply.content_type.to_ascii_lowercase();
     if !(ty.is_empty() || ty.contains("html") || ty.contains("xml")) {
         row.verdict = format!("not a web page ({ty})");
-    } else if volant_core::sites::is_app_url(&page) {
+    } else if std::env::var_os("VOLANT_APPS").is_none() && volant_core::sites::is_app_url(&page) {
         row.verdict = "redirects to a web app".into();
     } else if matches!(reply.status, 401 | 402 | 403 | 429) {
         // Bot protection turning away a script from a data centre; says nothing about the engine.
@@ -152,13 +155,16 @@ pub fn one(url: &str) {
     // Canard judges the page 1.5 s after its scripts; timers run meanwhile.
     let t = Instant::now();
     let mut console = rt.take_console();
-    while t.elapsed() < Duration::from_millis(1500) {
+    // (It gives a page still waiting for answers longer, as Canard does.)
+    let mut busy = 0.0;
+    while t.elapsed() < Duration::from_millis(1500) || (rt.requests_waiting() > 0 && t.elapsed() < script::PATIENCE) {
+        let step = Instant::now();
         rt.tick();
+        busy += step.elapsed().as_secs_f64() * 1000.0;
         console.extend(rt.take_console());
-        std::thread::sleep(Duration::from_millis(if rt.has_timers() { 150 } else { 500 }));
+        std::thread::sleep(Duration::from_millis(rt.next_timer().map_or(100, |ms| ms.clamp(16.0, 100.0) as u64)));
     }
-    let busy = t.elapsed().as_secs_f64() * 1000.0 - 1500.0;
-    row.ms[4] = busy.max(0.0);
+    row.ms[4] = busy;
     let echo = std::env::var_os("VOLANT_CONSOLE").is_some();
     for line in console {
         if echo {
@@ -277,6 +283,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let jobs: usize = flag("--jobs").and_then(|j| j.parse().ok()).unwrap_or(6);
     let only = flag("--only");
+    // --apps: the sites WebKit normally draws run in Canard too.
+    if args.iter().any(|a| a == "--apps") {
+        std::env::set_var("VOLANT_APPS", "1");
+    }
     let text = std::fs::read_to_string(list).map_err(|e| format!("{list}: {e}"))?;
     let urls: Vec<String> = text
         .lines()

@@ -605,7 +605,8 @@ fn regex_allowed(prev: Option<&Tok>) -> bool {
         Some(Tok::Punct(p)) => !matches!(*p, ")" | "]" | "}" | "++" | "--"),
         Some(Tok::Ident(w)) => matches!(
             w.as_str(),
-            "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"
+            // (Not `of`: minifiers use it as a name, and nobody loops over a regular expression.)
+            "return" | "typeof" | "instanceof" | "in" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"
         ),
         _ => false,
     }

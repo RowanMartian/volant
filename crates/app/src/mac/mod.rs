@@ -13,6 +13,7 @@ mod delegate;
 mod find;
 mod menu;
 mod pages;
+mod sitedata;
 mod theme;
 mod ui;
 mod updater;
@@ -202,6 +203,7 @@ pub fn run() {
 pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     let paths = Paths::new();
     net::init_cookies(&paths.data);
+    sitedata::init(&paths.data);
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);

@@ -69,7 +69,7 @@ impl Url {
         self.host.trim_start_matches('[').trim_end_matches(']')
     }
 
-    fn default_port(&self) -> bool {
+    pub fn default_port(&self) -> bool {
         self.port == if self.https { 443 } else { 80 }
     }
 
@@ -178,8 +178,34 @@ impl<C> Pool<C> {
 pub trait Connection {
     fn send(&mut self, data: &[u8]) -> Result<(), String>;
     /// The next bytes, or `None` once the server has closed the connection.
+    /// Nothing arriving in time is `Err`; it's [`QUIET`] if the connection is still
+    /// good and `recv` may be called again (nothing that arrives later is lost).
     fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String>;
+    /// The sending side on its own, for another thread to use while this one
+    /// receives (WebSockets need both at once); None if it can't.
+    fn writer(&self) -> Option<Writer> {
+        None
+    }
 }
+
+/// See [`Connection::writer`].
+pub type Writer = Box<dyn FnMut(&[u8]) -> Result<(), String> + Send>;
+
+/// What [`Connection::recv`] says when nothing has come yet but still may.
+pub const QUIET: &str = "nothing yet";
+
+/// A piece of an answer, as it arrives (see [`send_streaming`]).
+pub enum Part {
+    /// The status, headers and final address (its body is empty).
+    Head(Response),
+    Data(Vec<u8>),
+}
+
+/// Takes the parts of an answer; false stops the request.
+pub type Sink<'a> = &'a mut dyn FnMut(Part) -> bool;
+
+/// How long a streamed answer may go without a byte.
+const STREAM_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -266,7 +292,12 @@ pub fn request(url: &Url, opts: &Options, keep_alive: bool) -> Result<Vec<u8>, S
     if !has("accept") {
         r.push_str("Accept: */*\r\n");
     }
-    r.push_str(if keep_alive { "Accept-Encoding: gzip\r\n" } else { "Accept-Encoding: gzip\r\nConnection: close\r\n" });
+    // (An event stream is wanted as it comes, not in whole gzip blocks.)
+    let events = opts.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.contains("text/event-stream"));
+    r.push_str(if events { "Accept-Encoding: identity\r\n" } else { "Accept-Encoding: gzip\r\n" });
+    if !keep_alive {
+        r.push_str("Connection: close\r\n");
+    }
     for (k, v) in &opts.headers {
         if k.is_empty() || k.contains([':', '\r', '\n', ' ']) || v.contains(['\r', '\n']) {
             return Err(format!("bad request header {k:?}"));
@@ -364,7 +395,7 @@ impl Chunks {
 }
 
 /// Splits a response head: status and lower-cased headers.
-fn parse_head(head: &str) -> Result<(u16, Vec<(String, String)>), String> {
+pub(crate) fn parse_head(head: &str) -> Result<(u16, Vec<(String, String)>), String> {
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.splitn(3, ' ');
@@ -401,12 +432,12 @@ impl From<&str> for Failure {
     }
 }
 
-fn exchange<T: Transport>(t: &T, url: &Url, opts: &Options, until: Instant) -> Result<Response, String> {
+fn exchange<T: Transport>(t: &T, url: &Url, opts: &Options, until: Instant, mut sink: Option<Sink>) -> Result<Response, String> {
     let left = |until: Instant| until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("timed out".to_string());
     let req = request(url, opts, t.pools())?;
     let (host, port, tls) = (url.connect_host(), url.port, url.https);
     if let Some(mut conn) = t.reuse(host, port, tls) {
-        match over(&mut conn, url, &req, opts, until, true) {
+        match over(&mut conn, url, &req, opts, until, true, sink.as_mut().map(|s| &mut **s as Sink)) {
             Ok((r, reusable)) => {
                 if reusable {
                     t.keep(host, port, tls, conn);
@@ -418,7 +449,7 @@ fn exchange<T: Transport>(t: &T, url: &Url, opts: &Options, until: Instant) -> R
         }
     }
     let mut conn = t.connect(host, port, tls, left(until)?.min(Duration::from_secs(20)))?;
-    match over(&mut conn, url, &req, opts, until, false) {
+    match over(&mut conn, url, &req, opts, until, false, sink) {
         Ok((r, reusable)) => {
             if reusable && t.pools() {
                 t.keep(host, port, tls, conn);
@@ -431,7 +462,8 @@ fn exchange<T: Transport>(t: &T, url: &Url, opts: &Options, until: Instant) -> R
 }
 
 /// One request and its answer over `conn`; also whether the connection can carry another.
-fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, until: Instant, kept: bool) -> Result<(Response, bool), Failure> {
+/// With a `sink`, the answer goes there in parts (but not a redirect, which comes back whole).
+fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, until: Instant, kept: bool, mut sink: Option<Sink>) -> Result<(Response, bool), Failure> {
     let left = |until: Instant| until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("timed out".to_string());
     if let Err(e) = conn.send(req) {
         return Err(if kept { Failure::Stale } else { Failure::Error(e) });
@@ -457,6 +489,7 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
             Ok(None) if kept && buf.is_empty() => return Err(Failure::Stale),
             Ok(None) => return Err("the server closed the connection without answering".into()),
             Err(_) if kept && buf.is_empty() => return Err(Failure::Stale),
+            Err(e) if e == QUIET => return Err("timed out".into()),
             Err(e) => return Err(e.into()),
         }
     };
@@ -474,8 +507,22 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
     } else {
         Framing::UntilClose
     };
+    // Parts go out as they come, unless they have to be unpacked first.
+    let plain = get("content-encoding").is_none_or(|e| matches!(e.trim().to_ascii_lowercase().as_str(), "" | "identity"));
+    if matches!(status, 301 | 302 | 303 | 307 | 308) && get("location").is_some() {
+        sink = None;
+    }
+    let live = plain && sink.is_some();
+    const STOPPED: &str = "the page stopped the request";
+    if live {
+        let head = Response { status, headers: headers.clone(), body: Vec::new(), url: url.as_string() };
+        if !sink.as_mut().is_some_and(|s| s(Part::Head(head))) {
+            return Err(STOPPED.into());
+        }
+    }
     // A compressed body may legitimately be smaller than `limit` and still unpack past it.
     let raw_limit = opts.limit;
+    let mut passed = 0usize;
     let mut body: Vec<u8> = Vec::new();
     let mut pending: Vec<u8> = buf.split_off(body_start);
     // Bytes past the end of the answer mean the connection is out of step: don't reuse it.
@@ -488,9 +535,9 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
             }
             Framing::Length(n) => {
                 body.extend_from_slice(&pending);
-                if body.len() >= *n {
-                    overrun = body.len() > *n;
-                    body.truncate(*n);
+                if passed + body.len() >= *n {
+                    overrun = passed + body.len() > *n;
+                    body.truncate(*n - passed);
                     break;
                 }
             }
@@ -498,6 +545,9 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
                 c.feed(&pending, raw_limit)?;
                 if c.done {
                     break;
+                }
+                if live {
+                    body = std::mem::take(&mut c.out);
                 }
             }
             Framing::UntilClose => {
@@ -508,7 +558,29 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
             }
         }
         pending.clear();
-        match conn.recv(left(until)?)? {
+        if live && !body.is_empty() {
+            passed += body.len();
+            if !sink.as_mut().is_some_and(|s| s(Part::Data(std::mem::take(&mut body)))) {
+                return Err(STOPPED.into());
+            }
+        }
+        let more = if live {
+            // As long as it takes, but not silent for too long, and not once nobody listens.
+            let quiet_until = Instant::now() + STREAM_IDLE;
+            loop {
+                match conn.recv(Duration::from_secs(5)) {
+                    Err(e) if e == QUIET && Instant::now() < quiet_until => {
+                        if !sink.as_mut().is_some_and(|s| s(Part::Data(Vec::new()))) {
+                            return Err(STOPPED.into());
+                        }
+                    }
+                    r => break r?,
+                }
+            }
+        } else {
+            conn.recv(left(until)?).map_err(|e| if e == QUIET { "timed out".to_string() } else { e })?
+        };
+        match more {
             Some(more) => pending = more,
             None => match framing {
                 Framing::UntilClose => break,
@@ -527,6 +599,15 @@ fn over<C: Connection>(conn: &mut C, url: &Url, req: &[u8], opts: &Options, unti
         Some(e) if e == "gzip" || e == "x-gzip" => body = deflate::gunzip(&body, opts.limit).map_err(|e| format!("gzip: {e}"))?,
         Some(e) => return Err(format!("the server used an encoding Volant didn't ask for ({e})").into()),
     }
+    if let Some(s) = sink {
+        let mut more = live || s(Part::Head(Response { status, headers: headers.clone(), body: Vec::new(), url: url.as_string() }));
+        if more && !body.is_empty() {
+            more = s(Part::Data(std::mem::take(&mut body)));
+        }
+        if !more {
+            return Err(STOPPED.into());
+        }
+    }
     Ok((Response { status, headers, body, url: url.as_string() }, reusable))
 }
 
@@ -538,6 +619,16 @@ pub fn get<T: Transport>(t: &T, url: &str, opts: &Options) -> Result<Response, S
 /// Makes the request in `opts`, following redirects, sending and storing
 /// cookies in `jar` at every step.
 pub fn send<T: Transport>(t: &T, url: &str, opts: &Options, jar: Option<&dyn CookieStore>) -> Result<Response, String> {
+    follow(t, url, opts, jar, None)
+}
+
+/// [`send`], giving the final answer to `sink` in parts as they arrive. The
+/// deadline is for the answer to start; after that it may take as long as it keeps coming.
+pub fn send_streaming<T: Transport>(t: &T, url: &str, opts: &Options, jar: Option<&dyn CookieStore>, sink: Sink) -> Result<(), String> {
+    follow(t, url, opts, jar, Some(sink)).map(|_| ())
+}
+
+fn follow<T: Transport>(t: &T, url: &str, opts: &Options, jar: Option<&dyn CookieStore>, mut sink: Option<Sink>) -> Result<Response, String> {
     let until = Instant::now() + opts.deadline;
     let mut url = Url::parse(url).ok_or_else(|| format!("not a web address Volant can fetch: {url}"))?;
     let mut opts = std::borrow::Cow::Borrowed(opts);
@@ -550,7 +641,21 @@ pub fn send<T: Transport>(t: &T, url: &str, opts: &Options, jar: Option<&dyn Coo
                 if !cookie.is_empty() {
                     o.headers.push(("Cookie".into(), cookie));
                 }
-                let r = exchange(t, &url, &o, until)?;
+                // (Cookies count from when the head arrives: a streamed answer may take minutes to end.)
+                let r = match sink.as_mut() {
+                    Some(s) => {
+                        let mut keep = |p: Part| {
+                            if let Part::Head(r) = &p {
+                                for (_, v) in r.headers.iter().filter(|(k, _)| k == "set-cookie") {
+                                    jar.store(&url, v, &opts.cookie_context);
+                                }
+                            }
+                            s(p)
+                        };
+                        exchange(t, &url, &o, until, Some(&mut keep))?
+                    }
+                    None => exchange(t, &url, &o, until, None)?,
+                };
                 for (k, v) in &r.headers {
                     if k == "set-cookie" {
                         jar.store(&url, v, &opts.cookie_context);
@@ -558,7 +663,7 @@ pub fn send<T: Transport>(t: &T, url: &str, opts: &Options, jar: Option<&dyn Coo
                 }
                 r
             }
-            None => exchange(t, &url, &opts, until)?,
+            None => exchange(t, &url, &opts, until, sink.as_mut().map(|s| &mut **s as Sink))?,
         };
         if matches!(r.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(next) = r.header("location").and_then(|l| url.join(l)) {
@@ -611,9 +716,108 @@ mod tests {
             match self.0.read(&mut b) {
                 Ok(0) => Ok(None),
                 Ok(n) => Ok(Some(b[..n].to_vec())),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Err(QUIET.into()),
                 Err(e) => Err(e.to_string()),
             }
         }
+        fn writer(&self) -> Option<Writer> {
+            let mut s = self.0.try_clone().ok()?;
+            Some(Box::new(move |b| s.write_all(b).map_err(|e| e.to_string())))
+        }
+    }
+
+    /// Parts reach the page while the server is still sending, and a page that stops listening ends it.
+    #[test]
+    fn streams() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut b = [0u8; 2048];
+                let n = s.read(&mut b).unwrap();
+                let req = String::from_utf8_lossy(&b[..n]).into_owned();
+                assert!(req.contains("Accept-Encoding: identity\r\n"), "{req}");
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nSet-Cookie: a=1\r\n\r\n9\r\ndata: 1\n\n\r\n").unwrap();
+                if wait.recv().is_err() {
+                    return;
+                }
+                let _ = s.write_all(b"9\r\ndata: 2\n\n\r\n0\r\n\r\n");
+            }
+        });
+        let opts = Options { headers: vec![("Accept".into(), "text/event-stream".into())], ..Default::default() };
+        let url = format!("http://127.0.0.1:{port}/");
+        let jar = std::cell::RefCell::new(Jar::new());
+        let (mut text, mut head) = (String::new(), None);
+        send_streaming(&Tcp, &url, &opts, Some(&jar), &mut |p| {
+            match p {
+                Part::Head(r) => {
+                    assert_eq!(jar.borrow_mut().header(&Url::parse(&url).unwrap(), cookies::now(), false), "a=1", "kept at once");
+                    head = Some(r);
+                }
+                Part::Data(d) => {
+                    text.push_str(&String::from_utf8(d).unwrap());
+                    if text == "data: 1\n\n" {
+                        let _ = go.send(()); // the second event is only sent now
+                    }
+                }
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(head.unwrap().header("content-type"), Some("text/event-stream"));
+        assert_eq!(text, "data: 1\n\ndata: 2\n\n");
+        let mut n = 0;
+        let stopped = send_streaming(&Tcp, &url, &opts, None, &mut |_| {
+            n += 1;
+            n < 2
+        });
+        assert!(stopped.is_err());
+    }
+
+    /// A whole WebSocket conversation with a small echo server.
+    #[test]
+    fn websocket() {
+        use crate::ws::{self, Command, Event};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 4096];
+            let n = s.read(&mut b).unwrap();
+            let req = String::from_utf8_lossy(&b[..n]).into_owned();
+            let key = req.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().to_string();
+            assert!(req.contains("Origin: https://page.example\r\n"));
+            let accept = crate::base64::encode(&crate::hash::sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+            s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: chat\r\n\r\n").as_bytes()).unwrap();
+            loop {
+                let mut h = [0u8; 6];
+                s.read_exact(&mut h).unwrap();
+                let mut d = vec![0u8; (h[1] & 0x7f) as usize];
+                s.read_exact(&mut d).unwrap();
+                d.iter_mut().enumerate().for_each(|(i, b)| *b ^= h[2 + (i & 3)]);
+                s.write_all(&[&[h[0], d.len() as u8], &d[..]].concat()).unwrap();
+                if h[0] == 0x88 {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/s")).unwrap();
+        let mut seen = Vec::new();
+        let page = tx.clone();
+        ws::run(&Tcp, &url, "https://page.example", &["chat".into()], &Options::default(), None, rx, tx, &mut |e| {
+            match &e {
+                Event::Open(_) => page.send(Command::Text("héllo".into())).unwrap(),
+                Event::Text(_) => page.send(Command::Binary(vec![1, 2, 3])).unwrap(),
+                Event::Binary(_) => page.send(Command::Close(Some(1000), "bye".into())).unwrap(),
+                Event::Closed(..) => {}
+            }
+            seen.push(e);
+            true
+        });
+        assert_eq!(seen, [Event::Open("chat".into()), Event::Text("héllo".into()), Event::Binary(vec![1, 2, 3]), Event::Closed(1000, "bye".into(), true)]);
     }
 
     /// A server that answers each connection with the next canned response,

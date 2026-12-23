@@ -261,7 +261,10 @@ fn make_default() {
     }
 }
 
+/// Clears what sites keep in both engines: cookies, stored data and caches.
 fn clear_website_data(b: &Browser) {
+    super::net::clear_data();
+    super::sitedata::clear();
     unsafe {
         let store = WKWebsiteDataStore::defaultDataStore(b.mtm);
         let types = WKWebsiteDataStore::allWebsiteDataTypes(b.mtm);

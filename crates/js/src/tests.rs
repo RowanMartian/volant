@@ -839,3 +839,42 @@ b", String.raw`x\ny`, /[é/]+/.test("é/"), [1,2,3].length, "😀é".length);
     "#;
     assert_eq!(out(src), "naïve — ✓ é9üé →ok function ƒ(x) { return \"→\" + x; } it's tab\there 2 8191 10005 ab x\\ny true 3 3");
 }
+
+#[test]
+fn finally_sees_the_names_around_its_try() {
+    // Leaving by return, break or continue runs finally with the outer `i`, not the one where the jump is.
+    assert_eq!(
+        out("const out = []; const f = i => { try { let i = 'in'; return i } finally { out.push(i) } }; out.push(f('out'));
+              for (const n of [1, 2]) { try { const n = 'x'; const g = () => n; if (g()) continue } finally { out.push(n) } }
+              const h = i => { try { throw 1 } catch (e) { let i = 5; return () => i } finally { out.push(i) } }; out.push(h('h')()); console.log(out.join())"),
+        "out,in,1,2,h,5"
+    );
+    assert_eq!(out("var of = 6, k = 2; console.log([of/k, of/k].join('/'))"), "3/3");
+    assert_eq!(out("const r = 4, m = {}; Object.defineProperty(m, 'a', { get: () => r }); class P { get a() { return r } } const q = Object.create(m); console.log([m.a, q.a, new P().a].join())"), "4,4,4");
+}
+
+#[test]
+fn reflect_get_passes_its_receiver() {
+    let src = "class A { constructor() { this.n = 1 } get v() { return this.n } get self() { return this } }
+        const t = new A(), p = new Proxy(t, { get(o, k, r) { return k === 'n' ? 9 : Reflect.get(o, k, r) } });
+        const q = new Proxy(t, {}), c = Object.create(p);
+        console.log(p.v, p.self === p, q.self === q, c.self === c, Reflect.get(t, 'v', { n: 5 }), Reflect.get([1, 2], 'length', {}), Reflect.get(t, 'n', {}))";
+    assert_eq!(out(src), "9 true true true 5 2 1");
+}
+
+#[test]
+fn json_goes_through_proxies() {
+    assert_eq!(
+        out("const o = { a: 1, l: [1, { b: 2 }] }, seen = []; const wrap = t => new Proxy(t, { get(t, k, r) { const v = Reflect.get(t, k, r); return typeof v === 'object' ? wrap(v) : typeof v === 'number' && k !== 'length' ? v * 10 : v } });
+             console.log(JSON.stringify(wrap(o)), JSON.stringify(new Proxy({}, { ownKeys: () => ['x'], getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }), get: () => 5 })))"),
+        r#"{"a":10,"l":[10,{"b":20}]} {"x":5}"#
+    );
+}
+
+#[test]
+fn function_prototype_is_a_function() {
+    assert_eq!(
+        out("const P = Function.prototype; function f() {} console.log(typeof P, P(), P.call(f), P.name === '', P.length, 'prototype' in P, Object.getPrototypeOf(P) === Object.prototype, f instanceof Function, Function instanceof Function, Object.prototype.toString.call(P), Object instanceof Object, class {}.name === '', (() => 1).hasOwnProperty('name'))"),
+        "function undefined undefined true 0 false true true true [object Function] true true true"
+    );
+}

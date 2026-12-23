@@ -35,6 +35,7 @@ extern "C" {
     fn nw_connection_cancel(connection: Obj);
     fn nw_error_get_error_domain(error: Obj) -> u32;
     fn nw_error_get_error_code(error: Obj) -> i32;
+    fn nw_retain(object: Obj) -> Obj;
     fn nw_release(object: Obj);
 }
 
@@ -42,6 +43,7 @@ extern "C" {
     fn dispatch_queue_create(label: *const c_char, attr: Obj) -> Obj;
     fn dispatch_data_create(buffer: *const c_void, size: usize, queue: Obj, destructor: *const c_void) -> Obj;
     fn dispatch_data_create_map(data: Obj, buffer: *mut *const c_void, size: *mut usize) -> Obj;
+    fn dispatch_retain(object: Obj);
     fn dispatch_release(object: Obj);
 }
 
@@ -85,6 +87,49 @@ pub struct NwConn {
     queue: Obj,
     host: String,
     eof: bool,
+    /// A receive that hasn't been answered yet (its answer is the next `recv`'s).
+    asked: Option<mpsc::Receiver<Received>>,
+}
+
+/// What a receive brought: the bytes, whether they're the last, and an error.
+type Received = (Vec<u8>, bool, Option<(u32, i32)>);
+
+/// The sending side of a connection, for another thread.
+struct NwWriter {
+    conn: Obj,
+    queue: Obj,
+    host: String,
+}
+
+// (The Network framework's objects are thread-safe.)
+unsafe impl Send for NwWriter {}
+
+impl Drop for NwWriter {
+    fn drop(&mut self) {
+        unsafe {
+            nw_release(self.conn);
+            dispatch_release(self.queue);
+        }
+    }
+}
+
+/// Sends `data` and waits for the connection to take it.
+fn send_on(conn: Obj, queue: Obj, host: &str, data: &[u8]) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel::<Option<(u32, i32)>>();
+    let done = RcBlock::new(move |err: *mut c_void| {
+        let _ = tx.send(error_of(err));
+    });
+    unsafe {
+        // A null destructor means dispatch copies the bytes.
+        let content = dispatch_data_create(data.as_ptr().cast(), data.len(), queue, std::ptr::null());
+        nw_connection_send(conn, content, _nw_content_context_default_message, true, block_ptr(&*done));
+        dispatch_release(content);
+    }
+    match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(None) => Ok(()),
+        Ok(Some(e)) => Err(describe(host, e)),
+        Err(_) => Err(format!("{host} didn't take the request in time")),
+    }
 }
 
 // The handles are only touched from the thread that owns the NwConn; the
@@ -135,7 +180,7 @@ impl Transport for NwTransport {
             nw_connection_set_queue(conn, queue);
             nw_connection_set_state_changed_handler(conn, block_ptr(&*state));
             nw_connection_start(conn);
-            let me = NwConn { conn, queue, host: host.to_string(), eof: false };
+            let me = NwConn { conn, queue, host: host.to_string(), eof: false, asked: None };
             let deadline = std::time::Instant::now() + timeout;
             loop {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -154,28 +199,55 @@ impl Transport for NwTransport {
 
 impl Connection for NwConn {
     fn send(&mut self, data: &[u8]) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel::<Option<(u32, i32)>>();
-        let done = RcBlock::new(move |err: *mut c_void| {
-            let _ = tx.send(error_of(err));
-        });
+        send_on(self.conn, self.queue, &self.host, data)
+    }
+
+    fn writer(&self) -> Option<http::Writer> {
         unsafe {
-            // A null destructor means dispatch copies the bytes.
-            let content = dispatch_data_create(data.as_ptr().cast(), data.len(), self.queue, std::ptr::null());
-            nw_connection_send(self.conn, content, _nw_content_context_default_message, true, block_ptr(&*done));
-            dispatch_release(content);
+            nw_retain(self.conn);
+            dispatch_retain(self.queue);
         }
-        match rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(None) => Ok(()),
-            Ok(Some(e)) => Err(describe(&self.host, e)),
-            Err(_) => Err(format!("{} didn't take the request in time", self.host)),
-        }
+        let w = NwWriter { conn: self.conn, queue: self.queue, host: self.host.clone() };
+        Some(Box::new(move |data| {
+            let w = &w;
+            send_on(w.conn, w.queue, &w.host, data)
+        }))
     }
 
     fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
         if self.eof {
             return Ok(None);
         }
-        let (tx, rx) = mpsc::channel::<(Vec<u8>, bool, Option<(u32, i32)>)>();
+        let rx = self.asked.take().unwrap_or_else(|| self.ask());
+        match rx.recv_timeout(timeout) {
+            Ok((bytes, complete, err)) => {
+                match err {
+                    Some(e) if is_close(e) => self.eof = true,
+                    Some(e) => return Err(describe(&self.host, e)),
+                    None => {}
+                }
+                if complete {
+                    self.eof = true;
+                }
+                if bytes.is_empty() && self.eof {
+                    Ok(None)
+                } else {
+                    Ok(Some(bytes))
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.asked = Some(rx);
+                Err(http::QUIET.into())
+            }
+            Err(_) => Err(format!("{} stopped sending", self.host)),
+        }
+    }
+}
+
+impl NwConn {
+    /// Asks for the next bytes, which come through the channel.
+    fn ask(&self) -> mpsc::Receiver<Received> {
+        let (tx, rx) = mpsc::channel::<Received>();
         // C `bool` is one byte; Rust's bool isn't a block argument type, so u8.
         let done = RcBlock::new(move |content: *mut c_void, _context: *mut c_void, complete: u8, err: *mut c_void| {
             let mut bytes = Vec::new();
@@ -195,24 +267,7 @@ impl Connection for NwConn {
             let _ = tx.send((bytes, complete != 0, error_of(err)));
         });
         unsafe { nw_connection_receive(self.conn, 1, 256 * 1024, block_ptr(&*done)) };
-        match rx.recv_timeout(timeout) {
-            Ok((bytes, complete, err)) => {
-                match err {
-                    Some(e) if is_close(e) => self.eof = true,
-                    Some(e) => return Err(describe(&self.host, e)),
-                    None => {}
-                }
-                if complete {
-                    self.eof = true;
-                }
-                if bytes.is_empty() && self.eof {
-                    Ok(None)
-                } else {
-                    Ok(Some(bytes))
-                }
-            }
-            Err(_) => Err(format!("{} stopped sending", self.host)),
-        }
+        rx
     }
 }
 
@@ -262,6 +317,25 @@ pub fn save_cookies() {
 /// A page's request (any method), with the shared cookie jar.
 pub fn send(url: &str, opts: &Options) -> Result<Response, String> {
     cached(&CACHE, url, opts, cookie_jar().map(|j| j as &dyn http::CookieStore))
+}
+
+/// A page's request whose answer goes to `sink` as it arrives (never from the cache).
+pub fn stream(url: &str, opts: &Options, cookies: bool, sink: http::Sink) -> Result<(), String> {
+    http::send_streaming(&NwTransport, url, opts, cookie_jar().filter(|_| cookies).map(|j| j as &dyn http::CookieStore), sink)
+}
+
+/// Forgets pages' cookies and the answers kept in memory.
+pub fn clear_data() {
+    if let Some(Ok(mut j)) = cookie_jar().map(|j| j.lock()) {
+        j.clear(None);
+        j.dirty = true;
+    }
+    save_cookies();
+    for cache in [&CACHE, &ANON_CACHE] {
+        if let Some(Ok(mut c)) = cache.get().map(|c| c.lock()) {
+            *c = volant_core::httpcache::Cache::new(48 << 20);
+        }
+    }
 }
 
 /// [`send`] without cookies: none go, none are kept (a cross-origin `fetch` without credentials).
