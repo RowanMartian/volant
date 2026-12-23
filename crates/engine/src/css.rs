@@ -16,6 +16,55 @@ pub struct Rule {
     /// The cascade layer it sits in, as a dotted path of names (empty when in none).
     /// A rule with no selectors only declares its layer, which sets the layers' order.
     pub layer: Box<str>,
+    /// An `@keyframes` block (a rule with no selectors).
+    pub keyframes: Option<std::rc::Rc<Keyframes>>,
+}
+
+/// An `@keyframes` block: its name and its keyframes, each with where it falls
+/// (0 to 1; `from` is 0, `to` is 1) and its declarations, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keyframes {
+    pub name: String,
+    pub frames: Vec<(f32, Vec<Decl>)>,
+}
+
+impl Keyframes {
+    /// The declarations of the keyframes at `at` (0 or 1), later ones winning.
+    pub fn at(&self, at: f32) -> Vec<&Decl> {
+        let mut out: Vec<&Decl> = Vec::new();
+        for (_, decls) in self.frames.iter().filter(|(k, _)| (k - at).abs() < 1e-6) {
+            for d in decls {
+                out.retain(|o| o.name != d.name);
+                out.push(d);
+            }
+        }
+        out
+    }
+}
+
+/// The body of `@keyframes`: selectors (`from`, `to`, percentages) and declarations.
+fn parse_keyframes(name: &str, body: &str) -> Keyframes {
+    let mut frames = Vec::new();
+    let b = body.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = body[i..].find('{') {
+        let at = i + rel;
+        let end = block_end(b, at);
+        let sel = body[i..at].trim();
+        let decls: Vec<Decl> = parse_declarations(&body[at + 1..end.saturating_sub(1).max(at + 1)]).into_iter().filter(|d| !d.important).collect();
+        for k in sel.split(',').map(|k| k.trim().to_ascii_lowercase()) {
+            let at = match k.as_str() {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                p => p.strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()).filter(|n| (0.0..=100.0).contains(n)).map(|n| n / 100.0),
+            };
+            if let Some(at) = at {
+                frames.push((at, decls.clone()));
+            }
+        }
+        i = end;
+    }
+    Keyframes { name: name.to_string(), frames }
 }
 
 /// What `@media` queries are asked about.
@@ -411,7 +460,7 @@ fn sublayer(layer: &str, name: &str) -> String {
 }
 
 fn declare_layer(rules: &mut Vec<Rule>, cx: &Ctx, layer: String) {
-    rules.push(Rule { selectors: Vec::new(), decls: Vec::new(), media: cx.media.clone(), layer: layer.into() });
+    rules.push(Rule { selectors: Vec::new(), decls: Vec::new(), media: cx.media.clone(), layer: layer.into(), keyframes: None });
 }
 
 fn parse_rules(css: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
@@ -488,6 +537,14 @@ fn at_rule_block(at_rule: &str, body: &str, rules: &mut Vec<Rule>, cx: &Ctx) {
             declare_layer(rules, cx, inner.layer.clone());
         }
         "document" | "-moz-document" => {}
+        "keyframes" | "-webkit-keyframes" | "-moz-keyframes" | "-o-keyframes" => {
+            let name = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !name.is_empty() && cx.parent.is_none() {
+                let k = parse_keyframes(name, body);
+                rules.push(Rule { selectors: Vec::new(), decls: Vec::new(), media: cx.media.clone(), layer: cx.layer.as_str().into(), keyframes: Some(std::rc::Rc::new(k)) });
+            }
+            return;
+        }
         _ => return,
     }
     match &cx.parent {
@@ -519,7 +576,7 @@ fn push_rule(sels: &[String], decls: Vec<Decl>, rules: &mut Vec<Rule>, cx: &Ctx)
     }
     let selectors: Vec<Selector> = sels.iter().filter_map(|s| parse_selector(s)).collect();
     if !selectors.is_empty() {
-        rules.push(Rule { selectors, decls, media: cx.media.clone(), layer: cx.layer.as_str().into() });
+        rules.push(Rule { selectors, decls, media: cx.media.clone(), layer: cx.layer.as_str().into(), keyframes: None });
     }
 }
 

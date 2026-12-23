@@ -8,17 +8,78 @@ use std::rc::Rc;
 pub enum Tok {
     Num(f64),
     /// A BigInt literal, in decimal.
-    BigInt(String),
-    Str(String),
+    BigInt(Atom),
+    Str(Atom),
     /// A template literal: its string pieces and the tokens of each `${...}`.
     /// Cooked pieces, the expressions' tokens, and the raw source of each piece.
-    Template(Vec<String>, Vec<Vec<Token>>, Vec<String>),
-    Ident(String),
+    Template(Box<(Vec<String>, Vec<Vec<Token>>, Vec<String>)>),
+    /// A name (interned: each distinct name is one shared string per script).
+    Ident(Atom),
     Punct(&'static str),
     /// A regular expression literal: (pattern, flags)
-    Regex(String, String),
+    Regex(Box<(String, String)>),
     Eof,
 }
+
+/// A token's text: a shared string (names are interned per script), cheap to
+/// copy, compared and read like a `&str`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Atom(pub Rc<str>);
+
+impl Atom {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl std::ops::Deref for Atom {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl PartialEq<str> for Atom {
+    fn eq(&self, o: &str) -> bool {
+        &*self.0 == o
+    }
+}
+impl PartialEq<&str> for Atom {
+    fn eq(&self, o: &&str) -> bool {
+        &*self.0 == *o
+    }
+}
+impl From<Atom> for Rc<str> {
+    fn from(a: Atom) -> Rc<str> {
+        a.0
+    }
+}
+impl From<&Atom> for Rc<str> {
+    fn from(a: &Atom) -> Rc<str> {
+        a.0.clone()
+    }
+}
+impl From<Atom> for String {
+    fn from(a: Atom) -> String {
+        a.0.to_string()
+    }
+}
+impl From<&str> for Atom {
+    fn from(s: &str) -> Atom {
+        Atom(s.into())
+    }
+}
+impl From<String> for Atom {
+    fn from(s: String) -> Atom {
+        Atom(s.into())
+    }
+}
+impl std::fmt::Display for Atom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+// Tokens are many (one per word of a megabyte bundle): kept small.
+const _: () = assert!(std::mem::size_of::<Tok>() <= 24);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -34,73 +95,73 @@ pub struct Token {
 
 /// The longest punctuator starting at `i` (the same answer as the first of
 /// [`PUNCTS`] that matches there, found without searching the list).
-fn punct_at(s: &[char], i: usize) -> Option<&'static str> {
-    let at = |k: usize| s.get(i + k).copied().unwrap_or('\0');
+fn punct_at(s: &[u8], i: usize) -> Option<&'static str> {
+    let at = |k: usize| s.get(i + k).copied().unwrap_or(0);
     let (b, c, d) = (at(1), at(2), at(3));
     Some(match at(0) {
-        '{' => "{",
-        '}' => "}",
-        '(' => "(",
-        ')' => ")",
-        '[' => "[",
-        ']' => "]",
-        ';' => ";",
-        ',' => ",",
-        '~' => "~",
-        ':' => ":",
-        '.' => if b == '.' && c == '.' { "..." } else { "." },
-        '<' => match (b, c) {
-            ('<', '=') => "<<=",
-            ('<', _) => "<<",
-            ('=', _) => "<=",
+        b'{' => "{",
+        b'}' => "}",
+        b'(' => "(",
+        b')' => ")",
+        b'[' => "[",
+        b']' => "]",
+        b';' => ";",
+        b',' => ",",
+        b'~' => "~",
+        b':' => ":",
+        b'.' => if b == b'.' && c == b'.' { "..." } else { "." },
+        b'<' => match (b, c) {
+            (b'<', b'=') => "<<=",
+            (b'<', _) => "<<",
+            (b'=', _) => "<=",
             _ => "<",
         },
-        '>' => match (b, c, d) {
-            ('>', '>', '=') => ">>>=",
-            ('>', '>', _) => ">>>",
-            ('>', '=', _) => ">>=",
-            ('>', _, _) => ">>",
-            ('=', _, _) => ">=",
+        b'>' => match (b, c, d) {
+            (b'>', b'>', b'=') => ">>>=",
+            (b'>', b'>', _) => ">>>",
+            (b'>', b'=', _) => ">>=",
+            (b'>', _, _) => ">>",
+            (b'=', _, _) => ">=",
             _ => ">",
         },
-        '=' => match (b, c) {
-            ('=', '=') => "===",
-            ('=', _) => "==",
-            ('>', _) => "=>",
+        b'=' => match (b, c) {
+            (b'=', b'=') => "===",
+            (b'=', _) => "==",
+            (b'>', _) => "=>",
             _ => "=",
         },
-        '!' => match (b, c) {
-            ('=', '=') => "!==",
-            ('=', _) => "!=",
+        b'!' => match (b, c) {
+            (b'=', b'=') => "!==",
+            (b'=', _) => "!=",
             _ => "!",
         },
-        '+' => match b { '+' => "++", '=' => "+=", _ => "+" },
-        '-' => match b { '-' => "--", '=' => "-=", _ => "-" },
-        '*' => match (b, c) {
-            ('*', '=') => "**=",
-            ('*', _) => "**",
-            ('=', _) => "*=",
+        b'+' => match b { b'+' => "++", b'=' => "+=", _ => "+" },
+        b'-' => match b { b'-' => "--", b'=' => "-=", _ => "-" },
+        b'*' => match (b, c) {
+            (b'*', b'=') => "**=",
+            (b'*', _) => "**",
+            (b'=', _) => "*=",
             _ => "*",
         },
-        '/' => if b == '=' { "/=" } else { "/" },
-        '%' => if b == '=' { "%=" } else { "%" },
-        '^' => if b == '=' { "^=" } else { "^" },
-        '&' => match (b, c) {
-            ('&', '=') => "&&=",
-            ('&', _) => "&&",
-            ('=', _) => "&=",
+        b'/' => if b == b'=' { "/=" } else { "/" },
+        b'%' => if b == b'=' { "%=" } else { "%" },
+        b'^' => if b == b'=' { "^=" } else { "^" },
+        b'&' => match (b, c) {
+            (b'&', b'=') => "&&=",
+            (b'&', _) => "&&",
+            (b'=', _) => "&=",
             _ => "&",
         },
-        '|' => match (b, c) {
-            ('|', '=') => "||=",
-            ('|', _) => "||",
-            ('=', _) => "|=",
+        b'|' => match (b, c) {
+            (b'|', b'=') => "||=",
+            (b'|', _) => "||",
+            (b'=', _) => "|=",
             _ => "|",
         },
-        '?' => match (b, c) {
-            ('?', '=') => "??=",
-            ('?', _) => "??",
-            ('.', _) => "?.",
+        b'?' => match (b, c) {
+            (b'?', b'=') => "??=",
+            (b'?', _) => "??",
+            (b'.', _) => "?.",
             _ => "?",
         },
         _ => return None,
@@ -114,15 +175,37 @@ const PUNCTS: &[&str] = &[
 ];
 
 pub fn lex(src: &str) -> Result<Vec<Token>, String> {
-    let s: Vec<char> = src.chars().collect();
-    let mut lx = Lexer { s: &s, i: 0, line: 1 };
+    let mut lx = Lexer { src, s: src.as_bytes(), i: 0, line: 1, names: Default::default() };
     lx.tokens(false)
 }
 
+/// The lexer works on the UTF-8 bytes: offsets are byte offsets (the same as
+/// character offsets in ASCII, which nearly all scripts are outside strings).
 struct Lexer<'a> {
-    s: &'a [char],
+    src: &'a str,
+    s: &'a [u8],
     i: usize,
     line: u32,
+    /// The names met so far, so each is one shared string.
+    names: std::collections::HashSet<Rc<str>, crate::interp::FxBuild>,
+}
+
+/// The character starting at byte `i` of `s` (a character boundary), and its length.
+#[inline]
+fn char_at(src: &str, i: usize) -> (char, usize) {
+    match src.as_bytes().get(i) {
+        Some(&b) if b < 0x80 => (b as char, 1),
+        Some(_) => {
+            let c = src[i..].chars().next().unwrap_or('\u{fffd}');
+            (c, c.len_utf8())
+        }
+        None => ('\0', 0),
+    }
+}
+
+#[inline]
+fn ascii_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
 impl Lexer<'_> {
@@ -130,11 +213,21 @@ impl Lexer<'_> {
         Err(format!("line {}: {msg}", Where(self.line, self.i as u32)))
     }
 
+    /// The shared copy of a name.
+    fn intern(&mut self, name: &str) -> Atom {
+        if let Some(r) = self.names.get(name) {
+            return Atom(r.clone());
+        }
+        let r: Rc<str> = name.into();
+        self.names.insert(r.clone());
+        Atom(r)
+    }
+
     /// Tokens to the end of the source, or (`nested`: inside a template's
     /// `${`) to the `}` closing it. They end with an end marker.
     fn tokens(&mut self, nested: bool) -> Result<Vec<Token>, String> {
         let s = self.s;
-        let mut out: Vec<Token> = Vec::new();
+        let mut out: Vec<Token> = Vec::with_capacity(if nested { 8 } else { s.len() / 5 });
         let mut nl = false;
         let mut braces = 0u32;
         // For telling a regular expression from a division after `)` and `}`:
@@ -143,29 +236,45 @@ impl Lexer<'_> {
         let mut blocks: Vec<bool> = Vec::new();
         let mut slash_starts_regex = false;
         while self.i < s.len() {
-            let c = s[self.i];
-            if c == '\n' || c == '\u{2028}' || c == '\u{2029}' {
-                nl = true;
-                self.line += 1;
-                self.i += 1;
-                continue;
+            let b = s[self.i];
+            match b {
+                b'\n' => {
+                    nl = true;
+                    self.line += 1;
+                    self.i += 1;
+                    continue;
+                }
+                b' ' | b'\t' | b'\r' | 0x0b | 0x0c => {
+                    self.i += 1;
+                    continue;
+                }
+                0x80.. => {
+                    let (c, len) = char_at(self.src, self.i);
+                    if c == '\u{2028}' || c == '\u{2029}' {
+                        nl = true;
+                        self.line += 1;
+                        self.i += len;
+                        continue;
+                    }
+                    if c.is_whitespace() || c == '\u{feff}' {
+                        self.i += len;
+                        continue;
+                    }
+                }
+                _ => {}
             }
-            if c.is_whitespace() || c == '\u{feff}' {
-                self.i += 1;
-                continue;
-            }
-            let html_open = c == '<' && s.get(self.i + 1..self.i + 4) == Some(&['!', '-', '-'][..]);
-            let html_close = c == '-' && (nl || out.is_empty()) && s.get(self.i + 1..self.i + 3) == Some(&['-', '>'][..]);
-            if (c == '/' && s.get(self.i + 1) == Some(&'/')) || (!nested && (html_open || html_close)) {
-                while self.i < s.len() && s[self.i] != '\n' {
+            let html_open = b == b'<' && s.get(self.i + 1..self.i + 4) == Some(&b"!--"[..]);
+            let html_close = b == b'-' && (nl || out.is_empty()) && s.get(self.i + 1..self.i + 3) == Some(&b"->"[..]);
+            if (b == b'/' && s.get(self.i + 1) == Some(&b'/')) || (!nested && (html_open || html_close)) {
+                while self.i < s.len() && s[self.i] != b'\n' {
                     self.i += 1;
                 }
                 continue;
             }
-            if c == '/' && s.get(self.i + 1) == Some(&'*') {
+            if b == b'/' && s.get(self.i + 1) == Some(&b'*') {
                 self.i += 2;
-                while self.i + 1 < s.len() && !(s[self.i] == '*' && s[self.i + 1] == '/') {
-                    if s[self.i] == '\n' {
+                while self.i + 1 < s.len() && !(s[self.i] == b'*' && s[self.i + 1] == b'/') {
+                    if s[self.i] == b'\n' {
                         nl = true;
                         self.line += 1;
                     }
@@ -174,20 +283,24 @@ impl Lexer<'_> {
                 self.i += 2;
                 continue;
             }
-            if nested && c == '}' && braces == 0 {
+            if nested && b == b'}' && braces == 0 {
                 out.push(Token { tok: Tok::Eof, nl: true, line: self.line, at: self.i as u32, end: self.i as u32 });
                 self.i += 1;
                 return Ok(out);
             }
-            if nested && c == '{' {
+            if nested && b == b'{' {
                 braces += 1;
-            } else if nested && c == '}' {
+            } else if nested && b == b'}' {
                 braces -= 1;
             }
             let (line, at) = (self.line, self.i as u32);
-            let prev = out.last().map(|t| &t.tok);
-            let tok = self.token(prev, slash_starts_regex)?;
+            let tok = {
+                let prev = out.last().map(|t| &t.tok);
+                let regex = slash_starts_regex || regex_allowed(prev);
+                self.token(regex)?
+            };
             slash_starts_regex = false;
+            let prev = out.last().map(|t| &t.tok);
             match &tok {
                 Tok::Punct("(") => parens.push(matches!(prev, Some(Tok::Ident(w)) if matches!(w.as_str(), "if" | "for" | "while" | "with"))),
                 Tok::Punct(")") => slash_starts_regex = parens.pop().unwrap_or(false),
@@ -209,109 +322,153 @@ impl Lexer<'_> {
         Ok(out)
     }
 
-    /// The token at `i` (not whitespace or a comment).
-    fn token(&mut self, prev: Option<&Tok>, slash_starts_regex: bool) -> Result<Tok, String> {
+    /// The token at `i` (not whitespace or a comment); `regex`: a `/` here starts one.
+    fn token(&mut self, regex: bool) -> Result<Tok, String> {
         let s = self.s;
-        let c = s[self.i];
-        if c.is_ascii_digit() || (c == '.' && s.get(self.i + 1).map(|d| d.is_ascii_digit()).unwrap_or(false)) {
+        let b = s[self.i];
+        if b.is_ascii_digit() || (b == b'.' && s.get(self.i + 1).is_some_and(|d| d.is_ascii_digit())) {
             return self.number();
         }
-        if c == '"' || c == '\'' {
+        if b == b'"' || b == b'\'' {
             self.i += 1;
-            // Up to the first quote, backslash or line end in one go.
-            let from = self.i;
-            while self.i < s.len() && !matches!(s[self.i], '"' | '\'' | '\\' | '\n') {
-                self.i += 1;
-            }
-            let mut v = String::with_capacity(self.i - from);
-            v.extend(&s[from..self.i]);
-            while self.i < s.len() && s[self.i] != c {
-                if s[self.i] == '\n' {
-                    return self.err("unterminated string");
-                }
-                if s[self.i] == '\\' {
-                    self.i += 1;
-                    escape(s, &mut self.i, &mut v, &mut self.line);
-                } else {
-                    v.push(s[self.i]);
+            let mut v = String::new();
+            loop {
+                // Up to the next quote, backslash or line end in one go.
+                let from = self.i;
+                while self.i < s.len() && !matches!(s[self.i], b'"' | b'\'' | b'\\' | b'\n') {
                     self.i += 1;
                 }
-            }
-            if self.i >= s.len() {
-                return self.err("unterminated string");
+                v.push_str(&self.src[from..self.i]);
+                match s.get(self.i) {
+                    None | Some(b'\n') => return self.err("unterminated string"),
+                    Some(&q) if q == b => break,
+                    Some(b'\\') => {
+                        self.i += 1;
+                        escape(self.src, &mut self.i, &mut v, &mut self.line);
+                    }
+                    Some(&q) => {
+                        v.push(q as char);
+                        self.i += 1;
+                    }
+                }
             }
             self.i += 1;
-            return Ok(Tok::Str(v));
+            return Ok(Tok::Str(Atom(v.into())));
         }
-        if c == '`' {
+        if b == b'`' {
             self.i += 1;
             let (mut strs, mut exprs, mut raws) = (vec![String::new()], Vec::new(), vec![String::new()]);
-            while self.i < s.len() && s[self.i] != '`' {
-                if s[self.i] == '\\' {
+            while self.i < s.len() && s[self.i] != b'`' {
+                let c = s[self.i];
+                if c == b'\\' {
                     let from = self.i;
                     self.i += 1;
-                    escape(s, &mut self.i, strs.last_mut().expect("a piece"), &mut self.line);
-                    raws.last_mut().expect("a piece").extend(s[from..self.i.min(s.len())].iter().filter(|&&c| c != '\r'));
-                } else if s[self.i] == '$' && s.get(self.i + 1) == Some(&'{') {
+                    escape(self.src, &mut self.i, strs.last_mut().expect("a piece"), &mut self.line);
+                    raws.last_mut().expect("a piece").extend(self.src[from..self.i.min(s.len())].chars().filter(|&c| c != '\r'));
+                } else if c == b'$' && s.get(self.i + 1) == Some(&b'{') {
                     self.i += 2;
                     exprs.push(self.tokens(true)?);
                     strs.push(String::new());
                     raws.push(String::new());
                 } else {
-                    if s[self.i] != '\r' {
-                        raws.last_mut().expect("a piece").push(s[self.i]);
+                    // A run of plain characters.
+                    let from = self.i;
+                    while self.i < s.len() && !matches!(s[self.i], b'`' | b'\\' | b'$' | b'\r' | b'\n') {
+                        self.i += 1;
                     }
-                    if s[self.i] == '\n' {
-                        self.line += 1;
+                    if self.i == from {
+                        // `$` not starting `${`, a line break, or a carriage return.
+                        match c {
+                            b'\n' => {
+                                self.line += 1;
+                                raws.last_mut().expect("a piece").push('\n');
+                                strs.last_mut().expect("a piece").push('\n');
+                            }
+                            b'\r' => strs.last_mut().expect("a piece").push('\r'),
+                            _ => {
+                                raws.last_mut().expect("a piece").push(c as char);
+                                strs.last_mut().expect("a piece").push(c as char);
+                            }
+                        }
+                        self.i += 1;
+                    } else {
+                        let run = &self.src[from..self.i];
+                        raws.last_mut().expect("a piece").push_str(run);
+                        strs.last_mut().expect("a piece").push_str(run);
                     }
-                    strs.last_mut().expect("a piece").push(s[self.i]);
-                    self.i += 1;
                 }
             }
             if self.i >= s.len() {
                 return self.err("unterminated template");
             }
             self.i += 1;
-            return Ok(Tok::Template(strs, exprs, raws));
+            return Ok(Tok::Template(Box::new((strs, exprs, raws))));
         }
-        let private = c == '#' && s.get(self.i + 1).map(|&d| id_part(d) && !d.is_ascii_digit()).unwrap_or(false);
-        if (id_part(c) && !c.is_ascii_digit()) || private || c == '\\' {
-            let mut name = String::new();
+        let (c, clen) = char_at(self.src, self.i);
+        let private = b == b'#' && {
+            let (d, _) = char_at(self.src, self.i + 1);
+            id_part(d) && !d.is_ascii_digit()
+        };
+        if (id_part(c) && !c.is_ascii_digit()) || private || b == b'\\' {
             if private {
-                // Private names live under a hidden key, so they never show
-                // in keys, for-in or JSON and cannot meet a real "#x" key.
-                name.push_str("\0#");
                 self.i += 1;
             }
             // The plain run of name characters in one go (most names are just that).
             let from = self.i;
-            while self.i < s.len() && s[self.i] != '\\' && id_part(s[self.i]) {
-                self.i += 1;
-            }
-            name.reserve(self.i - from);
-            name.extend(&s[from..self.i]);
-            while self.i < s.len() && (id_part(s[self.i]) || s[self.i] == '\\') {
-                if s[self.i] == '\\' {
-                    // A \u escape in a name.
-                    self.i += 1;
-                    escape(s, &mut self.i, &mut name, &mut self.line);
-                } else {
-                    name.push(s[self.i]);
-                    self.i += 1;
+            loop {
+                match s.get(self.i) {
+                    Some(&d) if ascii_name(d) => self.i += 1,
+                    Some(&d) if d >= 0x80 => {
+                        let (ch, len) = char_at(self.src, self.i);
+                        if !id_part(ch) {
+                            break;
+                        }
+                        self.i += len;
+                    }
+                    _ => break,
                 }
             }
-            return Ok(Tok::Ident(name));
+            if s.get(self.i) != Some(&b'\\') {
+                let _ = clen;
+                return Ok(Tok::Ident(if private {
+                    let mut n = String::from("\0#");
+                    n.push_str(&self.src[from..self.i]);
+                    self.intern(&n)
+                } else {
+                    let name = &self.src[from..self.i];
+                    self.intern(name)
+                }));
+            }
+            // A name with \u escapes in it.
+            // (Private names live under a hidden key, so they never show in keys,
+            // for-in or JSON and cannot meet a real "#x" key.)
+            let mut name = String::from(if private { "\0#" } else { "" });
+            name.push_str(&self.src[from..self.i]);
+            while self.i < s.len() {
+                if s[self.i] == b'\\' {
+                    self.i += 1;
+                    escape(self.src, &mut self.i, &mut name, &mut self.line);
+                    continue;
+                }
+                let (ch, len) = char_at(self.src, self.i);
+                if !id_part(ch) {
+                    break;
+                }
+                name.push(ch);
+                self.i += len;
+            }
+            return Ok(Tok::Ident(self.intern(&name)));
         }
-        if c == '/' && (slash_starts_regex || regex_allowed(prev)) {
+        if b == b'/' && regex {
             let mut j = self.i + 1;
             let mut class = false;
             while j < s.len() {
                 match s[j] {
-                    '\\' => j += 1,
-                    '[' => class = true,
-                    ']' => class = false,
-                    '/' if !class => break,
-                    '\n' => return self.err("unterminated regular expression"),
+                    b'\\' => j += 1,
+                    b'[' => class = true,
+                    b']' => class = false,
+                    b'/' if !class => break,
+                    b'\n' => return self.err("unterminated regular expression"),
                     _ => {}
                 }
                 j += 1;
@@ -319,19 +476,19 @@ impl Lexer<'_> {
             if j >= s.len() {
                 return self.err("unterminated regular expression");
             }
-            let body: String = s[self.i + 1..j].iter().collect();
+            let body = self.src[self.i + 1..j].to_string();
             j += 1;
             let fstart = j;
-            while j < s.len() && s[j].is_alphanumeric() {
+            while j < s.len() && s[j].is_ascii_alphanumeric() {
                 j += 1;
             }
-            let flags: String = s[fstart..j].iter().collect();
+            let flags = self.src[fstart..j].to_string();
             self.i = j;
-            return Ok(Tok::Regex(body, flags));
+            return Ok(Tok::Regex(Box::new((body, flags))));
         }
         // A `#!` line at the very start.
-        if c == '#' && self.i == 0 && s.get(1) == Some(&'!') {
-            while self.i < s.len() && s[self.i] != '\n' {
+        if b == b'#' && self.i == 0 && s.get(1) == Some(&b'!') {
+            while self.i < s.len() && s[self.i] != b'\n' {
                 self.i += 1;
             }
             return Ok(Tok::Punct(";"));
@@ -339,7 +496,7 @@ impl Lexer<'_> {
         match punct_at(s, self.i) {
             Some(p) => {
                 // `?.5` is a ternary and a number, not optional chaining.
-                if p == "?." && s.get(self.i + 2).map(|d| d.is_ascii_digit()).unwrap_or(false) {
+                if p == "?." && s.get(self.i + 2).is_some_and(|d| d.is_ascii_digit()) {
                     self.i += 1;
                     Ok(Tok::Punct("?"))
                 } else {
@@ -355,22 +512,22 @@ impl Lexer<'_> {
         let s = self.s;
         let c = s[self.i];
         let start = self.i;
-        if c == '0' && matches!(s.get(self.i + 1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O')) {
+        if c == b'0' && matches!(s.get(self.i + 1), Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')) {
             let radix = match s[self.i + 1] {
-                'x' | 'X' => 16,
-                'b' | 'B' => 2,
+                b'x' | b'X' => 16,
+                b'b' | b'B' => 2,
                 _ => 8,
             };
             self.i += 2;
             let ds = self.i;
-            while self.i < s.len() && (s[self.i].is_ascii_alphanumeric() || s[self.i] == '_') {
+            while self.i < s.len() && (s[self.i].is_ascii_alphanumeric() || s[self.i] == b'_') {
                 self.i += 1;
             }
-            let mut digits: String = s[ds..self.i].iter().filter(|&&c| c != '_').collect();
+            let mut digits: String = self.src[ds..self.i].chars().filter(|&c| c != '_').collect();
             if digits.ends_with('n') {
                 digits.pop();
                 return match crate::bigint::BigInt::parse_digits(&digits, radix) {
-                    Some(b) => Ok(Tok::BigInt(b.to_string_radix(10))),
+                    Some(b) => Ok(Tok::BigInt(b.to_string_radix(10).into())),
                     None => self.err("bad BigInt"),
                 };
             }
@@ -386,31 +543,36 @@ impl Lexer<'_> {
         // Digits, then at most one '.' and its digits: in `1..toString()` and
         // `1.5.toFixed()` the second dot is a property access.
         let digits = |i: &mut usize| {
-            while *i < s.len() && (s[*i].is_ascii_digit() || s[*i] == '_') {
+            while *i < s.len() && (s[*i].is_ascii_digit() || s[*i] == b'_') {
                 *i += 1;
             }
         };
         digits(&mut self.i);
-        if s.get(self.i) == Some(&'.') {
+        if s.get(self.i) == Some(&b'.') {
             self.i += 1;
             digits(&mut self.i);
         }
-        if self.i < s.len() && (s[self.i] == 'e' || s[self.i] == 'E') {
+        if self.i < s.len() && (s[self.i] == b'e' || s[self.i] == b'E') {
             self.i += 1;
-            if self.i < s.len() && (s[self.i] == '+' || s[self.i] == '-') {
+            if self.i < s.len() && (s[self.i] == b'+' || s[self.i] == b'-') {
                 self.i += 1;
             }
             while self.i < s.len() && s[self.i].is_ascii_digit() {
                 self.i += 1;
             }
         }
-        let text: String = s[start..self.i].iter().filter(|&&c| c != '_').collect();
-        if s.get(self.i) == Some(&'n') {
+        let raw = &self.src[start..self.i];
+        let text: std::borrow::Cow<str> = if raw.contains('_') { raw.replace('_', "").into() } else { raw.into() };
+        if s.get(self.i) == Some(&b'n') {
             self.i += 1;
             return match crate::bigint::BigInt::parse_digits(&text, 10) {
-                Some(b) => Ok(Tok::BigInt(b.to_string_radix(10))),
+                Some(b) => Ok(Tok::BigInt(b.to_string_radix(10).into())),
                 None => self.err(&format!("bad BigInt {text}n")),
             };
+        }
+        // Small integers (most numbers in scripts) without the float parser.
+        if text.len() <= 15 && text.bytes().all(|d| d.is_ascii_digit()) {
+            return Ok(Tok::Num(text.bytes().fold(0u64, |n, d| n * 10 + (d - b'0') as u64) as f64));
         }
         match text.parse() {
             Ok(n) => Ok(Tok::Num(n)),
@@ -449,9 +611,14 @@ fn regex_allowed(prev: Option<&Tok>) -> bool {
     }
 }
 
-fn escape(s: &[char], i: &mut usize, v: &mut String, line: &mut u32) {
-    let Some(&e) = s.get(*i) else { return };
-    *i += 1;
+fn escape(src: &str, i: &mut usize, v: &mut String, line: &mut u32) {
+    let s = src.as_bytes();
+    if *i >= s.len() {
+        return;
+    }
+    let (e, elen) = char_at(src, *i);
+    *i += elen;
+    let hex_at = |from: usize, to: usize| src.get(from..to.min(s.len())).and_then(|h| u32::from_str_radix(h, 16).ok());
     match e {
         'n' => v.push('\n'),
         't' => v.push('\t'),
@@ -459,28 +626,26 @@ fn escape(s: &[char], i: &mut usize, v: &mut String, line: &mut u32) {
         'b' => v.push('\u{8}'),
         'f' => v.push('\u{c}'),
         'v' => v.push('\u{b}'),
-        '0' if !s.get(*i).map(|d| d.is_ascii_digit()).unwrap_or(false) => v.push('\0'),
+        '0' if !s.get(*i).is_some_and(|d| d.is_ascii_digit()) => v.push('\0'),
         'x' => {
-            let hex: String = s[*i..(*i + 2).min(s.len())].iter().collect();
-            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+            if let Some(ch) = hex_at(*i, *i + 2).and_then(char::from_u32) {
                 v.push(ch);
                 *i += 2;
             }
         }
         'u' => {
-            let (hex, len) = if s.get(*i) == Some(&'{') {
-                let end = s[*i..].iter().position(|&c| c == '}').map(|p| *i + p).unwrap_or(*i);
-                (s[*i + 1..end].iter().collect::<String>(), end + 1 - *i)
+            let (code, len) = if s.get(*i) == Some(&b'{') {
+                let end = s[*i..].iter().position(|&c| c == b'}').map(|p| *i + p).unwrap_or(*i);
+                (if end > *i { hex_at(*i + 1, end) } else { None }, end + 1 - *i)
             } else {
-                (s[*i..(*i + 4).min(s.len())].iter().collect::<String>(), 4)
+                (hex_at(*i, *i + 4), 4)
             };
-            let mut code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+            let mut code = code.unwrap_or(0xfffd);
             *i += len;
             // A surrogate pair written as two escapes.
-            if (0xd800..0xdc00).contains(&code) && s.get(*i) == Some(&'\\') && s.get(*i + 1) == Some(&'u') {
-                let lo: String = s[*i + 2..(*i + 6).min(s.len())].iter().collect();
+            if (0xd800..0xdc00).contains(&code) && s.get(*i) == Some(&b'\\') && s.get(*i + 1) == Some(&b'u') {
                 // (Only a low surrogate completes it: `\ud803\ud83a` is two lone halves.)
-                if let Ok(lo @ 0xdc00..=0xdfff) = u32::from_str_radix(&lo, 16) {
+                if let Some(lo @ 0xdc00..=0xdfff) = hex_at(*i + 2, *i + 6) {
                     code = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00);
                     *i += 6;
                 }
@@ -581,13 +746,13 @@ pub struct Func {
     pub src: Option<SrcSpan>,
 }
 
-/// A character range of a script's source.
+/// A byte range of a script's source.
 #[derive(Debug, Clone)]
 pub struct SrcSpan(pub Rc<str>, pub u32, pub u32);
 
 impl SrcSpan {
     pub fn text(&self) -> String {
-        self.0.chars().skip(self.1 as usize).take(self.2.saturating_sub(self.1) as usize).collect()
+        self.0.get(self.1 as usize..self.2.max(self.1) as usize).unwrap_or("").to_string()
     }
 }
 
@@ -815,9 +980,8 @@ impl Parser {
         // names and punctuators, so an emptied literal is never read again.
         let slot = &mut self.toks[self.i].tok;
         let t = match slot {
-            Tok::Str(_) => std::mem::replace(slot, Tok::Str(String::new())),
-            Tok::Template(..) => std::mem::replace(slot, Tok::Template(Vec::new(), Vec::new(), Vec::new())),
-            Tok::Regex(..) => std::mem::replace(slot, Tok::Regex(String::new(), String::new())),
+            Tok::Template(..) => std::mem::replace(slot, Tok::Eof),
+            Tok::Regex(..) => std::mem::replace(slot, Tok::Eof),
             _ => slot.clone(),
         };
         if self.i < self.toks.len() - 1 {
@@ -916,7 +1080,7 @@ impl Parser {
         }
         let word = match self.peek() {
             Tok::Ident(w) => w.clone(),
-            _ => String::new(),
+            _ => Atom::from(""),
         };
         // A label: `name: statement`.
         if !word.is_empty() && !RESERVED.contains(&word.as_str()) && matches!(self.peek_at(1), Tok::Punct(":")) {
@@ -1734,7 +1898,8 @@ impl Parser {
                 e = Expr::Call(Box::new(e), self.args()?, false);
             } else if matches!(self.peek(), Tok::Template(..)) {
                 // A tagged template: called with the pieces and the values.
-                let Tok::Template(strs, exprs, raws) = self.next() else { unreachable!() };
+                let Tok::Template(t) = self.next() else { unreachable!() };
+                let (strs, exprs, raws) = *t;
                 // The strings array carries `.raw`, the source text of each piece.
                 let pieces = Expr::Array(strs.iter().map(|s| Expr::Str(s.as_str().into())).collect());
                 let raw_pieces = Expr::Array(raws.iter().map(|s| Expr::Str(s.as_str().into())).collect());
@@ -1781,7 +1946,8 @@ impl Parser {
             Tok::Num(n) => Ok(Expr::Num(n)),
             Tok::BigInt(n) => Ok(Expr::BigInt(n.into())),
             Tok::Str(s) => Ok(Expr::Str(s.into())),
-            Tok::Template(strs, exprs, _) => {
+            Tok::Template(t) => {
+                let (strs, exprs, _) = *t;
                 let mut es = Vec::new();
                 for src in exprs {
                     es.push(self.sub_expr(src)?);
@@ -1813,7 +1979,7 @@ impl Parser {
                 Ok(Expr::Array(items))
             }
             Tok::Punct("{") => self.object(),
-            Tok::Regex(body, flags) => Ok(Expr::Regex(body.into(), flags.into())),
+            Tok::Regex(r) => Ok(Expr::Regex(r.0.into(), r.1.into())),
             Tok::Ident(w) => match w.as_str() {
                 "true" => Ok(Expr::Bool(true)),
                 "false" => Ok(Expr::Bool(false)),
@@ -2040,13 +2206,13 @@ mod tests {
     #[test]
     fn punctuators_match_the_list() {
         // Every run of punctuator characters finds what the first match in PUNCTS would.
-        let chars: Vec<char> = "{}()[];,~:.<>=!+-*/%^&|?ab".chars().collect();
+        let chars: Vec<u8> = "{}()[];,~:.<>=!+-*/%^&|?ab".bytes().collect();
         let n = chars.len();
         for k in 0..n * n * n * n {
             let s = [chars[k % n], chars[k / n % n], chars[k / n / n % n], chars[k / n / n / n % n]];
-            let slow = PUNCTS.iter().find(|p| p.chars().count() <= s.len() && p.chars().zip(s.iter()).all(|(a, b)| a == *b)).copied();
+            let slow = PUNCTS.iter().find(|p| p.len() <= s.len() && p.bytes().zip(s.iter()).all(|(a, b)| a == *b)).copied();
             assert_eq!(punct_at(&s, 0), slow, "{s:?}");
-            assert_eq!(punct_at(&s[..2], 0), PUNCTS.iter().find(|p| p.chars().count() <= 2 && p.chars().zip(s[..2].iter()).all(|(a, b)| a == *b)).copied(), "{s:?}");
+            assert_eq!(punct_at(&s[..2], 0), PUNCTS.iter().find(|p| p.len() <= 2 && p.bytes().zip(s[..2].iter()).all(|(a, b)| a == *b)).copied(), "{s:?}");
         }
     }
 }

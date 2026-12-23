@@ -5399,4 +5399,302 @@
       }
     }
   }
+
+  // ---------------------------------------------------------------- Web Animations
+  // element.animate() and friends: timing, play states, events and promises.
+  // (What an effect would draw isn't: pages are drawn at rest.)
+  {
+    eventClass('AnimationPlaybackEvent', 'Event', { currentTime: null, timelineTime: null })
+    const now = () => performance.now()
+    class AnimationTimeline { get currentTime() { return now() } }
+    class DocumentTimeline extends AnimationTimeline {
+      constructor(o) { super(); this.originTime = (o && +o.originTime) || 0 }
+      get currentTime() { return now() - this.originTime }
+    }
+    const timeline = new DocumentTimeline()
+    Object.defineProperty(g.Document.prototype, 'timeline', { configurable: true, enumerable: true, get() { return timeline } })
+
+    const EASING = /^(linear|ease|ease-in|ease-out|ease-in-out|step-start|step-end|(steps|cubic-bezier|linear)\(.*\))$/
+    const timings = new WeakMap(), frames = new WeakMap()
+    // An options argument (a duration, or a dictionary) as timing.
+    const timingOf = (o, base) => {
+      const t = Object.assign({ delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' }, base)
+      if (typeof o === 'number') t.duration = o
+      else if (o && typeof o === 'object') {
+        for (const k of ['delay', 'endDelay', 'iterationStart', 'iterations']) if (o[k] !== undefined) t[k] = Number(o[k])
+        if (o.duration !== undefined) t.duration = typeof o.duration === 'string' ? o.duration : Number(o.duration)
+        for (const k of ['fill', 'direction', 'easing']) if (o[k] !== undefined) t[k] = String(o[k])
+      }
+      if (t.duration !== 'auto' && (typeof t.duration !== 'number' || !(t.duration >= 0))) throw new TypeError('duration must be non-negative or auto')
+      if (!(t.iterations >= 0)) throw new TypeError('iterations must be non-negative')
+      if (!(t.iterationStart >= 0) || !Number.isFinite(t.delay) || !Number.isFinite(t.endDelay)) throw new TypeError('invalid timing')
+      if (!EASING.test(t.easing.trim())) throw new TypeError(`'${t.easing}' is not a valid value for easing`)
+      if (!['none', 'forwards', 'backwards', 'both', 'auto'].includes(t.fill)) throw new TypeError(`'${t.fill}' is not a valid value for fill`)
+      if (!['normal', 'reverse', 'alternate', 'alternate-reverse'].includes(t.direction)) throw new TypeError(`'${t.direction}' is not a valid value for direction`)
+      return t
+    }
+    const durationOf = t => typeof t.duration === 'number' ? t.duration : 0
+    const activeOf = t => t.iterations === 0 ? 0 : durationOf(t) * t.iterations
+    const endOf = t => Math.max(t.delay + activeOf(t) + t.endDelay, 0)
+    // Keyframes as a list of objects (from a list, or an object of value lists).
+    const framesOf = k => {
+      if (k == null) return []
+      let list
+      if (typeof k[Symbol.iterator] === 'function') list = Array.from(k, f => Object.assign({}, f))
+      else {
+        const props = Object.keys(k).filter(p => p !== 'offset' && p !== 'easing' && p !== 'composite')
+        const n = Math.max(1, ...props.map(p => Array.isArray(k[p]) ? k[p].length : 1))
+        list = []
+        for (let i = 0; i < n; i++) {
+          const f = {}
+          for (const p of props) { const v = Array.isArray(k[p]) ? k[p][i] : (i === n - 1 || n === 1 ? k[p] : undefined); if (v !== undefined) f[p] = v }
+          if (Array.isArray(k.offset) ? k.offset[i] != null : (k.offset != null && n === 1)) f.offset = Array.isArray(k.offset) ? k.offset[i] : k.offset
+          list.push(f)
+        }
+      }
+      let last = -Infinity
+      for (const f of list) {
+        if (f.offset != null) {
+          f.offset = Number(f.offset)
+          if (!(f.offset >= 0 && f.offset <= 1)) throw new TypeError('Offsets must be null or in the range [0,1].')
+          if (f.offset < last) throw new TypeError('Offsets must be monotonically non-decreasing.')
+          last = f.offset
+        }
+        f.easing = f.easing === undefined ? 'linear' : String(f.easing)
+        if (!EASING.test(f.easing.trim())) throw new TypeError(`'${f.easing}' is not a valid value for easing`)
+        f.composite = f.composite === undefined ? 'auto' : f.composite
+        for (const p of Object.keys(f)) if (p !== 'offset' && p !== 'easing' && p !== 'composite') f[p] = String(f[p])
+      }
+      // Computed offsets: given ones kept, the rest spread evenly between them.
+      const off = list.map(f => f.offset == null ? null : f.offset)
+      if (off.length > 1 && off[0] == null) off[0] = 0
+      if (off.length && off[off.length - 1] == null) off[off.length - 1] = off.length > 1 ? 1 : 1
+      for (let i = 0; i < off.length;) {
+        if (off[i] != null) { i++; continue }
+        let j = i; while (off[j] == null) j++
+        const a = off[i - 1], b = off[j]
+        for (let k2 = i; k2 < j; k2++) off[k2] = a + (b - a) * (k2 - i + 1) / (j - i + 1)
+        i = j
+      }
+      list.forEach((f, i) => { f.computedOffset = off[i] })
+      return list
+    }
+
+    class AnimationEffect {
+      constructor() { if (new.target === AnimationEffect) throw new TypeError('Illegal constructor'); timings.set(this, timingOf(undefined)) }
+      getTiming() { return Object.assign({}, timings.get(this)) }
+      updateTiming(o) { timings.set(this, timingOf(o, timings.get(this))); const a = owner.get(this); if (a) schedule(a) }
+      getComputedTiming() {
+        const t = timings.get(this), a = owner.get(this), local = a ? a.currentTime : null
+        const active = activeOf(t), d = durationOf(t)
+        const out = Object.assign({}, t, { duration: d, activeDuration: active, endTime: endOf(t), localTime: local, progress: null, currentIteration: null })
+        if (local == null) return out
+        const fill = t.fill === 'auto' ? 'none' : t.fill
+        const before = local < t.delay, after = local >= t.delay + active
+        if ((before && !(fill === 'backwards' || fill === 'both')) || (after && !(fill === 'forwards' || fill === 'both'))) return out
+        let at = Math.min(Math.max(local - t.delay, 0), active)
+        let iter = d > 0 ? at / d + t.iterationStart : t.iterationStart + (after ? t.iterations : 0)
+        let cur = Math.floor(iter), p = iter - cur
+        if (p === 0 && after && iter > 0) { cur -= 1; p = 1 }
+        if (cur === Infinity) cur = Infinity
+        const back = t.direction === 'reverse' || (t.direction === 'alternate' && cur % 2 === 1) || (t.direction === 'alternate-reverse' && cur % 2 === 0)
+        out.progress = back ? 1 - p : p
+        out.currentIteration = cur
+        return out
+      }
+    }
+    const owner = new WeakMap()
+    class KeyframeEffect extends AnimationEffect {
+      constructor(target, keyframes, options) {
+        super()
+        if (target instanceof KeyframeEffect) {
+          const src = target
+          timings.set(this, Object.assign({}, timings.get(src)))
+          frames.set(this, frames.get(src).map(f => Object.assign({}, f)))
+          this.target = src.target; this.pseudoElement = src.pseudoElement; this.composite = src.composite
+          return
+        }
+        timings.set(this, timingOf(options))
+        frames.set(this, framesOf(keyframes))
+        this.target = target == null ? null : target
+        this.pseudoElement = (options && typeof options === 'object' && options.pseudoElement) || null
+        this.composite = (options && typeof options === 'object' && options.composite) || 'replace'
+        this.iterationComposite = 'replace'
+      }
+      getKeyframes() { return frames.get(this).map(f => Object.assign({}, f)) }
+      setKeyframes(k) { frames.set(this, framesOf(k)) }
+    }
+
+    // An animation's state: start time (on the timeline) or held time, rate,
+    // paused, its timer, and its promises.
+    const states = new WeakMap(), live = new Set()
+    const deferred = () => { let resolve, reject; const p = new Promise((a, b) => { resolve = a; reject = b }); p.catch(() => {}); return { p, resolve, reject } }
+    const endTime = a => a.effect ? endOf(timings.get(a.effect)) : 0
+    const fire = (a, type) => {
+      const s = states.get(a)
+      const e = new g.AnimationPlaybackEvent(type, { currentTime: type === 'cancel' ? null : a.currentTime, timelineTime: a.timeline ? a.timeline.currentTime : null })
+      queueMicrotask(() => a.dispatchEvent(e))
+      return s
+    }
+    const schedule = a => {
+      const s = states.get(a)
+      clearTimeout(s.timer)
+      s.timer = 0
+      if (s.paused || s.start == null || s.rate === 0) return
+      const end = endTime(a), cur = a.currentTime
+      const left = s.rate > 0 ? end - cur : cur
+      if (left === Infinity) return
+      s.timer = setTimeout(() => finished(a), Math.max(left / Math.abs(s.rate), 0))
+    }
+    const finished = a => {
+      const s = states.get(a)
+      clearTimeout(s.timer)
+      s.timer = 0
+      s.hold = s.rate < 0 ? 0 : endTime(a)
+      s.start = null
+      s.done = true
+      const t = a.effect && timings.get(a.effect)
+      if (!t || !(t.fill === 'forwards' || t.fill === 'both')) live.delete(a)
+      s.finished.resolve(a)
+      fire(a, 'finish')
+    }
+    class Animation extends EventTarget {
+      constructor(effect = null, tl = timeline) {
+        super()
+        states.set(this, { start: null, hold: null, rate: 1, paused: false, done: false, timer: 0, finished: deferred(), ready: Promise.resolve(this) })
+        states.get(this).ready = Promise.resolve(this)
+        this.id = ''
+        this.onfinish = null; this.oncancel = null; this.onremove = null
+        this.replaceState = 'active'
+        this.timeline = tl === undefined ? timeline : tl
+        this.effect = effect
+        if (effect) owner.set(effect, this)
+      }
+      get startTime() { const s = states.get(this); return s.start }
+      set startTime(v) {
+        const s = states.get(this)
+        if (v == null) { s.hold = this.currentTime; s.start = null } else { s.start = Number(v); s.hold = null; s.paused = false; s.done = false; live.add(this) }
+        schedule(this)
+      }
+      get currentTime() {
+        const s = states.get(this)
+        if (s.hold != null) return s.hold
+        if (s.start == null || !this.timeline) return null
+        const t = (this.timeline.currentTime - s.start) * s.rate
+        return s.rate > 0 ? Math.min(t, endTime(this)) : Math.max(t, 0)
+      }
+      set currentTime(v) {
+        const s = states.get(this)
+        if (v == null) { if (s.hold != null || s.start != null) throw new TypeError('currentTime may not be changed from resolved to unresolved'); return }
+        v = Number(v)
+        s.done = false
+        if (s.paused || s.start == null) s.hold = v
+        else s.start = this.timeline.currentTime - v / s.rate
+        schedule(this)
+      }
+      get playbackRate() { return states.get(this).rate }
+      set playbackRate(r) {
+        const s = states.get(this), cur = this.currentTime
+        s.rate = Number(r)
+        if (cur != null && s.start != null) s.start = this.timeline.currentTime - (s.rate ? cur / s.rate : 0)
+        schedule(this)
+      }
+      updatePlaybackRate(r) { this.playbackRate = r }
+      get playState() {
+        const s = states.get(this), cur = this.currentTime
+        if (cur == null && !s.paused) return 'idle'
+        if (s.paused) return 'paused'
+        if (s.done || (s.rate > 0 && cur >= endTime(this)) || (s.rate < 0 && cur <= 0)) return 'finished'
+        return 'running'
+      }
+      get pending() { return false }
+      get ready() { return states.get(this).ready }
+      get finished() { return states.get(this).finished.p }
+      play() {
+        const s = states.get(this), cur = this.currentTime, end = endTime(this)
+        if (s.rate < 0 && end === Infinity && (cur == null || cur <= 0)) throw new DOMException("Failed to execute 'play' on 'Animation': Cannot play reversed Animation with infinite target effect end.", 'InvalidStateError')
+        let t = cur
+        if (s.rate > 0 && (cur == null || cur < 0 || cur >= end)) t = 0
+        else if (s.rate < 0 && (cur == null || cur <= 0 || cur > end)) t = end
+        else if (cur == null) t = 0
+        if (s.done) { s.done = false; s.finished = deferred() }
+        s.paused = false
+        s.hold = null
+        s.start = this.timeline ? this.timeline.currentTime - (s.rate ? t / s.rate : 0) : null
+        if (s.rate === 0) s.hold = t
+        live.add(this)
+        schedule(this)
+      }
+      pause() {
+        const s = states.get(this)
+        if (s.paused) return
+        const cur = this.currentTime
+        s.hold = cur == null ? (s.rate < 0 ? endTime(this) : 0) : cur
+        s.start = null
+        s.paused = true
+        s.done = false
+        live.add(this)
+        schedule(this)
+      }
+      finish() {
+        const s = states.get(this), end = endTime(this)
+        if (s.rate === 0 || (s.rate > 0 && end === Infinity)) throw new DOMException("Failed to execute 'finish' on 'Animation': Cannot finish Animation with a playbackRate of 0 or an infinite target effect end.", 'InvalidStateError')
+        s.paused = false
+        finished(this)
+      }
+      cancel() {
+        const s = states.get(this)
+        if (this.playState === 'idle') return
+        clearTimeout(s.timer)
+        s.timer = 0
+        s.hold = null; s.start = null; s.paused = false; s.done = false
+        live.delete(this)
+        s.finished.reject(new DOMException('The user aborted a request.', 'AbortError'))
+        s.finished = deferred()
+        fire(this, 'cancel')
+      }
+      reverse() {
+        const s = states.get(this), cur = this.currentTime
+        s.rate = -s.rate
+        if (cur != null && s.start != null) s.start = this.timeline.currentTime - (s.rate ? cur / s.rate : 0)
+        this.play()
+      }
+      persist() { this.replaceState = 'persisted' }
+      // The values the effect has now, into the element's style attribute.
+      commitStyles() {
+        const e = this.effect, el = e && e.target
+        if (!el || !el.style) return
+        const p = e.getComputedTiming().progress
+        if (p == null) return
+        const list = frames.get(e)
+        let f = list[0]
+        for (const k of list) if (k.computedOffset <= p + 1e-9) f = k
+        for (const prop of Object.keys(f)) {
+          if (prop === 'offset' || prop === 'computedOffset' || prop === 'easing' || prop === 'composite') continue
+          el.style.setProperty(prop.startsWith('--') ? prop : prop.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), f[prop])
+        }
+      }
+    }
+    Object.defineProperty(Animation.prototype, Symbol.toStringTag, { value: 'Animation', configurable: true })
+    Object.assign(g, { Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline })
+
+    const animate = function animate(keyframes, options) {
+      const effect = new KeyframeEffect(this, keyframes, options)
+      const a = new Animation(effect, timeline)
+      if (options && typeof options === 'object' && options.id !== undefined) a.id = String(options.id)
+      a.play()
+      return a
+    }
+    const relevant = a => a.effect && a.effect.target && a.playState !== 'idle'
+    Object.defineProperty(g.Element.prototype, 'animate', { configurable: true, writable: true, value: animate })
+    Object.defineProperty(g.Element.prototype, 'getAnimations', { configurable: true, writable: true, value: function getAnimations(o) {
+      const sub = !!(o && o.subtree)
+      return [...live].filter(a => relevant(a) && (a.effect.target === this || (sub && this.contains(a.effect.target))))
+    } })
+    for (const P of [g.Document.prototype, g.ShadowRoot && g.ShadowRoot.prototype].filter(Boolean)) {
+      Object.defineProperty(P, 'getAnimations', { configurable: true, writable: true, value: function getAnimations() {
+        return [...live].filter(a => relevant(a) && a.effect.target.isConnected && (P !== g.Document.prototype ? this.contains(a.effect.target) : a.effect.target.ownerDocument === this))
+      } })
+    }
+  }
 })(window)

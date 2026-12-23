@@ -826,3 +826,16 @@ fn computed_keys_name_functions_and_fields_are_defined() {
     "#;
     assert_eq!(out(src), "Foo,FooA,[sy],FooM,get FooG,\"\"\nf g #h x,g,K0 x,g,K0 K1 2 1\nTypeError");
 }
+
+#[test]
+fn non_ascii_source_keeps_names_strings_and_function_text() {
+    // Byte offsets past multi-byte characters still slice whole functions and names.
+    let src = r#"
+        var café = "naïve — ✓", 名前 = `é${café.length}ü\u00e9`;
+        function ƒ(x) { return "→" + x; }
+        var s = 'it\'s', t = "tab\there", u = '\u{1F600}'.length, v = 0x1F_FF, w = 1_000.5e1;
+        console.log(café, 名前, ƒ("ok"), ƒ.toString(), s, t, u, v, w, "a\
+b", String.raw`x\ny`, /[é/]+/.test("é/"), [1,2,3].length, "😀é".length);
+    "#;
+    assert_eq!(out(src), "naïve — ✓ é9üé →ok function ƒ(x) { return \"→\" + x; } it's tab\there 2 8191 10005 ab x\\ny true 3 3");
+}

@@ -36,3 +36,6 @@ custom-elements
 shadow-dom
 !shadow-dom/focus-navigation
 !shadow-dom/focus
+# CSS animations and Web Animations (timing, events, promises; values are not interpolated yet).
+css/css-animations
+web-animations

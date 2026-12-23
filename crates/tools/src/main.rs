@@ -159,6 +159,27 @@ fn run(args: &[String]) -> Result<(), String> {
             result.map_err(|e| format!("uncaught {e}"))?;
             eprintln!("(ran in {ms:.1} ms)");
         }
+        "js-compile" => {
+            // Parse and compile each file (no running): where script start-up time goes.
+            let (mut tp, mut tc, mut bytes) = (0.0, 0.0, 0);
+            let t = std::time::Instant::now();
+            for f in &args[1..] {
+                let src = String::from_utf8_lossy(&read(f)?).into_owned();
+                bytes += src.len();
+                match volant_js::compile_only(&src) {
+                    Ok((p, c)) => {
+                        tp += p;
+                        tc += c;
+                    }
+                    Err(e) => eprintln!("{f}: {e}"),
+                }
+            }
+            println!("{} files, {:.1} MB: parse {tp:.0} ms, compile {tc:.0} ms, total {:.0} ms", args.len() - 1, bytes as f64 / 1e6, t.elapsed().as_secs_f64() * 1000.0);
+        }
+        "js-dis" => {
+            let src = String::from_utf8(read(arg(1)?)?).map_err(|_| "the script isn't UTF-8".to_string())?;
+            print!("{}", volant_js::disassemble(&src)?);
+        }
         "site" => {
             let root = args.get(1).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
             let built = site::build(&root)?;

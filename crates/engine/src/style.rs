@@ -243,6 +243,148 @@ impl Transitions {
     }
 }
 
+/// The `animation-*` lists, each cycling to the length of the names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Animations {
+    /// Keyframes names (`none` for none), as written.
+    pub names: Vec<String>,
+    /// Seconds.
+    pub durations: Vec<f32>,
+    pub delays: Vec<f32>,
+    /// Iteration counts (`infinite` is infinity).
+    pub counts: Vec<f32>,
+    /// `normal`, `reverse`, `alternate`, `alternate-reverse`.
+    pub directions: Vec<String>,
+    /// `none`, `forwards`, `backwards`, `both`.
+    pub fills: Vec<String>,
+    pub paused: Vec<bool>,
+    pub timing: Vec<String>,
+}
+
+/// One animation of an element, its lists resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Anim<'a> {
+    pub name: &'a str,
+    pub duration: f32,
+    pub delay: f32,
+    pub count: f32,
+    pub direction: &'a str,
+    pub fill: &'a str,
+    pub paused: bool,
+    pub timing: &'a str,
+}
+
+impl Animations {
+    /// Each named animation (not `none`), in order.
+    pub fn each(&self) -> Vec<Anim<'_>> {
+        fn at<T: Clone>(v: &[T], i: usize, d: T) -> T {
+            if v.is_empty() {
+                d
+            } else {
+                v[i % v.len()].clone()
+            }
+        }
+        // (A list's entry for the i-th name, or the default when the list is empty.)
+        fn pick<'a>(v: &'a [String], i: usize, d: &'static str) -> &'a str {
+            if v.is_empty() {
+                d
+            } else {
+                &v[i % v.len()]
+            }
+        }
+        let mut out = Vec::new();
+        for (i, name) in self.names.iter().enumerate() {
+            if name == "none" || name.is_empty() {
+                continue;
+            }
+            out.push(Anim {
+                name,
+                duration: at(&self.durations, i, 0.0).max(0.0),
+                delay: at(&self.delays, i, 0.0),
+                count: at(&self.counts, i, 1.0).max(0.0),
+                direction: pick(&self.directions, i, "normal"),
+                fill: pick(&self.fills, i, "none"),
+                paused: at(&self.paused, i, false),
+                timing: pick(&self.timing, i, "ease"),
+            });
+        }
+        out
+    }
+}
+
+impl Anim<'_> {
+    /// Whether the animation's first iteration runs from 0% to 100%.
+    fn starts_forward(&self) -> bool {
+        !matches!(self.direction, "reverse" | "alternate-reverse")
+    }
+
+    /// Which keyframe (0 or 1) the element shows once things have settled, if
+    /// any: a paused animation stays at its start, and a finished one that
+    /// fills forwards holds its last frame. (Running ones show the underlying
+    /// style: Canard draws pages at rest.)
+    pub fn settled_frame(&self) -> Option<f32> {
+        let start = if self.starts_forward() { 0.0 } else { 1.0 };
+        if self.paused {
+            return (self.delay <= 0.0 || matches!(self.fill, "backwards" | "both")).then_some(start);
+        }
+        if !self.count.is_finite() || !matches!(self.fill, "forwards" | "both") {
+            return None;
+        }
+        if self.count == 0.0 {
+            return Some(start);
+        }
+        if self.count.fract() != 0.0 {
+            return None;
+        }
+        let last = self.count as u64 - 1;
+        let forward = match self.direction {
+            "reverse" => false,
+            "alternate" => last % 2 == 0,
+            "alternate-reverse" => last % 2 == 1,
+            _ => true,
+        };
+        Some(if forward { 1.0 } else { 0.0 })
+    }
+}
+
+/// `animation` shorthand: each comma-separated animation's parts, in any order.
+fn parse_animation_shorthand(v: &str) -> Animations {
+    let mut a = Animations::default();
+    for one in split_args(v) {
+        let (mut name, mut times, mut count, mut dir, mut fill, mut paused, mut timing) = (None, Vec::new(), None, None, None, false, "ease".to_string());
+        let words = split_spaces(&one);
+        for w in &words {
+            let l = w.to_ascii_lowercase();
+            if let Some(t) = time(&l) {
+                times.push(t);
+            } else if timing_fn(&l) {
+                timing = l;
+            } else if l == "infinite" && count.is_none() {
+                count = Some(f32::INFINITY);
+            } else if count.is_none() && l.parse::<f32>().is_ok_and(|n| n >= 0.0) {
+                count = l.parse().ok();
+            } else if dir.is_none() && matches!(l.as_str(), "normal" | "reverse" | "alternate" | "alternate-reverse") {
+                dir = Some(l);
+            } else if fill.is_none() && matches!(l.as_str(), "forwards" | "backwards" | "both") || (l == "none" && fill.is_none() && words.len() > 1 && name.is_some()) {
+                fill = Some(l);
+            } else if matches!(l.as_str(), "running" | "paused") {
+                paused = l == "paused";
+            } else if name.is_none() {
+                name = Some(w.trim_matches(|c| c == '"' || c == '\'').to_string());
+            }
+        }
+        a.names.push(name.unwrap_or_else(|| "none".into()));
+        a.durations.push(times.first().copied().unwrap_or(0.0).max(0.0));
+        a.delays.push(times.get(1).copied().unwrap_or(0.0));
+        a.counts.push(count.unwrap_or(1.0));
+        a.directions.push(dir.unwrap_or_else(|| "normal".into()));
+        a.fills.push(fill.unwrap_or_else(|| "none".into()));
+        a.paused.push(paused);
+        a.timing.push(timing);
+    }
+    a
+}
+
 /// A time (`1.5s`, `200ms`) in seconds.
 pub fn time(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
@@ -664,13 +806,15 @@ pub struct Style {
     pub scale: Option<(f32, f32)>,
     /// `transition-*` (lists that cycle), when any is set.
     pub transitions: Option<Rc<Transitions>>,
+    /// `animation-*` (lists that cycle), when any is set. Not inherited.
+    pub animations: Option<Rc<Animations>>,
     pub min_width: Len,
     /// min-width and max-width as min-content, max-content, fit-content (the Len is then auto).
     pub min_kw: Option<Sizing>,
     pub max_kw: Option<Sizing>,
     pub min_height: Len,
     /// Custom properties (`--name`), inherited.
-    pub vars: Rc<HashMap<String, String>>,
+    pub vars: Vars,
     /// SVG painting properties (`fill`, `stroke` and the like), as written; inherited.
     pub svg: Option<Rc<Vec<SvgProp>>>,
     // Flexbox and grid containers.
@@ -798,11 +942,12 @@ impl Default for Style {
             rotate: None,
             scale: None,
             transitions: None,
+            animations: None,
             min_width: Len::Auto,
             min_kw: None,
             max_kw: None,
             min_height: Len::Auto,
-            vars: Rc::new(HashMap::new()),
+            vars: Vars::default(),
             svg: None,
             column: false,
             reverse: false,
@@ -1645,9 +1790,83 @@ fn calc(expr: &str, em: f32, rem: f32) -> Option<(f32, f32)> {
     (p.i == p.s.len()).then_some((v.0, v.1))
 }
 
+/// The custom properties in scope at an element: its own declarations laid
+/// over its parent's, which are shared rather than copied (pages declare
+/// hundreds at the root and a few on many elements).
+#[derive(Clone, Default, Debug)]
+pub struct Vars(Option<Rc<VarLayer>>);
+
+#[derive(Debug)]
+pub struct VarLayer {
+    own: HashMap<Rc<str>, Rc<str>>,
+    up: Option<Rc<VarLayer>>,
+    /// Layers below this one, so lookups stay short (deeper chains are merged).
+    depth: u32,
+}
+
+impl Vars {
+    /// The value of `name`, from the nearest layer declaring it.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let mut l = self.0.as_deref();
+        while let Some(layer) = l {
+            if let Some(v) = layer.own.get(name) {
+                return Some(v);
+            }
+            l = layer.up.as_deref();
+        }
+        None
+    }
+
+    /// These with `own` declared on top (later entries win).
+    pub fn with(&self, own: &[(&str, &str)]) -> Vars {
+        // Already so (an element repeating what it inherits): share the parent's.
+        if own.iter().all(|(n, v)| self.get(n) == Some(*v)) && own.iter().enumerate().all(|(i, (n, _))| own[i + 1..].iter().all(|(m, _)| m != n)) {
+            return self.clone();
+        }
+        let depth = self.0.as_ref().map_or(0, |l| l.depth + 1);
+        if depth > 8 {
+            // Flatten into one layer.
+            let mut all = self.all();
+            for (n, v) in own {
+                all.insert((*n).into(), (*v).into());
+            }
+            return Vars(Some(Rc::new(VarLayer { own: all, up: None, depth: 0 })));
+        }
+        let map = own.iter().map(|(n, v)| (Rc::from(*n), Rc::from(*v))).collect();
+        Vars(Some(Rc::new(VarLayer { own: map, up: self.0.clone(), depth })))
+    }
+
+    /// Every custom property in scope.
+    fn all(&self) -> HashMap<Rc<str>, Rc<str>> {
+        let mut layers = Vec::new();
+        let mut l = self.0.as_deref();
+        while let Some(layer) = l {
+            layers.push(layer);
+            l = layer.up.as_deref();
+        }
+        let mut out = HashMap::new();
+        for layer in layers.into_iter().rev() {
+            for (n, v) in &layer.own {
+                out.insert(n.clone(), v.clone());
+            }
+        }
+        out
+    }
+}
+
+impl PartialEq for Vars {
+    fn eq(&self, other: &Vars) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
+            _ => self.all() == other.all(),
+        }
+    }
+}
+
 /// Replaces `var(--name, fallback)` with the custom property's value; `None`
 /// if one is missing and has no fallback (the declaration is then ignored).
-pub fn substitute(value: &str, vars: &HashMap<String, String>, depth: u32) -> Option<String> {
+pub fn substitute(value: &str, vars: &Vars, depth: u32) -> Option<String> {
     if depth > 16 {
         return None;
     }
@@ -2364,6 +2583,40 @@ fn apply(s: &mut Style, d: &Decl, parent: &Style, rem: f32) {
                 _ => t.timing = parts,
             }
             s.transitions = Some(Rc::new(t));
+        }
+        "animation" => {
+            // (Only times, numbers, keywords, names and timing functions: anything else is invalid.)
+            if split_spaces(&d.value.replace(',', " ")).iter().any(|w| w.contains('(') && !timing_fn(&w.to_ascii_lowercase())) {
+                return;
+            }
+            let a = parse_animation_shorthand(&d.value);
+            s.animations = a.names.iter().any(|n| n != "none").then(|| Rc::new(a));
+        }
+        "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-fill-mode" | "animation-play-state"
+        | "animation-timing-function" => {
+            // A name is an identifier or a string (`none` for none).
+            let ident = |n: &str| {
+                let n = n.trim();
+                let quoted = n.len() >= 2 && (n.starts_with('"') && n.ends_with('"') || n.starts_with('\'') && n.ends_with('\''));
+                let first = n.trim_start_matches('-').chars().next();
+                quoted || (first.is_some_and(|c| c.is_alphabetic() || c == '_' || !c.is_ascii()) && n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()))
+            };
+            if d.name == "animation-name" && !split_args(&d.value).iter().all(|n| ident(n)) {
+                return;
+            }
+            let mut a = s.animations.as_deref().cloned().unwrap_or_default();
+            let parts = split_args(&lower);
+            match d.name.as_str() {
+                "animation-name" => a.names = split_args(&d.value).into_iter().map(|n| n.trim_matches(|c| c == '"' || c == '\'').to_string()).collect(),
+                "animation-duration" => a.durations = parts.iter().map(|p| time(p).unwrap_or(0.0).max(0.0)).collect(),
+                "animation-delay" => a.delays = parts.iter().map(|p| time(p).unwrap_or(0.0)).collect(),
+                "animation-iteration-count" => a.counts = parts.iter().map(|p| if p == "infinite" { f32::INFINITY } else { p.parse().unwrap_or(1.0) }).collect(),
+                "animation-direction" => a.directions = parts,
+                "animation-fill-mode" => a.fills = parts,
+                "animation-play-state" => a.paused = parts.iter().map(|p| p == "paused").collect(),
+                _ => a.timing = parts,
+            }
+            s.animations = Some(Rc::new(a));
         }
         "transition" => {
             let mut t = Transitions { props: Vec::new(), durations: Vec::new(), delays: Vec::new(), timing: Vec::new() };
@@ -3518,6 +3771,8 @@ pub struct Cascade {
     viewport: (f32, f32),
     /// Whether any rule sets a transition (so changes may need watching).
     pub transitions: bool,
+    /// `@keyframes` by name (the last of a name wins).
+    pub keyframes: HashMap<String, Rc<css::Keyframes>>,
 }
 
 /// The place of each rule's cascade layer in the order of layers: layers rank in
@@ -3593,7 +3848,31 @@ pub fn with_scoped(author_css: &[String], scoped: &[(String, u32)], env: &Env) -
     }
     let layers = layer_ranks(&rules);
     let transitions = rules.iter().any(|r| r.decls.iter().any(|d| d.name.starts_with("transition") && d.value.bytes().any(|b| b.is_ascii_digit() && b != b'0')));
-    Cascade { rules, origins, scopes, index, needs, masks, layers, viewport: (env.width, env.height), transitions }
+    let keyframes = rules.iter().filter_map(|r| r.keyframes.clone()).map(|k| (k.name.clone(), k)).collect();
+    Cascade { rules, origins, scopes, index, needs, masks, layers, viewport: (env.width, env.height), transitions, keyframes }
+}
+
+/// Applies the keyframes the element's animations have settled on (see
+/// [`Anim::settled_frame`]): over its other declarations, but not `!important` ones.
+fn animate(&self, s: &mut Style, found: &[((bool, u8, u16, (u16, u16, u16), usize), &Decl)], parent: &Style, rem: f32) {
+    let Some(list) = s.animations.clone() else { return };
+    for a in list.each() {
+        let (Some(k), Some(at)) = (self.keyframes.get(a.name), a.settled_frame()) else { continue };
+        let vars = s.vars.clone();
+        for d in k.at(at) {
+            // (Animations can't change animations, transitions or custom properties here.)
+            if d.name.starts_with("animation") || d.name.starts_with("transition") || d.name.starts_with("--") || found.iter().any(|((imp, ..), f)| *imp && f.name == d.name) {
+                continue;
+            }
+            if d.value.contains("var(") {
+                if let Some(value) = substitute(&d.value, &vars, 0) {
+                    apply(s, &Decl { name: d.name.clone(), value, important: false }, parent, rem);
+                }
+            } else {
+                apply(s, d, parent, rem);
+            }
+        }
+    }
 }
 
 pub fn compute(&self, dom: &Dom) -> Styled {
@@ -3751,6 +4030,9 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
         }
         let mut s = inherited(&parent);
         cascade(&mut s, &mut found, &parent, rem);
+        if s.animations.is_some() && !self.keyframes.is_empty() {
+            self.animate(&mut s, &found, &parent, rem);
+        }
         if s.clipped && matches!(s.position, Position::Absolute | Position::Fixed) {
             s.display = Display::None; // visually hidden: for screen readers only
         }
@@ -3930,15 +4212,15 @@ fn element_style(&self, dom: &Dom, id: NodeId, tag: &str, attrs: &[(Box<str>, St
 /// with `var()` substituted.
 fn cascade(s: &mut Style, found: &mut [((bool, u8, u16, (u16, u16, u16), usize), &Decl)], parent: &Style, rem: f32) {
     found.sort_by_key(|(k, _)| *k);
-    let mut vars: Option<HashMap<String, String>> = None;
+    let mut own: Vec<(&str, &str)> = Vec::new();
     for (_, d) in found.iter().filter(|(_, d)| d.name.starts_with("--")) {
-        vars.get_or_insert_with(|| (*s.vars).clone()).insert(d.name.clone(), d.value.clone());
+        own.push((&d.name, &d.value));
     }
-    if let Some(v) = vars {
-        s.vars = Rc::new(v);
+    if !own.is_empty() {
+        s.vars = s.vars.with(&own);
     }
     let vars = s.vars.clone();
-    fn resolved<'d>(d: &'d Decl, vars: &HashMap<String, String>) -> Option<std::borrow::Cow<'d, Decl>> {
+    fn resolved<'d>(d: &'d Decl, vars: &Vars) -> Option<std::borrow::Cow<'d, Decl>> {
         if d.value.contains("var(") {
             Some(std::borrow::Cow::Owned(Decl { name: d.name.clone(), value: substitute(&d.value, vars, 0)?, important: d.important }))
         } else {
@@ -3985,6 +4267,23 @@ mod tests {
         let styled = compute(&dom, &[css.to_string()], &Env::default());
         let id = dom.find(tag).unwrap();
         styled.styles[id as usize].clone()
+    }
+
+    #[test]
+    fn custom_properties_layer_over_inherited_ones() {
+        let html = "<html><body><div id=a><p id=b><span id=c>x</span></p><em id=d>y</em></div></body></html>";
+        let css = ":root { --w: 10px; --o: .5 } #a { --w: 20px } #b { --o: .25; --k: 3px } #c { width: var(--w); opacity: var(--o); padding-left: var(--k, 1px) } \
+                   #d { --w: 20px; width: var(--w); opacity: var(--o); padding-left: var(--k, 1px) }";
+        let dom = html::parse(html);
+        let styled = compute(&dom, &[css.to_string()], &Env::default());
+        let st = |id: &str| styled.styles[(0..dom.nodes.len() as NodeId).find(|&n| dom.attr(n, "id") == Some(id)).unwrap() as usize].clone();
+        let (c, d) = (st("c"), st("d"));
+        assert_eq!((c.width, c.opacity, c.padding[3]), (Len::Px(20.0), 0.25, Len::Px(3.0)));
+        assert_eq!((d.width, d.opacity, d.padding[3]), (Len::Px(20.0), 0.5, Len::Px(1.0)));
+        // Repeating an inherited value shares the parent's variables.
+        assert!(st("d").vars == st("a").vars);
+        assert_eq!(c.vars.get("--k"), Some("3px"));
+        assert_eq!(c.vars.get("--nope"), None);
     }
 
     #[test]

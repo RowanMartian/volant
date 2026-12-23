@@ -120,8 +120,18 @@ fn cstr(code: &Code, i: u32) -> &Rc<str> {
 #[inline]
 fn fast_get(o: &Obj, k: &str, ic: &Cell<u32>) -> Option<Value> {
     let b = o.borrow();
-    if !matches!(b.kind, Kind::Plain | Kind::Error | Kind::Function(_)) {
-        return None;
+    match &b.kind {
+        Kind::Plain | Kind::Error | Kind::Function(_) => {}
+        // An array's length, and its methods (index keys take the slow path).
+        Kind::Array(a) => {
+            if k == "length" {
+                return Some(Value::Num(a.len() as f64));
+            }
+            if k.as_bytes().first().is_none_or(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        _ => return None,
     }
     if let Some(i) = b.find(k, ic.get()) {
         ic.set(i as u32);
@@ -565,6 +575,9 @@ impl Interp {
             return Err(self.error("RangeError", "the script ran too long and was stopped"));
         }
         let mut code = f.code.clone();
+        // The running function's instructions, read without a bounds check: every
+        // function ends in a Return and every jump lands inside it.
+        let mut ops: *const Op = code.ops.as_ptr();
         let mut pc = f.pc;
         let mut pending = None;
         match input {
@@ -703,7 +716,9 @@ impl Interp {
                     macro_rules! branch {
                         ($b:expr) => {{
                             let b: bool = $b;
-                            match code.ops.get(pc) {
+                            debug_assert!(pc < code.ops.len());
+                            // SAFETY: a comparison is never a function's last instruction.
+                            match Some(unsafe { &*ops.add(pc) }) {
                                 Some(Op::JumpIfFalse(to)) => {
                                     if b {
                                         pc += 1
@@ -742,7 +757,9 @@ impl Interp {
                             branch!(r.map(t).unwrap_or(false));
                         }};
                     }
-                    let op = code.ops[pc];
+                    debug_assert!(pc < code.ops.len());
+                    // SAFETY: see `ops` above.
+                    let op = unsafe { *ops.add(pc) };
                     pc += 1;
                     match op {
                         Op::Nop => {}
@@ -887,6 +904,7 @@ impl Interp {
                             let cell = &code.ics[ic as usize];
                             let fast = match stack.last() {
                                 Some(Value::Obj(o)) => fast_get(o, key, cell),
+                                Some(Value::Str(s)) if &**key == "length" => Some(Value::Num(s.utf16_len() as f64)),
                                 _ => None,
                             };
                             let v = match fast {
@@ -1200,6 +1218,7 @@ impl Interp {
                                     stack.push(v);
                                     f = prev;
                                     code = f.code.clone();
+                                    ops = code.ops.as_ptr();
                                     pc = f.pc;
                                 }
                                 None => {
@@ -1281,6 +1300,7 @@ impl Interp {
                                 let nf = self.make_frame(&mut stack, c2, env2, sloppy, bp, argc, is_new);
                                 frames.push(std::mem::replace(&mut f, nf));
                                 code = f.code.clone();
+                                    ops = code.ops.as_ptr();
                                 pc = 0;
                                 self.enter(&code);
                                 continue;
@@ -1769,6 +1789,7 @@ impl Interp {
                         stack.truncate(f.bp.saturating_sub(2));
                         f = prev;
                         code = f.code.clone();
+                                    ops = code.ops.as_ptr();
                     }
                     None => {
                         self.give_stack(stack);

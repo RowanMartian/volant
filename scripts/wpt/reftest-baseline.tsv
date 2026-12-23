@@ -6870,9 +6870,9 @@ css/css-backgrounds/box-shadow-svg-root-fixed-position.html	1
 css/css-backgrounds/box-shadow-table-border-collapse-001.html	1
 css/css-backgrounds/box-shadow-table-row-display.html	1
 css/css-backgrounds/child-move-reveals-parent-background.html	1
-css/css-backgrounds/color-mix-currentcolor-background-repaint-parent.html	0
+css/css-backgrounds/color-mix-currentcolor-background-repaint-parent.html	1
 css/css-backgrounds/color-mix-currentcolor-background-repaint.html	0
-css/css-backgrounds/color-mix-currentcolor-border-repaint-parent.html	0
+css/css-backgrounds/color-mix-currentcolor-border-repaint-parent.html	1
 css/css-backgrounds/color-mix-currentcolor-border-repaint.html	0
 css/css-backgrounds/color-mix-currentcolor-outline-repaint-parent.html	0
 css/css-backgrounds/color-mix-currentcolor-outline-repaint.html	0
@@ -10926,11 +10926,11 @@ css/css-transforms/animation/transform-interpolation-translate-em.html	1
 css/css-transforms/animation/transform-interpolation-translate.html	1
 css/css-transforms/animation/transform-non-invertible-discrete-interpolation.html	0
 css/css-transforms/animation/transform-percent-with-width-and-height-separate.html	0
-css/css-transforms/animation/transform-percent-with-width-and-height.html	0
+css/css-transforms/animation/transform-percent-with-width-and-height.html	1
 css/css-transforms/animation/translate-animation-on-svg.html	1
 css/css-transforms/animation/translate-explicit-and-implicit-keyframes.html	0
 css/css-transforms/animation/translate-percent-with-width-and-height-separate.html	0
-css/css-transforms/animation/translate-percent-with-width-and-height.html	0
+css/css-transforms/animation/translate-percent-with-width-and-height.html	1
 css/css-transforms/backface-visibility-001.html	1
 css/css-transforms/backface-visibility-hidden-001.html	1
 css/css-transforms/backface-visibility-hidden-002.html	0

@@ -14,6 +14,10 @@ use crate::interp::{num_to_string, Value};
 use crate::parse::{Export, Expr, Func, Member, Prop, Stmt};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+
+// The compiler's tables are keyed by names and pointers: FxHash, not SipHash.
+type Map<K, V> = HashMap<K, V, crate::interp::FxBuild>;
+type Set<K> = HashSet<K, crate::interp::FxBuild>;
 use std::rc::Rc;
 
 const _: () = assert!(std::mem::size_of::<Op>() == 12);
@@ -341,7 +345,7 @@ struct Binding {
 struct Names {
     list: Vec<Binding>,
     /// Name to (first, latest) position.
-    index: Option<HashMap<Rc<str>, (u32, u32)>>,
+    index: Option<Map<Rc<str>, (u32, u32)>>,
 }
 
 impl Names {
@@ -353,7 +357,7 @@ impl Names {
         }
         self.list.push(b);
         if self.index.is_none() && self.list.len() > Self::INDEX_AT {
-            let mut ix: HashMap<Rc<str>, (u32, u32)> = HashMap::new();
+            let mut ix: Map<Rc<str>, (u32, u32)> = Map::default();
             for (i, b) in self.list.iter().enumerate() {
                 ix.entry(b.name.clone()).or_insert((i as u32, i as u32)).1 = i as u32;
             }
@@ -421,11 +425,11 @@ struct FnState {
     static_member: bool,
     ops: Vec<Op>,
     consts: Vec<Value>,
-    const_strs: HashMap<Rc<str>, u32>,
+    const_strs: Map<Rc<str>, u32>,
     funcs: Vec<Rc<Code>>,
     nics: u32,
     scopes: Vec<Scope>,
-    captured: HashSet<Rc<str>>,
+    captured: Set<Rc<str>>,
     env_count: u32,
     nlocals: u32,
     max_locals: u32,
@@ -464,10 +468,10 @@ pub struct Compiler {
     next_static: bool,
     /// Every name string made so far: functions share one copy of each, so lookups
     /// of the same name from different functions match by pointer.
-    names: HashSet<Rc<str>>,
+    names: Set<Rc<str>>,
 }
 
-type FreeCache = HashMap<*const Func, Rc<FreeNames>>;
+type FreeCache = Map<*const Func, Rc<FreeNames>>;
 
 /// What `f` mentions without declaring at its own top level (nested
 /// functions included), and whether it or its arrows use `this`,
@@ -477,7 +481,7 @@ fn free_of(cache: &mut FreeCache, f: &Func) -> Rc<FreeNames> {
     if let Some(c) = cache.get(&key) {
         return c.clone();
     }
-    let mut names = HashSet::new();
+    let mut names = Set::default();
     let (this, arguments, sup) = {
         let mut m = Mentions { names: &mut names, cache, this: false, arguments: false, sup: false };
         m.params_and_body(f);
@@ -507,7 +511,7 @@ fn free_of(cache: &mut FreeCache, f: &Func) -> Rc<FreeNames> {
 /// What a function mentions without declaring.
 #[derive(Default)]
 struct FreeNames {
-    names: HashSet<Rc<str>>,
+    names: Set<Rc<str>>,
     this: bool,
     arguments: bool,
     sup: bool,
@@ -518,7 +522,7 @@ struct FreeNames {
 /// Every name mentioned anywhere in these statements (nested functions too),
 /// and whether `this`/`arguments`/`super` are used outside non-arrow functions.
 struct Mentions<'a> {
-    names: &'a mut HashSet<Rc<str>>,
+    names: &'a mut Set<Rc<str>>,
     /// What each nested function leaves free, worked out once per function.
     cache: &'a mut FreeCache,
     this: bool,
@@ -817,7 +821,7 @@ impl Default for Compiler {
 
 impl Compiler {
     pub fn new() -> Self {
-        Compiler { fns: Vec::new(), free_cache: HashMap::new(), module: ModuleInfo::default(), url: None, declaring: false, import_names: Vec::new(), keep: Vec::new(), next_static: false, names: HashSet::new() }
+        Compiler { fns: Vec::new(), free_cache: Map::default(), module: ModuleInfo::default(), url: None, declaring: false, import_names: Vec::new(), keep: Vec::new(), next_static: false, names: Set::default() }
     }
 
     /// What a nested function mentions without declaring at its own top level.
@@ -826,7 +830,7 @@ impl Compiler {
     }
 
     /// The names functions nested in this body capture from it.
-    fn captures(&mut self, params: &[Expr], body: &[Stmt], extra: &[&[Stmt]]) -> (HashSet<Rc<str>>, bool, bool, bool) {
+    fn captures(&mut self, params: &[Expr], body: &[Stmt], extra: &[&[Stmt]]) -> (Set<Rc<str>>, bool, bool, bool) {
         let mut funcs = Vec::new();
         let mut classes = Vec::new();
         collect_funcs_exprs(params, &mut funcs, &mut classes);
@@ -834,7 +838,7 @@ impl Compiler {
         for e in extra {
             collect_funcs(e, &mut funcs, &mut classes);
         }
-        let mut out = HashSet::new();
+        let mut out = Set::default();
         let (mut this, mut args, mut sup) = (false, false, false);
         for f in funcs {
             let fr = self.free_names(&f);
@@ -1020,14 +1024,14 @@ impl Compiler {
 
     // -------------------------------------------------------------- functions
 
-    fn push_fn(&mut self, captured: HashSet<Rc<str>>, arrow: bool, is_async: bool, is_gen: bool, strict: bool, top: Top) {
+    fn push_fn(&mut self, captured: Set<Rc<str>>, arrow: bool, is_async: bool, is_gen: bool, strict: bool, top: Top) {
         let next_static = std::mem::take(&mut self.next_static);
         let static_member = if arrow { self.fns.last().is_some_and(|f| f.static_member) } else { next_static };
         let mut st = FnState {
             static_member,
             ops: Vec::new(),
             consts: Vec::new(),
-            const_strs: HashMap::new(),
+            const_strs: Map::default(),
             funcs: Vec::new(),
             nics: 0,
             scopes: Vec::new(),
@@ -1225,11 +1229,19 @@ impl Compiler {
 
     /// Declares a name in the function's own scope (its first).
     fn declare_in_fn_scope(&mut self, name: &str, force_env: bool) -> Loc {
-        let st = self.st();
-        let name: Rc<str> = name.into();
-        if let Some(b) = st.scopes[0].names.first(&name) {
+        if let Some(b) = self.st().scopes[0].names.first(name) {
             return b.loc;
         }
+        // (Shares the source's copy of the name.)
+        let name: Rc<str> = match self.names.get(name) {
+            Some(r) => r.clone(),
+            None => {
+                let r: Rc<str> = name.into();
+                self.names.insert(r.clone());
+                r
+            }
+        };
+        let st = self.st();
         let loc = if force_env || st.captured.contains(&name) {
             let slot = st.fn_env_slots;
             st.fn_env_slots += 1;
@@ -2607,7 +2619,7 @@ impl Compiler {
                     }
                     self.emit(Op::New(args.len() as u32))
                 };
-                let d = describe_callee(callee).into();
+                let d = describe_callee(callee);
                 self.st().call_names.push((at as u32, d));
             }
             Expr::Seq(list) => {
@@ -2770,7 +2782,7 @@ impl Compiler {
                     }
                     self.emit(Op::Call(args.len() as u32))
                 };
-                let d = describe_callee(callee).into();
+                let d = describe_callee(callee);
                 self.st().call_names.push((at as u32, d));
                 Ok(())
             }
@@ -3038,17 +3050,35 @@ impl Compiler {
     }
 }
 
-fn describe_callee(e: &Expr) -> String {
-    match e {
-        Expr::Ident(n) => n.to_string(),
-        Expr::Member(o, k, _) => match &**k {
-            Expr::Str(s) => format!("{}.{s}", describe_callee(o)),
-            _ => format!("{}[...]", describe_callee(o)),
-        },
-        Expr::This => "this".into(),
-        Expr::Call(f, ..) => format!("{}(...)", describe_callee(f)),
-        _ => "expression".into(),
+fn describe_callee(e: &Expr) -> Rc<str> {
+    // (A plain name shares the name's string; anything else is written out once.)
+    fn write(e: &Expr, out: &mut String) {
+        match e {
+            Expr::Ident(n) => out.push_str(n),
+            Expr::Member(o, k, _) => {
+                write(o, out);
+                match &**k {
+                    Expr::Str(s) => {
+                        out.push('.');
+                        out.push_str(s);
+                    }
+                    _ => out.push_str("[...]"),
+                }
+            }
+            Expr::This => out.push_str("this"),
+            Expr::Call(f, ..) => {
+                write(f, out);
+                out.push_str("(...)");
+            }
+            _ => out.push_str("expression"),
+        }
     }
+    if let Expr::Ident(n) = e {
+        return n.clone();
+    }
+    let mut out = String::new();
+    write(e, &mut out);
+    out.into()
 }
 
 fn logical_jump(op: &str) -> Op {
@@ -3089,19 +3119,19 @@ fn binary_op(op: &str) -> Option<Op> {
 
 /// Functions nested directly in these statements (not inside other functions),
 /// and the names class bodies' field initialisers mention.
-fn collect_funcs(ss: &[Stmt], out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashSet<Rc<str>>>) {
+fn collect_funcs(ss: &[Stmt], out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<Rc<str>>>) {
     for s in ss {
         collect_funcs_stmt(s, out, classes);
     }
 }
 
-fn collect_funcs_exprs(es: &[Expr], out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashSet<Rc<str>>>) {
+fn collect_funcs_exprs(es: &[Expr], out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<Rc<str>>>) {
     for e in es {
         collect_funcs_expr(e, out, classes);
     }
 }
 
-fn collect_funcs_stmt(s: &Stmt, out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashSet<Rc<str>>>) {
+fn collect_funcs_stmt(s: &Stmt, out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<Rc<str>>>) {
     match s {
         Stmt::Expr(e) | Stmt::Throw(e) => collect_funcs_expr(e, out, classes),
         Stmt::Var(_, decls) => {
@@ -3175,7 +3205,7 @@ fn collect_funcs_stmt(s: &Stmt, out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashS
     }
 }
 
-fn collect_class(sup: Option<&Expr>, members: &[(Expr, Member, bool)], out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashSet<Rc<str>>>) {
+fn collect_class(sup: Option<&Expr>, members: &[(Expr, Member, bool)], out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<Rc<str>>>) {
     if let Some(s) = sup {
         collect_funcs_expr(s, out, classes);
     }
@@ -3184,15 +3214,15 @@ fn collect_class(sup: Option<&Expr>, members: &[(Expr, Member, bool)], out: &mut
         match m {
             Member::Method(f) | Member::Get(f) | Member::Set(f) => out.push(f.clone()),
             Member::Field(Some(e)) => {
-                let mut names = HashSet::new();
-                let mut cache = FreeCache::new();
+                let mut names = Set::default();
+                let mut cache = FreeCache::default();
                 let mut m = Mentions { names: &mut names, cache: &mut cache, this: false, arguments: false, sup: false };
                 m.expr(e);
                 classes.push(names);
             }
             Member::StaticBlock(b) => {
-                let mut names = HashSet::new();
-                let mut cache = FreeCache::new();
+                let mut names = Set::default();
+                let mut cache = FreeCache::default();
                 let mut m = Mentions { names: &mut names, cache: &mut cache, this: false, arguments: false, sup: false };
                 m.stmts(b);
                 classes.push(names);
@@ -3202,7 +3232,7 @@ fn collect_class(sup: Option<&Expr>, members: &[(Expr, Member, bool)], out: &mut
     }
 }
 
-fn collect_funcs_expr(e: &Expr, out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashSet<Rc<str>>>) {
+fn collect_funcs_expr(e: &Expr, out: &mut Vec<Rc<Func>>, classes: &mut Vec<Set<Rc<str>>>) {
     match e {
         Expr::Func(f) => out.push(f.clone()),
         Expr::Template(_, es) | Expr::Array(es) | Expr::Seq(es) => collect_funcs_exprs(es, out, classes),
@@ -3248,7 +3278,8 @@ fn collect_funcs_expr(e: &Expr, out: &mut Vec<Rc<Func>>, classes: &mut Vec<HashS
 fn finish(st: FnState, name: Option<Rc<str>>, nparams: u32, method: bool, class_ctor: bool, line: u32, url: Option<Rc<str>>) -> Code {
     let has_env = st.top == Top::Module || !st.captured.is_empty();
     // VOLANT_OPS=1 prints each function's instructions as it's compiled (for tuning).
-    if std::env::var_os("VOLANT_OPS").is_some() {
+    thread_local!(static SHOW: bool = std::env::var_os("VOLANT_OPS").is_some());
+    if SHOW.with(|s| *s) {
         eprintln!("== {} ({} locals, env {has_env})", name.as_deref().unwrap_or("<anonymous>"), st.max_locals);
         for (k, op) in st.ops.iter().enumerate() {
             eprintln!("{k:5} {op:?}");

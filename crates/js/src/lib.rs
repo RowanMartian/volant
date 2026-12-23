@@ -65,5 +65,35 @@ pub fn run(src: &str) -> (Vec<String>, Result<(), String>) {
     }
 }
 
+/// Parses and compiles a script without running it: (parse, compile) times in ms.
+pub fn compile_only(src: &str) -> Result<(f64, f64), String> {
+    let t = std::time::Instant::now();
+    let prog = parse::parse(src).map_err(|e| format!("SyntaxError: {e}"))?;
+    let p = t.elapsed().as_secs_f64() * 1000.0;
+    let t = std::time::Instant::now();
+    let code = compile::Compiler::script(&prog).map_err(|e| format!("SyntaxError: {e}"))?;
+    drop((code, prog));
+    Ok((p, t.elapsed().as_secs_f64() * 1000.0))
+}
+
+/// The bytecode a script compiles to, function by function (for profiling the VM).
+pub fn disassemble(src: &str) -> Result<String, String> {
+    fn dump(c: &compile::Code, depth: usize, out: &mut String) {
+        let pad = "  ".repeat(depth);
+        out.push_str(&format!("{pad}== {} (locals {}, env {})\n", c.name.as_deref().unwrap_or("<script>"), c.nlocals, c.env_size));
+        for (k, op) in c.ops.iter().enumerate() {
+            out.push_str(&format!("{pad}{k:4} {op:?}\n"));
+        }
+        for f in &c.funcs {
+            dump(f, depth + 1, out);
+        }
+    }
+    let prog = parse::parse(src).map_err(|e| format!("SyntaxError: {e}"))?;
+    let code = compile::Compiler::script(&prog).map_err(|e| format!("SyntaxError: {e}"))?;
+    let mut out = String::new();
+    dump(&code, 0, &mut out);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests;

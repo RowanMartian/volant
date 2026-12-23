@@ -469,6 +469,11 @@ pub struct State {
     trans_seen: HashMap<NodeId, Vec<(&'static str, String)>>,
     trans_gen: u64,
     trans_running: HashMap<(NodeId, &'static str), Vec<u32>>,
+    /// The CSS animations each element runs (by name), when last looked at, and
+    /// the timers of each one's events still to come.
+    anim_seen: HashMap<NodeId, Vec<String>>,
+    anim_gen: u64,
+    anim_running: HashMap<(NodeId, String), Vec<u32>>,
     /// The page's style sheets parsed, and a hash of their text, so they're
     /// parsed again only when they change.
     /// Each document's parsed sheets (the page's, and those of documents in frames), by its root.
@@ -2105,6 +2110,7 @@ pub fn make_event(i: &mut Interp, st: &S, ty: &str, bubbles: bool, cancelable: b
         "pageshow" | "pagehide" => "PageTransitionEvent",
         "submit" => "SubmitEvent",
         "transitionrun" | "transitionstart" | "transitionend" | "transitioncancel" => "TransitionEvent",
+        "animationstart" | "animationiteration" | "animationend" | "animationcancel" => "AnimationEvent",
         _ => "",
     };
     let own = if iface.is_empty() {
@@ -7023,6 +7029,118 @@ fn scan_transitions(i: &mut Interp, st: &S) {
     }
 }
 
+/// Looks for CSS animations starting or stopping: an element that comes to run
+/// an animation (one whose keyframes exist, not paused) gets `animationstart`
+/// after its delay, `animationiteration` between iterations (the first few) and
+/// `animationend` when it's over; one whose animation is taken away before that
+/// gets `animationcancel`.
+fn scan_animations(i: &mut Interp, st: &S) {
+    {
+        let s = st.borrow();
+        if s.anim_gen == s.generation {
+            return;
+        }
+    }
+    let gen = st.borrow().generation;
+    st.borrow_mut().anim_gen = gen;
+    let keyframes = {
+        let mut s = st.borrow_mut();
+        let c = cascade_of(&mut s, ROOT, &[]);
+        c.keyframes.keys().cloned().collect::<std::collections::HashSet<String>>()
+    };
+    if keyframes.is_empty() && st.borrow().anim_seen.is_empty() {
+        return;
+    }
+    // (name, duration, delay, iterations) of each running animation.
+    type Runs = Vec<(NodeId, Vec<(String, f32, f32, f32)>)>;
+    let now: Runs = if keyframes.is_empty() {
+        Vec::new()
+    } else {
+        with_styles(st, ROOT, |dom, style| {
+            let mut out = Vec::new();
+            let mut stack = vec![ROOT];
+            while let Some(n) = stack.pop() {
+                if n != ROOT {
+                    let s = style(n);
+                    if s.display == style::Display::None {
+                        continue;
+                    }
+                    if let Some(a) = &s.animations {
+                        let runs: Vec<_> = a.each().into_iter().filter(|a| !a.paused && keyframes.contains(a.name)).map(|a| (a.name.to_string(), a.duration, a.delay, a.count)).collect();
+                        if !runs.is_empty() {
+                            out.push((n, runs));
+                        }
+                    }
+                }
+                for &c in dom.children(n).iter().rev() {
+                    if matches!(dom.nodes[c as usize].data, Data::Element { .. }) {
+                        stack.push(c);
+                    }
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+    };
+    let prev = std::mem::take(&mut st.borrow_mut().anim_seen);
+    // Gone: cancelled, if not over.
+    for (n, names) in &prev {
+        for name in names {
+            if now.iter().any(|(m, runs)| m == n && runs.iter().any(|r| &r.0 == name)) {
+                continue;
+            }
+            let running = st.borrow_mut().anim_running.remove(&(*n, name.clone()));
+            if let Some(ids) = running {
+                let before = i.timers.len();
+                i.timers.retain(|t| !ids.contains(&t.id));
+                if i.timers.len() < before {
+                    animation_event(i, st, *n, "animationcancel", name, 0.0);
+                }
+            }
+        }
+    }
+    for (n, runs) in &now {
+        for (name, d, w, count) in runs {
+            if prev.get(n).is_some_and(|p| p.contains(name)) {
+                continue;
+            }
+            let mut events = vec![("animationstart", w.max(0.0), (-w).max(0.0))];
+            if *d > 0.0 {
+                let whole = if count.is_finite() { count.ceil() as u32 } else { 3 };
+                for k in 1..whole.min(4) {
+                    events.push(("animationiteration", w + d * k as f32, d * k as f32));
+                }
+            }
+            if count.is_finite() {
+                events.push(("animationend", (w + d * count).max(0.0), d * count));
+            }
+            let mut ids = Vec::new();
+            for (ty, at, elapsed) in events {
+                let (st2, name2, n2) = (st.clone(), name.clone(), *n);
+                let f = i.native(move |i, _t, _a| {
+                    animation_event(i, &st2, n2, ty, &name2, elapsed);
+                    Ok(Value::Undefined)
+                });
+                ids.push(i.add_timer(f, at as f64 * 1000.0, Vec::new(), false));
+            }
+            st.borrow_mut().anim_running.insert((*n, name.clone()), ids);
+        }
+    }
+    st.borrow_mut().anim_seen = now.into_iter().map(|(n, runs)| (n, runs.into_iter().map(|r| r.0).collect())).collect();
+}
+
+/// Dispatches an animation event on an element (if it's still in the document).
+fn animation_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, name: &str, elapsed: f32) {
+    if !connected(&st.borrow().dom, n) {
+        return;
+    }
+    let ev = make_event(i, st, ty, true, false);
+    let _ = i.set(&ev, "animationName", str_val(name));
+    let _ = i.set(&ev, "elapsedTime", Value::Num((elapsed as f64 * 1e6).round() / 1e6));
+    let _ = i.set(&ev, "pseudoElement", str_val(""));
+    dispatch(i, st, n, &ev);
+}
+
 /// Dispatches a transition event on an element (if it's still in the document).
 fn transition_event(i: &mut Interp, st: &S, n: NodeId, ty: &str, prop: &str, elapsed: f32) {
     if !connected(&st.borrow().dom, n) {
@@ -7339,7 +7457,34 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
                     .join(", "),
             }
         }
-        "animation-duration" | "animation-delay" => "0s".into(),
+        "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-fill-mode" | "animation-play-state"
+        | "animation-timing-function" => {
+            let a = st.animations.as_deref().cloned().unwrap_or_default();
+            let secs = |v: &[f32]| if v.is_empty() { "0s".to_string() } else { v.iter().map(|t| format!("{}s", t)).collect::<Vec<_>>().join(", ") };
+            let words = |v: &[String], d: &str| if v.is_empty() { d.to_string() } else { v.join(", ") };
+            match prop {
+                "animation-name" => words(&a.names, "none"),
+                "animation-duration" => secs(&a.durations),
+                "animation-delay" => secs(&a.delays),
+                "animation-iteration-count" => {
+                    if a.counts.is_empty() {
+                        "1".into()
+                    } else {
+                        a.counts.iter().map(|c| if c.is_infinite() { "infinite".to_string() } else { c.to_string() }).collect::<Vec<_>>().join(", ")
+                    }
+                }
+                "animation-direction" => words(&a.directions, "normal"),
+                "animation-fill-mode" => words(&a.fills, "none"),
+                "animation-play-state" => {
+                    if a.paused.is_empty() {
+                        "running".into()
+                    } else {
+                        a.paused.iter().map(|p| if *p { "paused" } else { "running" }).collect::<Vec<_>>().join(", ")
+                    }
+                }
+                _ => words(&a.timing, "ease"),
+            }
+        }
         "rotate" => match st.rotate {
             None => "none".into(),
             Some(style::TOp::Rotate(r)) => format!("{}deg", num(r.to_degrees())),
@@ -7352,7 +7497,7 @@ fn computed_value(st: &style::Style, prop: &str) -> Option<String> {
             Some((x, y)) if x == y => num(x),
             Some((x, y)) => format!("{} {}", num(x), num(y)),
         },
-        "animation-name" | "filter" | "backdrop-filter" | "box-shadow" | "text-shadow" | "clip-path" | "mask-image" | "outline-style" | "perspective" => "none".into(),
+        "filter" | "backdrop-filter" | "box-shadow" | "text-shadow" | "clip-path" | "mask-image" | "outline-style" | "perspective" => "none".into(),
         "outline-width" => "0px".into(),
         "outline-color" => color(st.color),
         "visibility-hidden" => return None,
@@ -7521,6 +7666,9 @@ impl Runtime {
             trans_seen: HashMap::new(),
             trans_gen: u64::MAX,
             trans_running: HashMap::new(),
+            anim_seen: HashMap::new(),
+            anim_gen: 0,
+            anim_running: HashMap::new(),
             cascade: HashMap::new(),
             selector_cache: HashMap::new(),
             base_cache: RefCell::new(None),
@@ -7543,7 +7691,8 @@ impl Runtime {
         interp.base_url = url.into();
         interp.loader = Some(state.borrow().loader.clone());
         install(&mut interp, &state);
-        interp.time_limit = Some(TIME_LIMIT);
+        // (VOLANT_NO_TIME_LIMIT=1 lifts it, for profiling under a slow tool.)
+        interp.time_limit = if std::env::var_os("VOLANT_NO_TIME_LIMIT").is_some() { None } else { Some(TIME_LIMIT) };
         interp.reset_steps(BUDGET);
         interp.lax_define = true;
         let ran = interp.run(PRELUDE);
@@ -7625,6 +7774,7 @@ impl Runtime {
         // Frame by frame (skipping time with nothing due), looking for transitions after each,
         // as styles are updated between frames.
         scan_transitions(&mut self.interp, &self.state);
+        scan_animations(&mut self.interp, &self.state);
         let mut jobs = 20_000;
         loop {
             let due = self.interp.timers.iter().map(|t| t.due).fold(f64::INFINITY, f64::min);
@@ -7633,6 +7783,7 @@ impl Runtime {
             self.interp.now = self.interp.now.max(next);
             flush(&mut self.interp, &self.state);
             scan_transitions(&mut self.interp, &self.state);
+            scan_animations(&mut self.interp, &self.state);
             if self.interp.now >= until || jobs == 0 {
                 break;
             }

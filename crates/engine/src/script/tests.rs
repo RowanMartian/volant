@@ -952,6 +952,73 @@ b transitioncancel margin-left 0 true, b transitionrun margin-left 0 true, b tra
 }
 
 #[test]
+fn css_animations_settle_and_fire_events() {
+    // @keyframes: a finished animation that fills forwards holds its last frame, a paused
+    // one its first, a running infinite one leaves the element as it is; !important wins.
+    // Events: start, iteration and end with elapsed times; removing one cancels it.
+    let mut rt = page(r#"<style>@keyframes in{from{opacity:0}to{opacity:1}}@keyframes Wide{0%,50%{margin-left:10px}100%{margin-left:40px}}
+@-webkit-keyframes spin{to{transform:rotate(360deg)}}
+#a{opacity:0;animation:in 2ms forwards}#b{animation:Wide 1ms 2 alternate both}#c{animation:spin 1s infinite}
+#d{opacity:.3;animation:in 1s paused}#e{opacity:0;animation:nope 1ms forwards}#f{opacity:0!important;animation:in 1ms forwards}
+#g{animation:in 5s}#g.off{animation:none}</style>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div>
+<script>
+const log = []
+for (const ty of ['animationstart', 'animationiteration', 'animationend', 'animationcancel'])
+  document.addEventListener(ty, e => log.push(e.target.id + ' ' + e.type + ' ' + e.animationName + ' ' + e.elapsedTime + ' ' + (e instanceof AnimationEvent)))
+setTimeout(() => { g.className = 'off' }, 200)
+setTimeout(() => {
+  const cs = (id, p) => getComputedStyle(document.getElementById(id))[p]
+  console.log([cs('a', 'opacity'), cs('b', 'marginLeft'), cs('c', 'transform'), cs('d', 'opacity'), cs('e', 'opacity'), cs('f', 'opacity'),
+    cs('b', 'animationName'), cs('b', 'animationIterationCount'), cs('c', 'animationIterationCount'), cs('a', 'animationFillMode')].join(' '))
+  console.log(log.filter(l => !l.startsWith('c ')).sort().join(', '))
+}, 400)
+</script>"#);
+    for _ in 0..2 {
+        rt.tick();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    rt.tick();
+    assert_eq!(
+        console(&mut rt),
+        "1 10px none 0 0 0 Wide 2 infinite forwards\n\
+a animationend in 0.002 true, a animationstart in 0 true, b animationend Wide 0.002 true, b animationiteration Wide 0.001 true, b animationstart Wide 0 true, \
+f animationend in 0.001 true, f animationstart in 0 true, g animationcancel in 0 true, g animationstart in 0 true"
+    );
+}
+
+#[test]
+fn web_animations() {
+    // element.animate(): play states, timing, keyframes, events and promises,
+    // getAnimations, errors, commitStyles.
+    let mut rt = page(r#"<div id=a></div><div id=b></div><script>
+const log = []
+const an = a.animate([{opacity: 0}, {opacity: 1}], {duration: 5, fill: 'forwards', id: 'x'})
+log.push(an instanceof Animation, an.playState, an.id, an.effect.getTiming().duration, an.effect.getKeyframes().map(f => f.computedOffset + ':' + f.opacity).join())
+an.onfinish = e => log.push('onfinish ' + (e instanceof AnimationPlaybackEvent) + ' ' + e.currentTime)
+an.finished.then(x => log.push('finished ' + (x === an) + ' ' + an.playState + ' ' + document.getAnimations().length + ' ' + a.getAnimations().length))
+const bn = b.animate({transform: ['none', 'scale(2)', 'none']}, 50)
+bn.pause(); log.push(bn.playState)
+bn.finished.catch(e => log.push('rejected ' + e.name))
+bn.cancel(); log.push(bn.playState)
+const c = b.animate({opacity: [1, 0]}, {duration: 1000, iterations: Infinity})
+try { c.finish() } catch (e) { log.push(e.name) }
+try { b.animate([{opacity: 1}], -5) } catch (e) { log.push(e.name) }
+try { b.animate([{offset: .8}, {offset: .2}], 10) } catch (e) { log.push(e.name) }
+log.push(new KeyframeEffect(b, [{opacity: 0}, {opacity: .5, offset: .3}, {}, {opacity: 1}]).getKeyframes().map(f => f.computedOffset).join())
+const d = b.animate([{color: 'red'}, {color: 'blue'}], {duration: 20, fill: 'both'})
+d.finish(); d.commitStyles(); log.push(b.style.color + ' ' + d.playState)
+setTimeout(() => console.log(log.join(' | ')), 100)
+</script>"#);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    rt.tick();
+    assert_eq!(
+        console(&mut rt),
+        "true | running | x | 5 | 0:0,1:1 | paused | idle | InvalidStateError | TypeError | TypeError | 0,0.3,0.6499999999999999,1 | blue finished | rejected AbortError | finished true finished 3 1 | onfinish true 5"
+    );
+}
+
+#[test]
 fn rotate_scale_and_skew_transforms() {
     // Geometry through the matrix (bounding boxes), about the transform origin; the
     // `rotate` and `scale` properties; children carried round; the computed matrix.
