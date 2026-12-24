@@ -199,7 +199,8 @@ wet.onpointerdown = (e) => {
 };
 wet.onpointermove = (e) => {
   if (!now) return;
-  for (const m of e.getCoalescedEvents ? e.getCoalescedEvents() : [e]) {
+  const all = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  for (const m of all.length ? all : [e]) {
     const p = spot(m);
     if (now === 'rub') rub(...p);
     else { const l = now.points.at(-1); if (Math.hypot(l[0] - p[0], l[1] - p[1]) >= 0.8) now.points.push(p); }

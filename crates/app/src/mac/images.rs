@@ -172,7 +172,8 @@ const CROP: i32 = 1;
 struct Held(*mut c_void);
 impl Held {
     fn new(p: *mut c_void) -> Option<Self> {
-        (!p.is_null()).then_some(Self(p))
+        // (Not `then_some`: that would make one of nothing, and let go of it.)
+        if p.is_null() { None } else { Some(Self(p)) }
     }
 }
 impl Drop for Held {
@@ -224,7 +225,7 @@ pub fn page(data: &[u8], n: usize, across: f64) -> Option<Vec<u8>> {
         let (w, h) = size(p);
         // (A very long page would take too much memory.)
         let k = (across / w).min(8000.0 / h);
-        let (wide, high) = ((w * k).ceil().max(1.0), (h * k).ceil().max(1.0));
+        let (wide, high) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
         let space = Held::new(CGColorSpaceCreateDeviceRGB())?;
         // (kCGImageAlphaNoneSkipLast)
         let c = Held::new(CGBitmapContextCreate(std::ptr::null_mut(), wide as usize, high as usize, 8, 0, space.0, 5))?;

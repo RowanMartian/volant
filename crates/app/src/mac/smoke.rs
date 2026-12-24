@@ -100,7 +100,7 @@ fn steps() -> Vec<Step> {
     // Every kind there is, filling the page: what's in it shows, or plays.
     const KINDS: &str = "window.kinds = []; const seen = new Set(); let list = shelf.items.filter((i) => { const k = i.kind + (/heic$/i.test(i.name) ? '-heic' : ''); return !seen.has(k) && seen.add(k); });
         const next = () => { const i = list.shift(); if (!i) return; view(i.id); setTimeout(() => {
-            const s = $('#big'), im = $('img', s), m = $('video,audio', s), p = $('pre', s), f = $$('.sheets img', s);
+            const s = $('#big'), im = $('#big > img'), m = $('video,audio', s), p = $('pre', s), f = $$('.sheets img', s);
             kinds.push(i.name + ': ' + (im ? (im.src.includes('/file/') && im.naturalWidth === i.wide ? 'whole' : 'NOT ' + im.src + ' ' + im.naturalWidth + ' of ' + i.wide)
                 : m ? (m.currentTime > 0.2 && m.duration > 0 ? 'plays' + (m.dataset.whole ? ' (whole)' : ' in parts') : 'NOT ' + m.readyState + ' ' + (m.error && m.error.message))
                 : p ? (p.textContent.length ? 'read' : 'NOT') : i.kind === 'pdf' ? (f[0] && f[0].naturalWidth > 500 ? f.length + ' pages' : 'NOT') : 'icon')); next(); }, 1800); }; next();";

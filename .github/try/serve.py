@@ -1,5 +1,5 @@
 """A mail server for trying the Mail page: pymap (which keeps it all in memory), TLS in front, and some mail."""
-import imaplib, os, socket, ssl, subprocess, sys, threading, time
+import imaplib, os, socket, ssl, subprocess, sys, time
 from email.message import EmailMessage
 here = os.path.dirname(os.path.abspath(__file__))
 cert, key = os.path.join(here, 'cert.pem'), os.path.join(here, 'key.pem')
@@ -9,20 +9,6 @@ for _ in range(100):
     try: socket.create_connection(('127.0.0.1', 1144)).close(); break
     except OSError: time.sleep(0.1)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(cert, key)
-def pipe(a, b):
-    try:
-        while d := a.recv(65536): b.sendall(d)
-    except OSError: pass
-    for s in (a, b):
-        try: s.shutdown(socket.SHUT_RDWR)
-        except OSError: pass
-def one(s):
-    try: t = c.wrap_socket(s, server_side=True)
-    except (OSError, ssl.SSLError) as e: print('TLS:', e, flush=True); return
-    print('TLS', t.version(), t.cipher()[0], flush=True)
-    # (One thread may read while another writes only on sockets that don't block for each other: enough here.)
-    u = socket.create_connection(('127.0.0.1', 1144))
-    threading.Thread(target=pipe, args=(u, t), daemon=True).start(); pipe(t, u)
 i = imaplib.IMAP4('127.0.0.1', 1144); i.login('ada@test.local', 'letmein-letmein')
 now = time.time()
 def put(n, subj, frm, text, html=None, att=None, flags='', box='INBOX'):
@@ -38,5 +24,18 @@ put(5, 'A newsletter', 'News <n@example.com>', 'Plain.', '<html><head><style>h1{
 put(2, 'With a file', 'Files <f@example.com>', 'See attached.', att=bytes(range(256)) * 4000)
 put(1, 'Sent one', 'Ada <ada@test.local>', 'I sent this.', box='Sent', flags='\\Seen')
 i.logout()
-l = socket.create_server(('127.0.0.1', 1994)); print('ready', flush=True)
-while True: threading.Thread(target=one, args=(l.accept()[0],), daemon=True).start()
+import asyncio
+async def pipe(r, w):
+    try:
+        while d := await r.read(65536):
+            w.write(d); await w.drain()
+    except (OSError, ssl.SSLError): pass
+    w.close()
+async def one(r, w):
+    print('TLS', w.get_extra_info('ssl_object').version(), flush=True)
+    r2, w2 = await asyncio.open_connection('127.0.0.1', 1144)
+    await asyncio.gather(pipe(r, w2), pipe(r2, w))
+async def main():
+    s = await asyncio.start_server(one, '127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 1994, ssl=c)
+    print('ready', flush=True); await s.serve_forever()
+asyncio.run(main())
