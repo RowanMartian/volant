@@ -76,21 +76,21 @@
     <div class="chart"><h3>App size</h3><p>Megabytes on disk. Smaller is better.</p><div id="c-size"></div></div>
     <div class="chart"><h3>Memory, five pages</h3><p>Megabytes, all processes. Lower is better.</p><div id="c-mem"></div></div>
   </div>
-  <p class="note">On a Mac, Volant draws pages with the same engine as Safari, so page loading and JavaScript run at Safari's speed, and Canard, the layer on top, gives it less to load. <a href="performance.html">How it's measured</a>.</p>
+  <p class="note">On a Mac, Volant draws pages with the same engine as Safari, so page loading and JavaScript run at Safari's speed, and Canard, Volant's engine on top of it, gives it less to load. <a href="performance.html">How it's measured</a>.</p>
 </div></section>
 
 <section id="rust"><div class="wrap">
   <div class="kicker">Built with Rust</div>
   <h2>A new browser, on the engine you already have.</h2>
-  <p class="lead">The whole browser around the page is written from scratch in Rust; its only libraries are the bindings that let Rust talk to macOS. The page itself is drawn by the WebKit that comes with your system, with Canard on top to make it quicker.</p>
+  <p class="lead">The whole browser around the page is written from scratch in Rust; its only libraries are the bindings that let Rust talk to macOS. Its engine, Canard, is built on the WebKit that comes with your system, and makes it quicker and lighter.</p>
   <div class="split">
     <div class="card blue">
       <h3><i>R</i>Written in Rust, from scratch</h3>
       <p class="sub">Zero dependencies in the shared parts, fuzzed with 110,000 random inputs.</p>
       <ul>
-        <li><b>Canard, the upgrade</b><span>Sits on the system's engine: stops ads and trackers inside it, gives each page only the rules it needs, and connects to a link's site as you point at it.</span></li>
+        <li><b>Canard, the engine</b><span>Built on the system's own: stops ads and trackers inside it, loads a likely page before you press Return, and keeps tabs within a memory limit.</span></li>
         <li><b>The whole interface</b><span>Window, sidebar, tabs, command bar, find bar and menus, as native AppKit views, or GTK widgets on Linux, driven from Rust.</span></li>
-        <li><b>Tab engine</b><span>Session restore, sleeping tabs that hand memory back, closed-tab memory.</span></li>
+        <li><b>Tabs and spaces</b><span>Tabs that sleep and wake as they were, private tabs, and spaces with sign-ins of their own.</span></li>
         <li><b>Search as you type</b><span>A frecency-sorted index: under a millisecond per keystroke across 100,000 pages.</span></li>
         <li><b>uBlock filter compiler</b><span>uBlock Origin's filter syntax compiled into WebKit's native rules: 132,000 of them in about a second.</span></li>
         <li><b>HTML parser and Reader</b><span>Parses a 590 KB Wikipedia page in 4 ms and finds the article in 8.</span></li>
@@ -105,7 +105,7 @@
         <li><b>The system's network</b><span>The encryption under Volant's own HTTP.</span></li>
         <li><b>AppKit and GTK</b><span>Draw the native controls Volant lays out.</span></li>
       </ul>
-      <div class="why">Why not an engine of its own? A modern one is a decade of work for a large team, and ships at hundreds of megabytes. Yours is already installed, and its makers keep it current. Volant's work goes into making it quicker.</div>
+      <div class="why">Why build on the system's engine? A new one is a decade of work for a large team, and ships at hundreds of megabytes. Yours is already installed, and its makers keep it current. Volant's work goes into making it quicker.</div>
     </div>
   </div>
 </div></section>
@@ -117,8 +117,11 @@
   <div class="grid">
     <a class="feat" href="blocking.html"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div><h3>Blocking <span class="tag">Powered by uBlock</span></h3><p>uBlock Origin's filters compiled into WebKit's own rules, with a shield for every site.</p><span class="more">Try it →</span></a>
     <a class="feat" href="features.html#reader"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg></div><h3>Reader</h3><p>Any article without the clutter, set in New York, on Volant's own HTML parser.</p><span class="more">See it →</span></a>
-    <a class="feat" href="features.html#tabs"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back, and wake when you return.</p><span class="more">Watch →</span></a>
+    <a class="feat" href="features.html#tabs"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back, and wake with their picture, place and half-written text.</p><span class="more">Watch →</span></a>
     <a class="feat" href="features.html#command-bar"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></div><h3>Command bar</h3><p>Addresses, searches, history and open tabs in one field, with instant completion.</p><span class="more">Type →</span></a>
+    <a class="feat" href="features.html#canard"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></svg></div><h3>Instant pages</h3><p>A site you open often loads while you're still typing its address, so it's there when you press Return.</p><span class="more">How →</span></a>
+    <a class="feat" href="features.html#spaces"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M5 19h14"/></svg></div><h3>Spaces and private tabs</h3><p>Work and home, each with its own tabs and sign-ins. And tabs that leave nothing behind.</p><span class="more">See →</span></a>
+    <a class="feat" href="features.html#passwords"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h3>Your passwords, your system's</h3><p>Saved in the Keychain or your desktop's keyring, and filled in when you press the key.</p><span class="more">More →</span></a>
     <a class="feat" href="features.html#updates"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></div><h3>Updates itself</h3><p>One click installs a new build, checks its signature, and reopens with your tabs.</p></a>
     <a class="feat" href="privacy.html"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h3>Private by default</h3><p>No accounts, no sync, no telemetry. Nothing leaves your computer but the pages you visit.</p></a>
   </div>

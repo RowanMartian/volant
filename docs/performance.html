@@ -70,7 +70,7 @@
 <section id="canard"><div class="wrap">
   <div class="kicker">Canard</div>
   <h2>The same engine, with less to do.</h2>
-  <p class="lead">Canard is the layer Volant puts on top of the system's engine. These compare WebKitGTK alone with WebKitGTK and Canard: the front pages of eight news and technology sites, loaded live.</p>
+  <p class="lead">Canard is Volant's engine, built on the one your system already has. These compare WebKitGTK alone with WebKitGTK and Canard: the front pages of eight news and technology sites, loaded live.</p>
   <div class="table"><table>
     <thead><tr><th></th><th>Engine alone</th><th>With Canard</th></tr></thead>
     <tbody>
@@ -78,9 +78,11 @@
       <tr><td>Memory, summed over the pages</td><td>9.5 GB</td><td class="us">6.9 GB</td></tr>
       <tr><td>Processor time</td><td>252 s</td><td class="us">220 s</td></tr>
       <tr><td>First answer from a new site, once you've pointed at its link</td><td>209 – 840 ms</td><td class="us">113 – 458 ms</td></tr>
+      <tr><td>Memory, six heavy pages in tabs, with a 1.5 GB limit</td><td>3.4 GB</td><td class="us">0.9 GB</td></tr>
+      <tr><td>From Return to the page, for one it loaded ahead</td><td>220 ms</td><td class="us">96 – 121 ms</td></tr>
     </tbody>
   </table></div>
-  <p class="note">Nearly all of the first three is blocking, so pages with no ads gain little, and the first page in a new process can appear 0.1 to 0.3 seconds later while the rules are read. Measured on Linux, in a container without a graphics card; the same code runs on a Mac.</p>
+  <p class="note">For the memory limit, six of eight tabs ended up asleep, each keeping its picture and place. The pages loaded ahead came from a server that takes 0.2 seconds to answer; on a Mac the same test went from 423 to 162 ms. Nearly all of the first three rows is blocking, so pages with no ads gain little, and the first page in a new process can appear 0.1 to 0.3 seconds later while the rules are read. Measured on Linux, in a container without a graphics card; the same code runs on a Mac.</p>
 </div></section>
 
 <section id="why"><div class="wrap">
@@ -89,7 +91,7 @@
   <div class="grid">
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></svg></div><h3>The window comes first</h3><p>Volant puts its window on screen before it starts WebKit for your first tab, so you see the browser in about half a second.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M5 19h14"/></svg></div><h3>No engine in the box</h3><p>WebKit already comes with your system, and it's usually already in memory. Volant's download is the browser around it, and nothing else.</p></div>
-    <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back. With 20 tabs open, most of them cost almost nothing.</p></div>
+    <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back. Canard keeps pages within a memory limit, so 20 open tabs cost about what the few you use do.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div><h3>Blocking ahead of time</h3><p>uBlock's filters are compiled once, so WebKit matches requests natively instead of asking a script about each one.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg></div><h3>Plain files</h3><p>History is an append-only log and settings are a text file. There's no database to open at launch.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Still when idle</h3><p>Volant redraws only when something changes, and its housekeeping wakes once a minute. The benchmark checks idle CPU on every build.</p></div>

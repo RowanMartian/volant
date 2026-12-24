@@ -38,6 +38,7 @@
       <thead><tr><th colspan="2">Tabs</th></tr></thead>
       <tbody>
         <tr><td><kbd>⌘T</kbd></td><td>New tab, ready to search or type an address</td></tr>
+        <tr><td><kbd>⇧⌘N</kbd></td><td>New private tab</td></tr>
         <tr><td><kbd>⌘W</kbd></td><td>Close tab</td></tr>
         <tr><td><kbd>⇧⌘T</kbd></td><td>Reopen the last tab you closed</td></tr>
         <tr><td><kbd>⌘D</kbd></td><td>Pin or unpin the tab</td></tr>
@@ -59,6 +60,7 @@
         <tr><td><kbd>⌥⌘B</kbd></td><td>Block an element on the page</td></tr>
         <tr><td><kbd>⌘+</kbd> <kbd>⌘-</kbd> <kbd>⌘0</kbd></td><td>Zoom in, out, actual size</td></tr>
         <tr><td><kbd>⇧⌘C</kbd></td><td>Copy the page's address</td></tr>
+        <tr><td><kbd>⇧⌘D</kbd> <kbd>⇧⌘O</kbd></td><td>Bookmark the page, show bookmarks</td></tr>
         <tr><td><kbd>⌘Y</kbd> <kbd>⌘,</kbd></td><td>History, Settings</td></tr>
       </tbody>
     </table></div>
@@ -77,6 +79,8 @@
 
   <h3>Blocking</h3>
   <details><summary>A site doesn't work properly.</summary><p>Click the shield in the address bar to turn blocking off for just that site. The page reloads without any blocking. Click it again to turn blocking back on.</p></details>
+  <details><summary>A video or map shows a card instead.</summary><p>Embeds from other sites wait until you press them, so pages load faster and those sites don't see you. Press the card to load it, or turn off Click to load embeds in Settings.</p></details>
+  <details><summary>Where are my passwords kept?</summary><p>In your system's own store: the Keychain on a Mac, or your desktop's keyring on Linux. After an update, macOS may ask once whether Volant may use one it saved before. Passkeys don't work in Volant yet: Apple only allows them in browsers it has approved, and WebKitGTK has no support for them.</p></details>
   <details><summary>An ad got through.</summary><p>Press <kbd>⌥⌘B</kbd>, point at it and click Block. It's saved to My filters. If several ads get through on a site, open Blocker Settings and choose Update Now to fetch the latest lists.</p></details>
   <details><summary>What does "Powered by uBlock" mean?</summary><p>Volant's blocker uses uBlock Origin's filter lists and filter syntax, compiled into WebKit's built-in content blocker. <a href="blocking.html">More about blocking</a>.</p></details>
 

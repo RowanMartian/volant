@@ -1,8 +1,8 @@
 # Volant
 
 A native browser in Rust for macOS and Linux. The window is made of the system's own parts (AppKit, or GTK), pages are
-drawn by the engine the system already has (WebKit, or WebKitGTK), and **Canard** rides on top of that engine to make it
-block, start and load faster. Ad and tracker blocking is built in, powered by uBlock Origin's filter lists.
+drawn by **Canard**, an engine built on the one the system already has (WebKit, or WebKitGTK), which makes it load less,
+start sooner and use less memory. Ad and tracker blocking is built in, powered by uBlock Origin's filter lists.
 
 [![Build](https://github.com/RowanMartian/volant/actions/workflows/build-macos.yml/badge.svg)](https://github.com/RowanMartian/volant/actions/workflows/build-macos.yml)
 &nbsp;[Website](https://rowanmartian.github.io/volant/) · [Mac download](https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg) (macOS 12+, arm64 and x86_64) · [Linux download](https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz) (x86_64, WebKitGTK 6.0) · MIT
@@ -22,7 +22,7 @@ On Linux the program is 1.3 MB (0.6 MB download).</sub>
 
 ```
 crates/core    volant-core: the browser's logic. Platform-independent, zero dependencies, tested on any OS
-crates/canard  canard: the upgrade for the system's engine. Platform-independent, depends only on volant-core
+crates/canard  canard: the engine, on top of the system's. Platform-independent, depends only on volant-core
 crates/app     volant: a thin shell per system (src/mac, src/linux) over shared parts (src/shared)
 crates/tools   volant-tools: website builder, lipo and zip, used by the build (depends only on volant-core)
 assets/        Volant's own pages (volant://) and the scripts Canard gives to pages
@@ -33,7 +33,8 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
 - `history`: an append-only log plus an in-memory frecency index; under 1 ms per keystroke at 100k pages.
 - `html`, `reader`: an HTML parser and article extraction for Reader.
 - `ublock`: the filter compiler described below.
-- `tabs`, `store`, `json`: the tab model with sleep and restore, settings and favourites as plain text, JSON in and out.
+- `tabs`, `store`, `json`: the tab model with spaces, sleep and restore, settings and favourites as plain text, JSON in and out.
+- `bookmarks`: bookmarks as plain text, and readers for the ones Chrome, Firefox and Safari keep or export.
 - `http`: an HTTP/1.1 client over a pluggable transport: redirects (never HTTPS→HTTP), chunked, gzip, 1xx, size limits,
   deadlines, conditional requests.
 - `deflate`, `hash`, `zip`, `macho`: inflate and deflate (LZ77 with lazy matching, package-merge length-limited
@@ -45,7 +46,12 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   which runs the closure immediately, or on the next turn if the state is already borrowed.
 - Both shells have the same state and the same names for what they do, so pages, suggestions, favicons, weather, the
   palette and the blocker's self-test are written once.
-- Background tabs idle past a threshold (20 min by default) drop their web view and keep only URL, title and history.
+- **Private tabs** (⇧⌘N, Ctrl+Shift+N) and **spaces**: each space has its own cookies, storage and cache, by giving its tabs
+  a data store of their own (`WKWebsiteDataStore`, macOS 14 or later; a `WebKitNetworkSession` on Linux). Private tabs get one
+  that's never written down, and leave no history or session.
+- **Passwords** are kept by the system: the Keychain, or the desktop's keyring through libsecret. Volant only offers and asks.
+- **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
+  the system's own SQLite.
 
 **volant on macOS** (objc2, objc2-app-kit, objc2-web-kit, block2, dispatch2)
 - The window is ordered front before WebKit is touched; the first tab's `WKWebView` is created on the next turn.
@@ -62,8 +68,9 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
 
 ## Canard
 
-Canard (`crates/canard`) isn't an engine. It decides what the system's engine gets for each page, and does early what
-would otherwise be waited for. It knows nothing about either system: it answers questions ("what does a page on this
+Canard (`crates/canard`) is Volant's engine. It doesn't draw pages or run their scripts itself: the system's engine does, and
+Canard decides what that engine gets for each page, does early what would otherwise be waited for, and puts away what isn't
+being used. It knows nothing about either system: it answers questions ("what does a page on this
 host get?") and hands out work ("get this", "compile these"), and each shell carries that out with its engine's API.
 
 - **Blocking** (`shield.rs`): uBlock Origin's lists compiled ahead of time into rules the engine matches natively, so a
@@ -72,11 +79,24 @@ host get?") and hands out work ("get this", "compile these"), and each shell car
   site go only to that site. Hiding rules go in as one constructed style sheet. A page nothing applies to gets nothing.
 - **Connecting ahead** (`ahead.rs`, `connect.js`): the likely address is looked up as you type it, and a link's site is
   connected to when you point at the link for a moment or press it.
+- **Instant pages** (`instant.rs`): when it's all but certain where what you're typing leads, the page loads out of sight, and
+  Return only shows it. One at a time, only places you go often, never an address that could do something by being opened, and
+  not in your history until you go there.
+- **Tabs that wake as they were** (`sleep.rs`): a tab unused for 20 minutes gives its memory back, and keeps its picture, its
+  Back pages, where it was scrolled, session storage and what you typed (never passwords). Clicking it shows the picture at
+  once and the page behind it.
+- **A memory limit** (`budget.rs`): pages stay within one, a share of the computer's memory or what you choose, by putting the
+  tabs you'd miss least to sleep. Never the one in front, one playing sound, or one you're writing in.
+- **Embeds wait** (`embeds.rs`): players, maps, music and posts from other sites load when you press them. A YouTube player is
+  1.2 MB in 18 requests before it plays anything.
+- **Clean links** (`links.rs`): `utm_…`, `fbclid` and the like come off addresses before the page's scripts see them.
+- **Sign-in forms** (`logins.rs`) are noticed and filled in from a world of Canard's own, out of the page's reach, only on the
+  site a password is for and only when you press the key.
 - **Features the engine has but leaves off** (`SWITCHES`), where they're safe, by name and only if this version has them.
 - **Scheduling** (`upgrade.js`): `requestIdleCallback` and `scheduler.postTask`/`yield`, which WebKit lacks, so sites
   that know how to stay out of the way can.
 
-Settings → "Speed up pages" turns the last three off. What it was worth, measured with WebKitGTK 2.52 in a container:
+Each has its switch in Settings. What it was worth, measured with WebKitGTK 2.52 in a container:
 
 | | Engine alone | With Canard |
 | --- | --- | --- |
@@ -84,12 +104,16 @@ Settings → "Speed up pages" turns the last three off. What it was worth, measu
 | … memory, summed over the pages | 9.5 GB | **6.9 GB** |
 | … CPU time | 252 s | **220 s** |
 | First response from a new site after pointing at its link, 6 sites | 209–840 ms | **113–458 ms** |
+| 6 heavy pages in tabs, 1.5 GB limit: memory | 3.4 GB | **0.9 GB**, 6 of 8 tabs asleep |
+| From Return to a painted page made ahead; the server takes 0.2 s | 219–222 ms | **96–121 ms** |
+| … on a Mac in CI | 423 ms | **162 ms** |
 
 <sub>Nearly all of the first three is blocking, so pages without ads gain little. The rules cost something too: the first page in
 a new process can appear 0.1–0.3 s later while they're read. The live web varies; replaying the same four recorded pages,
-blocking came out 5% ahead of the plain engine in load time and level in CPU. Not measured separately on a Mac.</sub>
+blocking came out 5% ahead of the plain engine in load time and level in CPU. The first five are not measured
+separately on a Mac.</sub>
 
-Until December 2026 Canard was an engine of its own, with its own layout and JavaScript. Commit `1dbec37` is the last
+Until December 2026 Canard had its own layout and JavaScript. Commit `1dbec37` is the last
 with it.
 
 ## Blocking
@@ -169,8 +193,11 @@ cargo run --release -p volant-core --example compile_lists -- easylist.txt easyp
 3. uBlock self-test: sync with uBO's latest release, download the default lists, compile them into the engine, then check
    network, generic and site cosmetic, procedural, and uBO scriptlets in the page and isolated worlds on a live page,
    and check that trusting the site disables all of it.
-4. On the Mac, the updater test: install the current release over a copy of this build and verify it relaunches.
-5. On the Mac, a benchmark against Safari, Chrome and Firefox.
+4. Canard self-test: on pages from a small server of its own, check that tabs sleep and wake as they were, that pages keep to
+   the memory limit, that a page made ahead is there on Return, that private tabs and spaces share no sign-ins, that a password
+   is saved, filled in and deleted in the system's store, and that links and embeds are cleaned and held back.
+5. On the Mac, the updater test: install the current release over a copy of this build and verify it relaunches.
+6. On the Mac, a benchmark against Safari, Chrome and Firefox.
 
 When both systems pass, the `latest` release is replaced, if this commit is still the tip.
 
