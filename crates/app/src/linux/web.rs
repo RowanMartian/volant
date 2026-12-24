@@ -350,7 +350,7 @@ unsafe extern "C" fn load_failed(_view: P, _event: c_int, failing: Str, err: *co
             if let Some(t) = b.tabs.get_mut(id) {
                 t.url = failing.clone();
             }
-            load_page(b, id, &pages::error_page(&failing, &why, code as isize), "volant://error");
+            load_page(b, id, &pages::error_page(&failing, &why, code as isize), &pages::stand_in("error", &failing));
             ui::update_row(b, id);
             ui::update_chrome(b);
         })

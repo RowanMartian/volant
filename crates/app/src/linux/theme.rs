@@ -152,7 +152,7 @@ window.volant button.newtab { min-height: 32px; padding: 0 10px; margin-bottom: 
 window.volant .tab { border-radius: 8px; min-height: 34px; padding: 0 5px 0 10px; margin-bottom: 2px; }
 window.volant .tab:hover { background-color: $hover; }
 window.volant .tab.front { background-color: $active; }
-window.volant .tab.asleep label { color: $text2; }
+window.volant .tab.asleep > label { color: $text2; }
 window.volant .tab.last-pin { margin-bottom: 14px; }
 window.volant .tab button { min-width: 22px; min-height: 22px; border-radius: 6px; opacity: 0; }
 window.volant .tab:hover button, window.volant .tab.front button { opacity: 1; }

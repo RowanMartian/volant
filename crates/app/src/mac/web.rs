@@ -545,7 +545,7 @@ fn load_failed(web: &WKWebView, error: &NSError) {
         let Some(id) = tab_of(b, ptr) else { return };
         let html = pages::error_page(&failing, &message, code);
         if let Some(t) = b.webs.get(&id) {
-            let base = NSURL::URLWithString(&ns("volant://error"));
+            let base = NSURL::URLWithString(&ns(&pages::stand_in("error", &failing)));
             unsafe { t.web.loadHTMLString_baseURL(&ns(&html), base.as_deref()) };
         }
         if let Some(tab) = b.tabs.get_mut(id) {

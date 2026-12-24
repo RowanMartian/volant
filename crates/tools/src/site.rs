@@ -3,13 +3,14 @@
 //!
 //! A page starts with a comment of `key: value` lines (title, description,
 //! nav), then its body. `{{icon:name}}` inserts one of the icons below,
-//! `{{dmg}}` the download link and `{{repo}}` the repository. Anything
+//! `{{dmg}}` and `{{linux}}` the download links and `{{repo}}` the repository. Anything
 //! after `<!-- scripts -->` goes after the footer.
 
 use std::path::Path;
 
 const SITE: &str = "https://rowanmartian.github.io/volant/";
 pub const DMG: &str = "https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg";
+pub const LINUX: &str = "https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz";
 pub const REPO: &str = "https://github.com/RowanMartian/volant";
 
 const NAV: &[(&str, &str, &str)] = &[
@@ -152,7 +153,7 @@ pub fn page(name: &str, text: &str) -> Result<String, String> {
     }
     let title = title.ok_or_else(|| format!("{name}: no title"))?;
     let description = description.ok_or_else(|| format!("{name}: no description"))?;
-    let body = icons(body).map_err(|e| format!("{name}: {e}"))?.replace("{{dmg}}", DMG).replace("{{repo}}", REPO);
+    let body = icons(body).map_err(|e| format!("{name}: {e}"))?.replace("{{dmg}}", DMG).replace("{{linux}}", LINUX).replace("{{repo}}", REPO);
     let canonical = if name == "index.html" { "" } else { name };
     let head = HEAD.replace("{title}", title).replace("{description}", description).replace("{site}", SITE).replace("{canonical}", canonical);
     let (body, scripts) = match body.split_once("<!-- scripts -->") {

@@ -111,8 +111,22 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
         "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
         "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
+        "error" | "reader" => ("text/html", real_page(url)),
         _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
     }
+}
+
+/// The address of a page Volant shows in place of `url`: an error, or Reader.
+/// WebKit is handed those pages as text, so it can only ask for one by its
+/// address later, going back to it: then `real_page` answers.
+pub fn stand_in(kind: &str, url: &str) -> String {
+    format!("volant://{kind}?{}", volant_core::search::encode_query(url))
+}
+
+/// A page that goes straight on to the one that `stand_in` stood in for.
+fn real_page(url: &str) -> Vec<u8> {
+    let real = url.split_once('?').map(|(_, q)| volant_core::search::decode_query(q)).filter(|u| u.starts_with("http")).unwrap_or("volant://newtab".into());
+    format!("<!doctype html><meta name=color-scheme content='light dark'><script>location.replace({})</script>", volant_core::json::string(&real)).into_bytes()
 }
 
 /// Reader mode's page for an extracted article.
@@ -234,3 +248,19 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
 
 /// Whether a page is playing something, so its tab shouldn't be put to sleep.
 pub const PLAYING_JS: &str = "[...document.querySelectorAll('audio,video')].some(m => !m.paused && !m.muted) || !!document.pictureInPictureElement || !!document.fullscreenElement";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn going_back_to_a_stand_in_opens_the_real_page() {
+        let url = "https://example.com/a?b=c&d=</script>\"é#x";
+        let at = stand_in("reader", url);
+        assert!(at.starts_with("volant://reader?") && !at.contains(['<', '"', '#']));
+        let page = String::from_utf8(real_page(&at)).unwrap();
+        assert_eq!(page.matches("</script>").count(), 1, "{page}");
+        assert!(page.contains("example.com/a?b=c&d="), "{page}");
+        assert!(String::from_utf8(real_page("volant://error?javascript%3Ax")).unwrap().contains("volant://newtab"));
+    }
+}

@@ -177,7 +177,7 @@ pub fn toggle_reader(b: &mut Browser) {
                     // Only if the person is still on that page.
                     if b.tabs.active == Some(id) && b.tabs.get(id).is_some_and(|t| t.url == url) {
                         let page = pages::reader_page(b, &a, &url);
-                        web::load_page(b, id, &page, "volant://reader");
+                        web::load_page(b, id, &page, &pages::stand_in("reader", &url));
                     }
                 })
             });
