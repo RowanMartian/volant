@@ -94,7 +94,7 @@ impl Settings {
         for r in self.space_rows.borrow_mut().drain(..) {
             unsafe { adw_preferences_group_remove(self.spaces, r) };
         }
-        unsafe { adw_preferences_group_remove(self.spaces, self.new_space.0) };
+        unsafe { adw_preferences_group_remove(self.spaces, self.new_space.ptr()) };
         let mut rows = Vec::new();
         for s in &b.spaces.list {
             let (id, name) = (s.id, s.name.clone());
@@ -111,8 +111,8 @@ impl Settings {
             rows.push(r);
         }
         add_rows(self.spaces, &rows);
-        add_rows(self.spaces, &[self.new_space.0]);
-        show(self.new_space.0, b.spaces.list.len() < 8);
+        add_rows(self.spaces, &[self.new_space.ptr()]);
+        show(self.new_space.ptr(), b.spaces.list.len() < 8);
         *self.space_rows.borrow_mut() = rows;
     }
 }

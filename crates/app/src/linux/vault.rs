@@ -107,8 +107,8 @@ pub fn list() -> Result<Vec<Login>, String> {
         why(err)?;
         let (mut out, mut at) = (Vec::new(), found);
         while !at.is_null() {
-            let item = Obj((*at).data);
-            let have = Table((lib.attributes)(item.0));
+            let item = Obj::own((*at).data);
+            let have = Table((lib.attributes)(item.ptr()));
             let get = |k: Str| text(g_hash_table_lookup(have.0, k) as Str);
             out.push(Login { site: get(c"site".as_ptr()), name: get(c"username".as_ptr()) });
             at = (*at).next;

@@ -74,7 +74,7 @@ pub fn refresh(b: &mut Browser) {
 /// What GTK doesn't draw follows too.
 fn repaint(b: &mut Browser) {
     for w in b.webs.values() {
-        web::paint_background(b, w.view.0);
+        web::paint_background(b, w.view.ptr());
     }
 }
 

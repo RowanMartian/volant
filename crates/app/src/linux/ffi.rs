@@ -581,9 +581,18 @@ pub unsafe fn take_error(e: *mut GError) -> (String, i32, String) {
 
 /// A strong reference to a GObject.
 #[derive(PartialEq, Eq, Debug)]
-pub struct Obj(pub P);
+pub struct Obj(P);
 
 impl Obj {
+    /// Takes over a reference that's ours.
+    pub fn own(p: P) -> Obj {
+        Obj(p)
+    }
+    /// The object itself. (The field is private as a closure that used it would
+    /// take only the pointer along, and the object would be gone when it ran.)
+    pub fn ptr(&self) -> P {
+        self.0
+    }
     /// Keeps an object someone else owns (or a new widget nobody does yet).
     pub fn keep(p: P) -> Obj {
         Obj(unsafe { g_object_ref_sink(p) })

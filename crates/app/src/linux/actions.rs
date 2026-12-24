@@ -130,7 +130,7 @@ pub fn reopen_closed(b: &mut Browser) {
 
 /// WebKit wants a new window (target=_blank, window.open): give it a tab.
 pub fn adopt_popup(b: &mut Browser, opener: P, url: &str, front: bool) -> P {
-    let space = b.webs.iter().find(|(_, w)| w.view.0 == opener).and_then(|(id, _)| b.tabs.get(*id)).map_or(b.tabs.space(), |t| t.space);
+    let space = b.webs.iter().find(|(_, w)| w.view.ptr() == opener).and_then(|(id, _)| b.tabs.get(*id)).map_or(b.tabs.space(), |t| t.space);
     let id = b.tabs.open(url, "", false, true, super::now());
     if let Some(t) = b.tabs.get_mut(id) {
         t.space = space;
@@ -203,19 +203,19 @@ pub fn beep(b: &Browser) {
 
 pub fn back(b: &mut Browser) {
     if let Some(w) = active_web(b) {
-        unsafe { webkit_web_view_go_back(w.view.0) };
+        unsafe { webkit_web_view_go_back(w.view.ptr()) };
     }
 }
 
 pub fn forward(b: &mut Browser) {
     if let Some(w) = active_web(b) {
-        unsafe { webkit_web_view_go_forward(w.view.0) };
+        unsafe { webkit_web_view_go_forward(w.view.ptr()) };
     }
 }
 
 pub fn reload_or_stop(b: &mut Browser) {
-    match active_web(b).filter(|w| unsafe { webkit_web_view_is_loading(w.view.0) } != 0) {
-        Some(w) => unsafe { webkit_web_view_stop_loading(w.view.0) },
+    match active_web(b).filter(|w| unsafe { webkit_web_view_is_loading(w.view.ptr()) } != 0) {
+        Some(w) => unsafe { webkit_web_view_stop_loading(w.view.ptr()) },
         None => reload(b, false),
     }
 }
@@ -231,14 +231,14 @@ pub fn reload(b: &mut Browser, hard: bool) {
     if w.page.is_some() {
         return pages::reopen(b, id);
     }
-    unsafe { if hard { webkit_web_view_reload_bypass_cache(w.view.0) } else { webkit_web_view_reload(w.view.0) } }
+    unsafe { if hard { webkit_web_view_reload_bypass_cache(w.view.ptr()) } else { webkit_web_view_reload(w.view.ptr()) } }
 }
 
 pub fn zoom(b: &mut Browser, step: i32) {
     if let Some(w) = active_web(b) {
         unsafe {
-            let z = if step == 0 { 1.0 } else { (webkit_web_view_get_zoom_level(w.view.0) + 0.1 * step as f64).clamp(0.5, 3.0) };
-            webkit_web_view_set_zoom_level(w.view.0, (z * 10.0).round() / 10.0);
+            let z = if step == 0 { 1.0 } else { (webkit_web_view_get_zoom_level(w.view.ptr()) + 0.1 * step as f64).clamp(0.5, 3.0) };
+            webkit_web_view_set_zoom_level(w.view.ptr(), (z * 10.0).round() / 10.0);
         }
     }
 }
@@ -248,10 +248,10 @@ pub fn print(b: &mut Browser) {
         return beep(b);
     }
     if let Some(w) = active_web(b) {
-        let (op, window) = (Obj(unsafe { webkit_print_operation_new(w.view.0) }), b.window);
+        let (op, window) = (Obj::own(unsafe { webkit_print_operation_new(w.view.ptr()) }), b.window);
         // The dialog runs a loop of its own, so not while the state is in use.
         super::later(move || {
-            unsafe { webkit_print_operation_run_dialog(op.0, window) };
+            unsafe { webkit_print_operation_run_dialog(op.ptr(), window) };
         });
     }
 }
@@ -261,7 +261,7 @@ pub fn inspect(b: &mut Browser) {
         return beep(b);
     }
     if let Some(w) = active_web(b) {
-        unsafe { webkit_web_inspector_show(webkit_web_view_get_inspector(w.view.0)) };
+        unsafe { webkit_web_inspector_show(webkit_web_view_get_inspector(w.view.ptr())) };
     }
 }
 

@@ -100,7 +100,7 @@ impl SiteIcon {
 
     pub fn set(&self, b: &Browser, url: &str) {
         let host = omnibox::host(url);
-        let icon = if omnibox::is_internal(url) { app_icon() } else { b.icons.get(host).map(|i| i.0) };
+        let icon = if omnibox::is_internal(url) { app_icon() } else { b.icons.get(host).map(|i| i.ptr()) };
         if icon.is_none() {
             web::look_for_icon(b, url);
         }
@@ -142,7 +142,7 @@ pub fn picture(png: &[u8]) -> Option<Obj> {
 
 fn app_icon() -> Option<P> {
     thread_local!(static ICON: Option<Obj> = picture(include_bytes!("../../../../assets/icon-64.png")));
-    ICON.with(|i| i.as_ref().map(|i| i.0))
+    ICON.with(|i| i.as_ref().map(|i| i.ptr()))
 }
 
 /// The menu every GNOME app has. Everything in it has a key too (see `keys`).
@@ -279,8 +279,8 @@ impl Ui {
             class(footer, "footer");
             let menu = gtk_menu_button_new();
             gtk_menu_button_set_icon_name(menu, c"open-menu-symbolic".as_ptr());
-            let model = Obj(main_menu(app));
-            gtk_menu_button_set_menu_model(menu, model.0);
+            let model = Obj::own(main_menu(app));
+            gtk_menu_button_set_menu_model(menu, model.ptr());
             gtk_menu_button_set_direction(menu, 0);
             gtk_menu_button_set_primary(menu, 1);
             class(menu, "flat");
@@ -446,7 +446,7 @@ pub fn open_menu(b: &Browser) {
 /// Puts the tab in front on the stage: its web view, or the page of Volant's it's on.
 pub fn bring(b: &Browser) {
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
-        unsafe { gtk_stack_set_visible_child(b.ui.stack, w.page.as_ref().map_or(w.view.0, |p| p.root())) };
+        unsafe { gtk_stack_set_visible_child(b.ui.stack, w.page.as_ref().map_or(w.view.ptr(), |p| p.root())) };
     }
 }
 
@@ -455,7 +455,7 @@ pub fn focus_page(b: &Browser) {
     match &w.page {
         Some(p) => p.focus(),
         None => unsafe {
-            gtk_widget_grab_focus(w.view.0);
+            gtk_widget_grab_focus(w.view.ptr());
         },
     }
 }
@@ -638,7 +638,7 @@ pub fn update_chrome(b: &Browser) {
         set_class(ui.shield, "off", !on);
         let tip = if !b.settings.ublock { "Blocking is off. Click for its settings." } else if on { "Blocking is on for this site. Click to turn it off here." } else { "Blocking is off for this site. Click to turn it on." };
         gtk_widget_set_tooltip_text(ui.shield, c(tip).as_ptr());
-        let can = |f: unsafe extern "C" fn(P) -> c_int| w.map_or(0, |w| f(w.view.0));
+        let can = |f: unsafe extern "C" fn(P) -> c_int| w.map_or(0, |w| f(w.view.ptr()));
         gtk_widget_set_sensitive(ui.back, can(webkit_web_view_can_go_back));
         gtk_widget_set_sensitive(ui.forward, can(webkit_web_view_can_go_forward));
         let loading = can(webkit_web_view_is_loading) != 0;
@@ -662,7 +662,7 @@ pub fn cover(b: &Browser, kept: &Kept) -> bool {
             return false;
         }
         let Some(picture) = picture(&kept.picture) else { return false };
-        gtk_picture_set_paintable(b.ui.cover, picture.0);
+        gtk_picture_set_paintable(b.ui.cover, picture.ptr());
         show(b.ui.cover, true);
         true
     }
@@ -680,11 +680,11 @@ unsafe extern "C" fn cover_scrolled(_: P, _: c_double, _: c_double, _: P) -> c_i
 
 pub fn update_progress(b: &Browser) {
     let w = b.tabs.active.and_then(|id| b.webs.get(&id));
-    let at = w.filter(|w| unsafe { webkit_web_view_is_loading(w.view.0) } != 0 && !web::uri(w).starts_with("volant:"));
+    let at = w.filter(|w| unsafe { webkit_web_view_is_loading(w.view.ptr()) } != 0 && !web::uri(w).starts_with("volant:"));
     unsafe {
         if let Some(w) = at {
             let whole = gtk_widget_get_width(b.ui.stage) as f64;
-            gtk_widget_set_size_request(b.ui.progress, (whole * webkit_web_view_get_estimated_load_progress(w.view.0)) as c_int, 3);
+            gtk_widget_set_size_request(b.ui.progress, (whole * webkit_web_view_get_estimated_load_progress(w.view.ptr())) as c_int, 3);
         }
         show(b.ui.progress, at.is_some());
     }
@@ -699,7 +699,7 @@ pub fn update_downloads(b: &mut Browser) {
         let how = match (d.done, d.failed) {
             (true, _) => "Done".to_string(),
             (_, true) => "Failed".to_string(),
-            _ => format!("{:.0}%", unsafe { webkit_download_get_estimated_progress(d.obj.0) } * 100.0),
+            _ => format!("{:.0}%", unsafe { webkit_download_get_estimated_progress(d.obj.ptr()) } * 100.0),
         };
         unsafe { gtk_label_set_text(b.ui.downloads_text, c(&format!("{how} · {}", d.name)).as_ptr()) };
     }

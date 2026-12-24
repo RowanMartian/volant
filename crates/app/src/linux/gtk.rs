@@ -267,8 +267,8 @@ pub fn switch_row(title: &str, sub: &str, on: bool, f: impl Fn(&mut Browser, boo
 pub fn choice_row(title: &str, sub: &str, all: &[&str], now: usize, f: impl Fn(&mut Browser, usize) + 'static) -> P {
     let r = titled(unsafe { adw_combo_row_new() }, title, sub);
     unsafe {
-        let model = Obj(strings(all.iter().copied()));
-        adw_combo_row_set_model(r, model.0);
+        let model = Obj::own(strings(all.iter().copied()));
+        adw_combo_row_set_model(r, model.ptr());
         adw_combo_row_set_selected(r, now as c_uint);
     }
     when_changed(r, "selected", move |b| f(b, unsafe { adw_combo_row_get_selected(r) } as usize));
@@ -308,36 +308,36 @@ pub fn item(words: impl Into<String>, act: impl Fn(&mut Browser) + 'static) -> I
 /// Opens a menu under `parent`, or at a point in it.
 pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
     unsafe extern "C" fn closed(menu: P, _: P) {
-        let menu = Obj(g_object_ref(menu));
+        let menu = Obj::own(g_object_ref(menu));
         // What was chosen happens after it closes; then it can go.
-        super::after(0.3, move || gtk_widget_unparent(menu.0));
+        super::after(0.3, move || gtk_widget_unparent(menu.ptr()));
     }
     unsafe {
-        let (model, group) = (Obj(g_menu_new()), Obj(g_simple_action_group_new()));
+        let (model, group) = (Obj::own(g_menu_new()), Obj::own(g_simple_action_group_new()));
         let mut n = 0;
         for items in sections {
-            let section = Obj(g_menu_new());
+            let section = Obj::own(g_menu_new());
             for i in items {
                 let name = c(&format!("i{n}"));
-                let action = Obj(match i.ticked {
+                let action = Obj::own(match i.ticked {
                     Some(on) => g_simple_action_new_stateful(name.as_ptr(), NULL, g_variant_new_boolean(on as c_int)),
                     None => g_simple_action_new(name.as_ptr(), NULL),
                 });
                 let act = i.act;
-                connect(action.0, "activate", run1 as *const (), Rc::new(move |_| {
+                connect(action.ptr(), "activate", run1 as *const (), Rc::new(move |_| {
                     let act = act.clone();
                     // Once the menu has let go of the keyboard.
                     super::after(0.05, move || with(move |b| act(b)));
                 }));
-                g_action_map_add_action(group.0, action.0);
-                let item = Obj(g_menu_item_new(c(&i.words.replace('_', "__")).as_ptr(), c(&format!("menu.i{n}")).as_ptr()));
-                g_menu_append_item(section.0, item.0);
+                g_action_map_add_action(group.ptr(), action.ptr());
+                let item = Obj::own(g_menu_item_new(c(&i.words.replace('_', "__")).as_ptr(), c(&format!("menu.i{n}")).as_ptr()));
+                g_menu_append_item(section.ptr(), item.ptr());
                 n += 1;
             }
-            g_menu_append_section(model.0, NONE, section.0);
+            g_menu_append_section(model.ptr(), NONE, section.ptr());
         }
-        let pop = gtk_popover_menu_new_from_model(model.0);
-        gtk_widget_insert_action_group(pop, c"menu".as_ptr(), group.0);
+        let pop = gtk_popover_menu_new_from_model(model.ptr());
+        gtk_widget_insert_action_group(pop, c"menu".as_ptr(), group.ptr());
         gtk_popover_set_has_arrow(pop, 0);
         gtk_popover_set_position(pop, 3);
         gtk_widget_set_parent(pop, parent);
@@ -349,13 +349,13 @@ pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
 /// Something the app can do, for its menu. Its name there is "app.NAME".
 pub fn action(app: P, name: &str, act: impl Fn(&mut Browser) + 'static) {
     unsafe {
-        let a = Obj(g_simple_action_new(c(name).as_ptr(), NULL));
+        let a = Obj::own(g_simple_action_new(c(name).as_ptr(), NULL));
         let act: Act = Rc::new(act);
-        connect(a.0, "activate", run1 as *const (), Rc::new(move |_| {
+        connect(a.ptr(), "activate", run1 as *const (), Rc::new(move |_| {
             let act = act.clone();
             super::after(0.05, move || with(move |b| act(b)));
         }));
-        g_action_map_add_action(app, a.0);
+        g_action_map_add_action(app, a.ptr());
     }
 }
 
@@ -364,15 +364,15 @@ pub fn menu_model(sections: &[&[(&str, &str, &str)]]) -> P {
     unsafe {
         let model = g_menu_new();
         for items in sections {
-            let section = Obj(g_menu_new());
+            let section = Obj::own(g_menu_new());
             for (words, action, key) in *items {
-                let item = Obj(g_menu_item_new(c(words).as_ptr(), c(action).as_ptr()));
+                let item = Obj::own(g_menu_item_new(c(words).as_ptr(), c(action).as_ptr()));
                 if !key.is_empty() {
-                    g_menu_item_set_attribute_value(item.0, c"accel".as_ptr(), g_variant_new_string(c(key).as_ptr()));
+                    g_menu_item_set_attribute_value(item.ptr(), c"accel".as_ptr(), g_variant_new_string(c(key).as_ptr()));
                 }
-                g_menu_append_item(section.0, item.0);
+                g_menu_append_item(section.ptr(), item.ptr());
             }
-            g_menu_append_section(model, NONE, section.0);
+            g_menu_append_section(model, NONE, section.ptr());
         }
         model
     }
@@ -421,7 +421,7 @@ pub fn choose_file(b: &Browser, title: &str, kind: &str, endings: &[&str], f: im
             take_error(err); // Changed their mind.
             return;
         };
-        let path = take_text(g_file_get_path(file.0));
+        let path = take_text(g_file_get_path(file.ptr()));
         match std::fs::read(&path) {
             Ok(bytes) => with(move |b| f(b, String::from_utf8_lossy(&bytes).into_owned())),
             Err(e) => with(move |b| toast(b, &format!("That file couldn’t be read: {e}"))),
@@ -429,16 +429,16 @@ pub fn choose_file(b: &Browser, title: &str, kind: &str, endings: &[&str], f: im
     }
     let f: Chosen = Box::new(f);
     unsafe {
-        let d = Obj(gtk_file_dialog_new());
-        gtk_file_dialog_set_title(d.0, c(title).as_ptr());
-        let filter = Obj(gtk_file_filter_new());
-        gtk_file_filter_set_name(filter.0, c(kind).as_ptr());
+        let d = Obj::own(gtk_file_dialog_new());
+        gtk_file_dialog_set_title(d.ptr(), c(title).as_ptr());
+        let filter = Obj::own(gtk_file_filter_new());
+        gtk_file_filter_set_name(filter.ptr(), c(kind).as_ptr());
         for e in endings {
-            gtk_file_filter_add_suffix(filter.0, c(e).as_ptr());
+            gtk_file_filter_add_suffix(filter.ptr(), c(e).as_ptr());
         }
-        let filters = Obj(g_list_store_new(gtk_file_filter_get_type()));
-        g_list_store_append(filters.0, filter.0);
-        gtk_file_dialog_set_filters(d.0, filters.0);
-        gtk_file_dialog_open(d.0, b.window, NULL, chosen, Box::into_raw(Box::new(f)) as P);
+        let filters = Obj::own(g_list_store_new(gtk_file_filter_get_type()));
+        g_list_store_append(filters.ptr(), filter.ptr());
+        gtk_file_dialog_set_filters(d.ptr(), filters.ptr());
+        gtk_file_dialog_open(d.ptr(), b.window, NULL, chosen, Box::into_raw(Box::new(f)) as P);
     }
 }

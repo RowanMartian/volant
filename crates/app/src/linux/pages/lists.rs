@@ -453,8 +453,8 @@ impl Clock {
             if source.is_null() || g_settings_schema_source_lookup(source, id, 1).is_null() {
                 false
             } else {
-                let s = Obj(g_settings_new(id));
-                take_text(g_settings_get_string(s.0, c"clock-format".as_ptr())) == "12h"
+                let s = Obj::own(g_settings_new(id));
+                take_text(g_settings_get_string(s.ptr(), c"clock-format".as_ptr())) == "12h"
             }
         };
         Self { twelve }

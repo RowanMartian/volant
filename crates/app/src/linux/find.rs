@@ -44,7 +44,7 @@ unsafe extern "C" fn entered(_: P, _: P) {
 }
 fn finder(b: &Browser) -> Option<P> {
     let w = b.tabs.active.and_then(|id| b.webs.get(&id))?;
-    Some(unsafe { webkit_web_view_get_find_controller(w.view.0) })
+    Some(unsafe { webkit_web_view_get_find_controller(w.view.ptr()) })
 }
 
 fn search(b: &mut Browser) {

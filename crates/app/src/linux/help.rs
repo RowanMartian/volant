@@ -55,8 +55,8 @@ pub fn shortcuts(b: &mut Browser) {
     xml += "</object></child></object></interface>";
     let window = b.window;
     later(move || unsafe {
-        let builder = Obj(gtk_builder_new_from_string(c(&xml).as_ptr(), -1));
-        let keys = gtk_builder_get_object(builder.0, c"keys".as_ptr());
+        let builder = Obj::own(gtk_builder_new_from_string(c(&xml).as_ptr(), -1));
+        let keys = gtk_builder_get_object(builder.ptr(), c"keys".as_ptr());
         gtk_window_set_transient_for(keys, window);
         gtk_window_present(keys);
     });

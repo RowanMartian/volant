@@ -112,7 +112,7 @@ impl Home {
             let small = ui::SiteIcon::new(24);
             class(small.root, "big");
             let found = big_icon(b, &url);
-            small.put(&host, found.as_ref().map(|f| f.0 .0));
+            small.put(&host, found.as_ref().map(|f| f.0 .ptr()));
             unsafe {
                 adw_action_row_add_prefix(r, small.root);
                 adw_action_row_add_prefix(r, icon("list-drag-handle", 16));
@@ -148,8 +148,8 @@ impl Home {
         unsafe {
             let drag = gtk_drag_source_new();
             g_object_set(drag, c"actions".as_ptr(), MOVE, NONE);
-            let what = Obj(gdk_content_provider_new_typed(INT, i as c_int));
-            gtk_drag_source_set_content(drag, what.0);
+            let what = Obj::own(gdk_content_provider_new_typed(INT, i as c_int));
+            gtk_drag_source_set_content(drag, what.ptr());
             gtk_widget_add_controller(r, drag);
             let drop = gtk_drop_target_new(INT, MOVE);
             let data: Box<Drop> = Box::new((Rc::downgrade(self), i));
@@ -233,7 +233,7 @@ impl Sky {
 fn big_icon(b: &Browser, url: &str) -> Option<(Obj, c_int)> {
     let host = omnibox::host(url);
     if let Some(t) = favicons::serve(b, &host.to_ascii_lowercase()).and_then(|(_, bytes)| ui::picture(&bytes)) {
-        let px = if fills_tile(&t) { TILE } else { unsafe { gdk_texture_get_width(t.0) }.clamp(16, 32) };
+        let px = if fills_tile(&t) { TILE } else { unsafe { gdk_texture_get_width(t.ptr()) }.clamp(16, 32) };
         return Some((t, px));
     }
     b.icons.get(host).map(|i| (i.clone(), 24))
@@ -243,13 +243,13 @@ fn big_icon(b: &Browser, url: &str) -> Option<(Obj, c_int)> {
 /// anything else sits inside it. (A white one would vanish on a light page.)
 fn fills_tile(t: &Obj) -> bool {
     unsafe {
-        let (w, h) = (gdk_texture_get_width(t.0), gdk_texture_get_height(t.0));
+        let (w, h) = (gdk_texture_get_width(t.ptr()), gdk_texture_get_height(t.ptr()));
         if !(100..=2048).contains(&w) || (w - h).abs() > 2 {
             return false;
         }
         let (w, h) = (w as usize, h as usize);
         let mut px = vec![0u8; w * h * 4];
-        gdk_texture_download(t.0, px.as_mut_ptr(), w * 4);
+        gdk_texture_download(t.ptr(), px.as_mut_ptr(), w * 4);
         let inset = w / 24;
         let at = |x: usize, y: usize| &px[(y * w + x) * 4..][..4];
         let corners = [at(inset, inset), at(w - 1 - inset, inset), at(inset, h - 1 - inset), at(w - 1 - inset, h - 1 - inset)];
@@ -266,7 +266,7 @@ fn favorite(b: &Browser, url: &str, title: &str) -> P {
     if let Some((_, px)) = &found {
         i.size(*px);
     }
-    i.put(&host, found.as_ref().map(|f| f.0 .0));
+    i.put(&host, found.as_ref().map(|f| f.0 .ptr()));
     class(i.root, "tile");
     let name = label(if title.is_empty() { &host } else { title });
     class(name, "caption");

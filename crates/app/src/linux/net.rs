@@ -17,21 +17,21 @@ unsafe extern "C" fn header(name: Str, value: Str, out: P) {
 pub fn get(url: &str, opts: &Options) -> Result<Response, String> {
     let until = std::time::Instant::now() + opts.deadline;
     unsafe {
-        let session = Obj(soup_session_new());
-        soup_session_set_timeout(session.0, 20);
-        soup_session_set_user_agent(session.0, c(&opts.user_agent).as_ptr());
+        let session = Obj::own(soup_session_new());
+        soup_session_set_timeout(session.ptr(), 20);
+        soup_session_set_user_agent(session.ptr(), c(&opts.user_agent).as_ptr());
         let msg = Obj::take(soup_message_new(c"GET".as_ptr(), c(url).as_ptr())).ok_or("not an address")?;
         for (k, v) in &opts.headers {
-            soup_message_headers_append(soup_message_get_request_headers(msg.0), c(k).as_ptr(), c(v).as_ptr());
+            soup_message_headers_append(soup_message_get_request_headers(msg.ptr()), c(k).as_ptr(), c(v).as_ptr());
         }
         let mut err = std::ptr::null_mut();
-        let Some(stream) = Obj::take(soup_session_send(session.0, msg.0, NULL, &mut err)) else {
+        let Some(stream) = Obj::take(soup_session_send(session.ptr(), msg.ptr(), NULL, &mut err)) else {
             return Err(take_error(err).2);
         };
         let mut body = Vec::new();
         let mut buf = vec![0u8; 64 << 10];
         loop {
-            match g_input_stream_read(stream.0, buf.as_mut_ptr(), buf.len(), NULL, &mut err) {
+            match g_input_stream_read(stream.ptr(), buf.as_mut_ptr(), buf.len(), NULL, &mut err) {
                 0 => break,
                 n if n < 0 => return Err(take_error(err).2),
                 n => body.extend_from_slice(&buf[..n as usize]),
@@ -44,8 +44,8 @@ pub fn get(url: &str, opts: &Options) -> Result<Response, String> {
             }
         }
         let mut headers: Vec<(String, String)> = Vec::new();
-        soup_message_headers_foreach(soup_message_get_response_headers(msg.0), header, &mut headers as *mut _ as P);
-        Ok(Response { status: soup_message_get_status(msg.0) as u16, headers, body, url: url.to_string() })
+        soup_message_headers_foreach(soup_message_get_response_headers(msg.ptr()), header, &mut headers as *mut _ as P);
+        Ok(Response { status: soup_message_get_status(msg.ptr()) as u16, headers, body, url: url.to_string() })
     }
 }
 

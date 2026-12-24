@@ -44,7 +44,7 @@ pub struct State {
 impl State {
     pub fn new(paths: &Paths) -> Self {
         let dir = c(&paths.data.join("ublock/compiled").to_string_lossy());
-        Self { shield: Shield::default(), store: Obj(unsafe { webkit_user_content_filter_store_new(dir.as_ptr()) }), lists: Vec::new(), embeds: None, release: None }
+        Self { shield: Shield::default(), store: Obj::own(unsafe { webkit_user_content_filter_store_new(dir.as_ptr()) }), lists: Vec::new(), embeds: None, release: None }
     }
 }
 
@@ -92,7 +92,7 @@ pub fn init(b: &mut Browser) {
     unsafe {
         let rules = canard::embeds::rules();
         let source = g_bytes_new(rules.as_ptr(), rules.len());
-        webkit_user_content_filter_store_save(b.blocking.store.0, c(canard::embeds::NAME).as_ptr(), source, NULL, answered, slot(0));
+        webkit_user_content_filter_store_save(b.blocking.store.ptr(), c(canard::embeds::NAME).as_ptr(), source, NULL, answered, slot(0));
         g_bytes_unref(source);
     }
 }
@@ -150,7 +150,7 @@ fn look_up(b: &mut Browser, names: Vec<String>) {
         })
     });
     for (i, name) in names.iter().enumerate() {
-        unsafe { webkit_user_content_filter_store_load(b.blocking.store.0, c(name).as_ptr(), NULL, answered, slot(i)) };
+        unsafe { webkit_user_content_filter_store_load(b.blocking.store.ptr(), c(name).as_ptr(), NULL, answered, slot(i)) };
     }
 }
 
@@ -172,7 +172,7 @@ fn compile(b: &mut Browser, lists: Vec<(String, String)>) {
     for (i, (name, rules)) in lists.iter().enumerate() {
         unsafe {
             let source = g_bytes_new(rules.as_ptr(), rules.len());
-            webkit_user_content_filter_store_save(b.blocking.store.0, c(name).as_ptr(), source, NULL, answered, slot(i));
+            webkit_user_content_filter_store_save(b.blocking.store.ptr(), c(name).as_ptr(), source, NULL, answered, slot(i));
             g_bytes_unref(source);
         }
     }
@@ -198,7 +198,7 @@ fn clean_up(b: &Browser, keep: Vec<String>) {
         }
         g_free(ids as P);
     }
-    unsafe { webkit_user_content_filter_store_fetch_identifiers(b.blocking.store.0, NULL, names, Box::into_raw(Box::new(keep)) as P) };
+    unsafe { webkit_user_content_filter_store_fetch_identifiers(b.blocking.store.ptr(), NULL, names, Box::into_raw(Box::new(keep)) as P) };
 }
 
 /// Gives every open tab these lists (or none, if its site is trusted).
@@ -209,7 +209,7 @@ fn install(b: &mut Browser, lists: Vec<Filter>) {
 
 fn apply_to_all_tabs(b: &Browser) {
     for w in b.webs.values() {
-        set_lists(b, w.ucm.0, site_on(b, &w.host));
+        set_lists(b, w.ucm.ptr(), site_on(b, &w.host));
     }
 }
 
@@ -244,7 +244,7 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
     let Some(w) = b.webs.get_mut(&id) else { return };
     w.host = host;
     w.prepared = url.to_string();
-    let (view, ucm) = (w.view.0, w.ucm.0);
+    let (view, ucm) = (w.view.ptr(), w.ucm.ptr());
     let storage = w.storage.as_ref().filter(|(origin, _)| site_of(&format!("{origin}/")) == w.host).map(|(origin, kept)| canard::Script {
         source: canard::sleep::storage_js(origin, kept),
         world: World::Own,
@@ -268,14 +268,14 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
             webkit_user_content_manager_add_script(ucm, script);
             webkit_user_script_unref(script);
         }
-        webkit_web_view_set_settings(view, if page.javascript { b.engine.settings.0 } else { b.engine.no_js.0 });
+        webkit_web_view_set_settings(view, if page.javascript { b.engine.settings.ptr() } else { b.engine.no_js.ptr() });
     }
 }
 
 /// The person switched Canard's speed-ups on or off.
 pub fn apply_switches(b: &Browser) {
     for s in [&b.engine.settings, &b.engine.no_js] {
-        set_switches(s.0, b.settings.canard);
+        set_switches(s.ptr(), b.settings.canard);
     }
 }
 
@@ -306,23 +306,23 @@ unsafe extern "C" fn release_said(ucm: P, value: P, _: P) {
 fn load_release(b: &mut Browser, version: &str) {
     let (html, base) = ubo::page(version);
     let (view, ucm) = unsafe {
-        let ucm = Obj(webkit_user_content_manager_new());
-        on(ucm.0, &format!("script-message-received::{}", ubo::HANDLER), release_said as *const (), 0);
-        webkit_user_content_manager_register_script_message_handler(ucm.0, c(ubo::HANDLER).as_ptr(), NONE);
-        let session = Obj(webkit_network_session_new_ephemeral());
-        let view = g_object_new(webkit_web_view_get_type(), c"network-session".as_ptr(), session.0, c"user-content-manager".as_ptr(), ucm.0, NONE);
+        let ucm = Obj::own(webkit_user_content_manager_new());
+        on(ucm.ptr(), &format!("script-message-received::{}", ubo::HANDLER), release_said as *const (), 0);
+        webkit_user_content_manager_register_script_message_handler(ucm.ptr(), c(ubo::HANDLER).as_ptr(), NONE);
+        let session = Obj::own(webkit_network_session_new_ephemeral());
+        let view = g_object_new(webkit_web_view_get_type(), c"network-session".as_ptr(), session.ptr(), c"user-content-manager".as_ptr(), ucm.ptr(), NONE);
         let view = Obj::keep(view);
-        webkit_web_view_load_alternate_html(view.0, c(&html).as_ptr(), c(&base).as_ptr(), c(&base).as_ptr());
+        webkit_web_view_load_alternate_html(view.ptr(), c(&html).as_ptr(), c(&base).as_ptr(), c(&base).as_ptr());
         (view, ucm)
     };
-    let from = ucm.0 as usize;
+    let from = ucm.ptr() as usize;
     b.blocking.release = Some((view, ucm));
     super::after(ubo::TIMEOUT_SECS, move || with(move |b| release_answered(b, from, "")));
 }
 
 /// The hidden view's answer (`""` once it has had long enough). `from`: its content manager.
 fn release_answered(b: &mut Browser, from: usize, answer: &str) {
-    if b.blocking.release.as_ref().map(|r| r.1 .0 as usize) != Some(from) {
+    if b.blocking.release.as_ref().map(|r| r.1 .ptr() as usize) != Some(from) {
         return;
     }
     // Not dropped here: this can be running inside one of its own signals.

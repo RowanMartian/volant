@@ -64,9 +64,9 @@ impl Engine {
         unsafe {
             webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), c"volant".as_ptr(), serve, NULL, NULL);
             let settings = |markup: c_int| {
-                let s = Obj(webkit_settings_new());
-                g_object_set(s.0, c"enable-developer-extras".as_ptr(), 1 as c_int, c"enable-javascript-markup".as_ptr(), markup, NONE);
-                blocking::set_switches(s.0, canard);
+                let s = Obj::own(webkit_settings_new());
+                g_object_set(s.ptr(), c"enable-developer-extras".as_ptr(), 1 as c_int, c"enable-javascript-markup".as_ptr(), markup, NONE);
+                blocking::set_switches(s.ptr(), canard);
                 s
             };
             let (with_js, no_js) = (settings(1), settings(0));
@@ -86,19 +86,19 @@ pub fn session(b: &mut Browser, space: SpaceId) -> P {
     b.engine.sessions.entry(space).or_insert_with(|| unsafe {
         let path = |p: PathBuf| c(&p.to_string_lossy());
         let session = if space == PRIVATE {
-            Obj(webkit_network_session_new_ephemeral())
+            Obj::own(webkit_network_session_new_ephemeral())
         } else {
             let (data, cache) = folders(paths, space);
             let _ = std::fs::create_dir_all(&data);
-            let s = Obj(webkit_network_session_new(path(data.join("web")).as_ptr(), path(cache.join("web")).as_ptr()));
-            webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(s.0), path(data.join("cookies.sqlite")).as_ptr(), 1);
+            let s = Obj::own(webkit_network_session_new(path(data.join("web")).as_ptr(), path(cache.join("web")).as_ptr()));
+            webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(s.ptr()), path(data.join("cookies.sqlite")).as_ptr(), 1);
             s
         };
-        webkit_network_session_set_itp_enabled(session.0, 1);
-        webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session.0), 1);
-        on(session.0, "download-started", download_started as *const (), 0);
+        webkit_network_session_set_itp_enabled(session.ptr(), 1);
+        webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session.ptr()), 1);
+        on(session.ptr(), "download-started", download_started as *const (), 0);
         session
-    }).0
+    }).ptr()
 }
 
 /// Whether tabs can have sign-ins of their own here.
@@ -129,20 +129,20 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
     let space = b.tabs.get(id).map_or(b.tabs.space(), |t| t.space);
     let session = session(b, space);
     unsafe {
-        let ucm = Obj(webkit_user_content_manager_new());
-        on(ucm.0, "script-message-received::volant", message as *const (), id);
-        on(ucm.0, "script-message-received::volantPicker", picked as *const (), id);
-        webkit_user_content_manager_register_script_message_handler(ucm.0, c"volantPicker".as_ptr(), NONE);
+        let ucm = Obj::own(webkit_user_content_manager_new());
+        on(ucm.ptr(), "script-message-received::volant", message as *const (), id);
+        on(ucm.ptr(), "script-message-received::volantPicker", picked as *const (), id);
+        webkit_user_content_manager_register_script_message_handler(ucm.ptr(), c"volantPicker".as_ptr(), NONE);
         // Only in Canard's own world: the page can't speak to it, or see it.
         let handler = c(canard::logins::HANDLER);
-        on(ucm.0, &format!("script-message-received::{}", canard::logins::HANDLER), login_said as *const (), id);
-        webkit_user_content_manager_register_script_message_handler(ucm.0, handler.as_ptr(), c"canard".as_ptr());
+        on(ucm.ptr(), &format!("script-message-received::{}", canard::logins::HANDLER), login_said as *const (), id);
+        webkit_user_content_manager_register_script_message_handler(ucm.ptr(), handler.as_ptr(), c"canard".as_ptr());
         let ty = webkit_web_view_get_type();
         let (content, settings) = (c"user-content-manager".as_ptr(), c"settings".as_ptr());
         let view = match opener {
             // A popup shares its opener's session (and process: they can talk).
-            Some(o) => g_object_new(ty, c"related-view".as_ptr(), o, content, ucm.0, settings, b.engine.settings.0, NONE),
-            None => g_object_new(ty, c"network-session".as_ptr(), session, content, ucm.0, settings, b.engine.settings.0, NONE),
+            Some(o) => g_object_new(ty, c"related-view".as_ptr(), o, content, ucm.ptr(), settings, b.engine.settings.ptr(), NONE),
+            None => g_object_new(ty, c"network-session".as_ptr(), session, content, ucm.ptr(), settings, b.engine.settings.ptr(), NONE),
         };
         let view = Obj::keep(view);
         for (signal, f) in [
@@ -161,26 +161,26 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
             ("notify::estimated-load-progress", progressed as *const ()),
             ("notify::is-loading", progressed as *const ()),
         ] {
-            on(view.0, signal, f, id);
+            on(view.ptr(), signal, f, id);
         }
-        let finder = webkit_web_view_get_find_controller(view.0);
+        let finder = webkit_web_view_get_find_controller(view.ptr());
         on(finder, "found-text", find::found as *const (), 0);
         on(finder, "failed-to-find-text", find::not_found as *const (), 0);
-        paint_background(b, view.0);
-        gtk_widget_set_hexpand(view.0, 1);
-        gtk_widget_set_vexpand(view.0, 1);
-        gtk_stack_add_child(b.ui.stack, view.0);
+        paint_background(b, view.ptr());
+        gtk_widget_set_hexpand(view.ptr(), 1);
+        gtk_widget_set_vexpand(view.ptr(), 1);
+        gtk_stack_add_child(b.ui.stack, view.ptr());
         // GTK only gives a size to what it shows, and a page in the background
         // should be laid out as it will be seen.
         let (w, h) = (gtk_widget_get_width(b.ui.stage), gtk_widget_get_height(b.ui.stage));
         if w > 0 && h > 0 {
             let mut least = 0;
-            gtk_widget_measure(view.0, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-            gtk_widget_size_allocate(view.0, &[0, 0, w, h], -1);
+            gtk_widget_measure(view.ptr(), 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            gtk_widget_size_allocate(view.ptr(), &[0, 0, w, h], -1);
         }
-        let p = view.0;
+        let p = view.ptr();
         b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None, page: None, failed: None, shares: opener.is_some() });
-        if let Some(w) = b.webs.values_mut().find(|w| Some(w.view.0) == opener) {
+        if let Some(w) = b.webs.values_mut().find(|w| Some(w.view.ptr()) == opener) {
             w.shares = true;
         }
         p
@@ -203,7 +203,7 @@ pub fn open_behind(b: &mut Browser, id: TabId, url: &str, state: &[u8]) {
 /// A page made ahead became a tab: it can be heard, and it's been visited.
 pub fn shown(b: &mut Browser, id: TabId) {
     let Some(w) = b.webs.get_mut(&id) else { return };
-    unsafe { webkit_web_view_set_is_muted(w.view.0, 0) };
+    unsafe { webkit_web_view_set_is_muted(w.view.ptr(), 0) };
     let url = uri(w);
     if url.starts_with("http") {
         w.recorded = url.clone();
@@ -217,7 +217,7 @@ pub fn shown(b: &mut Browser, id: TabId) {
 /// The engine's record of a view's pages: where each was, and what was typed in it.
 pub fn state(w: &WebTab) -> Vec<u8> {
     unsafe {
-        let state = webkit_web_view_get_session_state(w.view.0);
+        let state = webkit_web_view_get_session_state(w.view.ptr());
         if state.is_null() {
             return Vec::new();
         }
@@ -253,7 +253,7 @@ pub fn wake(b: &mut Browser, id: TabId, kept: &Kept, instead: Option<&str>) {
     // Coming back to it isn't another visit.
     w.recorded = kept.url.clone();
     w.storage = (!kept.storage.is_empty()).then(|| (kept.origin.clone(), kept.storage.clone()));
-    let view = w.view.0;
+    let view = w.view.ptr();
     restore(view, &kept.state);
     let item = unsafe { webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view)) };
     match instead {
@@ -273,17 +273,17 @@ pub fn picture(b: &Browser, id: TabId, done: impl FnOnce(Option<Picture>) + 'sta
             return done(None);
         };
         let size = (gtk_widget_get_width(view).max(0) as u32, gtk_widget_get_height(view).max(0) as u32);
-        let jpeg = Obj::take(gdk_pixbuf_get_from_texture(texture.0)).and_then(|p| jpeg(&p));
+        let jpeg = Obj::take(gdk_pixbuf_get_from_texture(texture.ptr())).and_then(|p| jpeg(&p));
         done(jpeg.map(|jpeg| Picture { jpeg, size }));
     }
     let Some(w) = b.webs.get(&id).filter(|w| w.page.is_none()) else { return done(None) };
     let done: Done = Box::new(done);
-    unsafe { webkit_web_view_get_snapshot(w.view.0, 0, 0, NULL, taken, Box::into_raw(Box::new(done)) as P) };
+    unsafe { webkit_web_view_get_snapshot(w.view.ptr(), 0, 0, NULL, taken, Box::into_raw(Box::new(done)) as P) };
 }
 
 unsafe fn jpeg(pixbuf: &Obj) -> Option<Vec<u8>> {
     let (mut data, mut len, mut err) = (std::ptr::null_mut(), 0, std::ptr::null_mut());
-    if gdk_pixbuf_save_to_buffer(pixbuf.0, &mut data, &mut len, c"jpeg".as_ptr(), &mut err, c"quality".as_ptr(), c"80".as_ptr(), NONE) == 0 {
+    if gdk_pixbuf_save_to_buffer(pixbuf.ptr(), &mut data, &mut len, c"jpeg".as_ptr(), &mut err, c"quality".as_ptr(), c"80".as_ptr(), NONE) == 0 {
         take_error(err);
         return None;
     }
@@ -300,15 +300,15 @@ pub fn release(b: &mut Browser, id: TabId) {
             unsafe { gtk_stack_remove(b.ui.stack, page.root()) };
         }
         unsafe {
-            webkit_web_view_stop_loading(t.view.0);
-            gtk_stack_remove(b.ui.stack, t.view.0);
+            webkit_web_view_stop_loading(t.view.ptr());
+            gtk_stack_remove(b.ui.stack, t.view.ptr());
         }
         // WebKit would keep the page's process for half an hour, in case another
         // page of the site is opened. The memory's worth more. (A moment later,
         // so what the page last saved or sent is on its way.)
         super::after(0.5, move || {
             if !t.shares {
-                unsafe { webkit_web_view_terminate_web_process(t.view.0) };
+                unsafe { webkit_web_view_terminate_web_process(t.view.ptr()) };
             }
             drop(t);
         });
@@ -328,7 +328,7 @@ pub fn paint_background(b: &Browser, view: P) {
 pub fn load(b: &mut Browser, id: TabId, url: &str) {
     let url = canard::links::cleaned(&b.settings, url);
     if let Some(w) = b.webs.get_mut(&id) {
-        unsafe { webkit_web_view_load_uri(w.view.0, c(&url).as_ptr()) };
+        unsafe { webkit_web_view_load_uri(w.view.ptr(), c(&url).as_ptr()) };
         w.sent = url;
     }
 }
@@ -338,20 +338,20 @@ pub fn load_page(b: &mut Browser, id: TabId, html: &str, url: &str) {
     if let Some(w) = b.webs.get_mut(&id) {
         w.sent = url.to_string();
         // What's still loading isn't wanted any more.
-        unsafe { webkit_web_view_stop_loading(w.view.0) };
+        unsafe { webkit_web_view_stop_loading(w.view.ptr()) };
         // (Loaded any other way, it'd have no place of its own to go back from.)
-        unsafe { webkit_web_view_load_alternate_html(w.view.0, c(html).as_ptr(), c(url).as_ptr(), c(url).as_ptr()) };
+        unsafe { webkit_web_view_load_alternate_html(w.view.ptr(), c(html).as_ptr(), c(url).as_ptr(), c(url).as_ptr()) };
     }
 }
 
 pub fn is_loading(w: &WebTab) -> bool {
-    unsafe { webkit_web_view_is_loading(w.view.0) != 0 }
+    unsafe { webkit_web_view_is_loading(w.view.ptr()) != 0 }
 }
 
 /// Whether it's using the camera, microphone or screen, or can be heard, or
 /// holds something that was typed and not saved.
 pub fn is_capturing(w: &WebTab) -> bool {
-    let v = w.view.0;
+    let v = w.view.ptr();
     unsafe {
         w.page.as_ref().is_some_and(|p| p.unsaved())
             || webkit_web_view_get_camera_capture_state(v) != 0
@@ -362,16 +362,16 @@ pub fn is_capturing(w: &WebTab) -> bool {
 }
 
 pub fn title(w: &WebTab) -> String {
-    unsafe { text(webkit_web_view_get_title(w.view.0)) }
+    unsafe { text(webkit_web_view_get_title(w.view.ptr())) }
 }
 
 pub fn uri(w: &WebTab) -> String {
-    unsafe { text(webkit_web_view_get_uri(w.view.0)) }
+    unsafe { text(webkit_web_view_get_uri(w.view.ptr())) }
 }
 
 /// Runs a script in a tab's page, for its effect.
 pub fn eval(w: &WebTab, js: &str) {
-    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, NONE, NONE, NULL, None, NULL) };
+    unsafe { webkit_web_view_evaluate_javascript(w.view.ptr(), c(js).as_ptr(), -1, NONE, NONE, NULL, None, NULL) };
 }
 
 /// Runs a script in a tab's page and hands on what it gave, as text.
@@ -393,15 +393,15 @@ fn ask_in(w: &WebTab, js: &str, world: Str, done: impl FnOnce(Option<String>) + 
         if value.is_none() {
             take_error(err);
         }
-        done(value.map(|v| take_text(jsc_value_to_string(v.0))));
+        done(value.map(|v| take_text(jsc_value_to_string(v.ptr()))));
     }
     let done: Done = Box::new(done);
     let data = Box::into_raw(Box::new(done)) as P;
-    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, world, NONE, NULL, Some(ready), data) };
+    unsafe { webkit_web_view_evaluate_javascript(w.view.ptr(), c(js).as_ptr(), -1, world, NONE, NULL, Some(ready), data) };
 }
 
 pub fn reload(w: &WebTab) {
-    unsafe { webkit_web_view_reload(w.view.0) };
+    unsafe { webkit_web_view_reload(w.view.ptr()) };
 }
 
 fn id_of(data: P) -> TabId {
@@ -426,14 +426,14 @@ unsafe extern "C" fn serve(req: P, _: P) {
     let view = webkit_uri_scheme_request_get_web_view(req);
     // Volant's pages are for Volant: a website can't show or probe them.
     let ours = view.is_null() || text(webkit_web_view_get_uri(view)).starts_with("volant:");
-    let req = Obj(g_object_ref(req));
+    let req = Obj::own(g_object_ref(req));
     with(move |b| {
         let (mime, body) = if ours { pages::serve(b, &url) } else { ("text/plain", String::new()) };
         unsafe {
             let bytes = g_bytes_new(body.as_ptr(), body.len());
-            let stream = Obj(g_memory_input_stream_new_from_bytes(bytes));
+            let stream = Obj::own(g_memory_input_stream_new_from_bytes(bytes));
             g_bytes_unref(bytes);
-            webkit_uri_scheme_request_finish(req.0, stream.0, body.len() as i64, c(mime).as_ptr());
+            webkit_uri_scheme_request_finish(req.ptr(), stream.ptr(), body.len() as i64, c(mime).as_ptr());
         }
     });
 }
@@ -465,7 +465,7 @@ unsafe extern "C" fn picked(_ucm: P, value: P, _: P) {
 // ---------------------------------------------------------------- where a tab may go
 
 unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_int {
-    let d = Obj(g_object_ref(decision));
+    let d = Obj::own(g_object_ref(decision));
     match kind {
         0 => {
             let action = webkit_navigation_policy_decision_get_navigation_action(decision);
@@ -483,7 +483,7 @@ unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_in
             let id = id_of(data);
             with(move |b| unsafe {
                 if !navigate(b, id, &go) {
-                    return webkit_policy_decision_ignore(d.0);
+                    return webkit_policy_decision_ignore(d.ptr());
                 }
                 // The filters have to be there before the page is asked for. WebKitGTK
                 // doesn't say if this is the page or a frame in it; these are the page.
@@ -491,7 +491,7 @@ unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_in
                 if !go.other || b.webs.get(&id).is_some_and(|w| w.sent == go.url) {
                     blocking::prepare(b, id, &go.url);
                 }
-                webkit_policy_decision_use(d.0)
+                webkit_policy_decision_use(d.ptr())
             });
         }
         2 => {
@@ -515,7 +515,7 @@ unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_in
                 if main && b.webs.get(&id).is_some_and(|w| w.host != blocking::site_of(&url)) {
                     blocking::prepare(b, id, &url);
                 }
-                webkit_policy_decision_use(d.0);
+                webkit_policy_decision_use(d.ptr());
             });
         }
         _ => return 0,
@@ -573,7 +573,7 @@ unsafe extern "C" fn load_changed(view: P, event: c_int, data: P) {
             pages::arrived(b, id);
             if let Some(w) = b.webs.get_mut(&id) {
                 w.storage = None;
-                let view = w.view.0;
+                let view = w.view.ptr();
                 paint_background(b, view);
             }
             logins::gone(b, id);
@@ -649,10 +649,10 @@ unsafe extern "C" fn permission(view: P, request: P, data: P) -> c_int {
         _ => return 0,
     };
     let host = omnibox::host(&text(webkit_web_view_get_uri(view))).to_string();
-    let request = Obj(g_object_ref(request));
+    let request = Obj::own(g_object_ref(request));
     with(move |b| {
         ui::question(b, &format!("{host} wants to {what}"), &["Don’t Allow", "Allow"], move |_, answer| unsafe {
-            if answer == 1 { webkit_permission_request_allow(request.0) } else { webkit_permission_request_deny(request.0) }
+            if answer == 1 { webkit_permission_request_allow(request.ptr()) } else { webkit_permission_request_deny(request.ptr()) }
         })
     });
     1
@@ -685,7 +685,7 @@ unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
         }
         let url = canard::links::cleaned(&b.settings, &url);
         let new = std::mem::replace(&mut w.recorded, url.clone()) != url;
-        let title = unsafe { text(webkit_web_view_get_title(w.view.0)) };
+        let title = unsafe { text(webkit_web_view_get_title(w.view.ptr())) };
         if let Some(tab) = b.tabs.get_mut(id).filter(|t| t.url != url) {
             tab.url = url.clone();
             super::mark_dirty(b);
@@ -728,7 +728,7 @@ unsafe extern "C" fn icon_changed(view: P, _: P, data: P) {
     if icon.is_null() || host.is_empty() {
         return;
     }
-    let icon = Obj(g_object_ref(icon));
+    let icon = Obj::own(g_object_ref(icon));
     for_tab(data, move |b, _| {
         have_icon(b, &host, icon);
     });
@@ -763,7 +763,7 @@ pub fn look_for_icon(b: &Browser, url: &str) {
         return;
     }
     unsafe {
-        let db = webkit_website_data_manager_get_favicon_database(webkit_network_session_get_website_data_manager(session.0));
+        let db = webkit_website_data_manager_get_favicon_database(webkit_network_session_get_website_data_manager(session.ptr()));
         if !db.is_null() {
             let host = Box::new(omnibox::host(url).to_string());
             webkit_favicon_database_get_favicon(db, c(url).as_ptr(), NULL, found, Box::into_raw(host) as P);
@@ -787,17 +787,17 @@ unsafe extern "C" fn download_started(_session: P, download: P, _: P) {
     on(download, "notify::estimated-progress", download_progressed as *const (), 0);
     on(download, "finished", download_finished as *const (), 0);
     on(download, "failed", download_failed as *const (), 0);
-    let obj = Obj(g_object_ref(download));
+    let obj = Obj::own(g_object_ref(download));
     with(move |b| b.downloads.push(Download { obj, name: "file".into(), path: PathBuf::new(), done: false, failed: false, finished_at: 0 }));
 }
 
 unsafe extern "C" fn destination(download: P, suggested: *const c_char, _: P) -> c_int {
     let name = files::safe_name(&text(suggested));
-    let d = Obj(g_object_ref(download));
+    let d = Obj::own(g_object_ref(download));
     with(move |b| {
         let _ = std::fs::create_dir_all(&b.paths.downloads);
         let path = files::unique_path(&b.paths.downloads, &name);
-        unsafe { webkit_download_set_destination(d.0, c(&path.to_string_lossy()).as_ptr()) };
+        unsafe { webkit_download_set_destination(d.ptr(), c(&path.to_string_lossy()).as_ptr()) };
         if let Some(d) = b.downloads.iter_mut().find(|x| x.obj == d) {
             d.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             d.path = path;
@@ -813,7 +813,7 @@ unsafe extern "C" fn download_progressed(_d: P, _: P, _: P) {
 
 fn download_over(download: P, failed: bool) {
     with(move |b| {
-        if let Some(d) = b.downloads.iter_mut().find(|d| d.obj.0 == download) {
+        if let Some(d) = b.downloads.iter_mut().find(|d| d.obj.ptr() == download) {
             // "finished" also follows "failed".
             d.failed |= failed;
             d.done = !d.failed;

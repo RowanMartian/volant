@@ -25,7 +25,7 @@ fn desktop_file() -> String {
 
 /// Is Volant the app that opens web links?
 pub fn is_default() -> bool {
-    unsafe { Obj::take(g_app_info_get_default_for_uri_scheme(c"https".as_ptr())).is_some_and(|i| text(g_app_info_get_id(i.0)) == desktop_file()) }
+    unsafe { Obj::take(g_app_info_get_default_for_uri_scheme(c"https".as_ptr())).is_some_and(|i| text(g_app_info_get_id(i.ptr())) == desktop_file()) }
 }
 
 pub fn make_default() {
@@ -33,7 +33,7 @@ pub fn make_default() {
         // Without its .desktop file (run straight from a folder) there's nothing to point links at.
         if let Some(info) = Obj::take(g_desktop_app_info_new(c(&desktop_file()).as_ptr())) {
             for kind in ["x-scheme-handler/http", "x-scheme-handler/https", "text/html"] {
-                g_app_info_set_as_default_for_type(info.0, c(kind).as_ptr(), std::ptr::null_mut());
+                g_app_info_set_as_default_for_type(info.ptr(), c(kind).as_ptr(), std::ptr::null_mut());
             }
         }
     }
