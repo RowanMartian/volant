@@ -4,14 +4,17 @@
 //! changes, which is on every page, when the window gains or loses the focus,
 //! when it looks different or changes size. Each time it puts the buttons back
 //! in the corner. There's no telling when it will, so Volant doesn't guess: it
-//! watches the buttons themselves, and puts them back as they're moved, before
-//! anything is drawn.
+//! watches the buttons themselves, and puts them back as they're moved. macOS
+//! doesn't say so every time (the green one can move without a word), so it
+//! also looks each time the app has done what it had to and is about to draw.
+//! That's a few comparisons, and none at all while nothing happens.
 
 use super::delegate::Delegate;
 use super::rect;
 use objc2::rc::Retained;
 use objc2::{sel, Message};
 use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowButton, NSWindowStyleMask};
+use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSRect};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -21,6 +24,8 @@ pub const CENTER_Y: f64 = 27.0;
 const LEFT: f64 = 18.0;
 /// More than this in a second, and something is pulling the other way: let go for a moment.
 const MOST: u32 = 240;
+/// Core Animation draws at 2,000,000 in the order of things to do before a rest.
+const BEFORE_DRAWING: isize = 1_999_000;
 
 struct Held {
     window: Retained<NSWindow>,
@@ -31,11 +36,13 @@ struct Held {
 
 thread_local! {
     static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    static LOOKING_AGAIN: Cell<bool> = const { Cell::new(false) };
     static PLACING: Cell<bool> = const { Cell::new(false) };
     /// Where the row of buttons ends.
     static END: Cell<f64> = const { Cell::new(72.0) };
     /// How often they've been put back, ever and within this second.
     static MOVED: Cell<u32> = const { Cell::new(0) };
+    static PULLED: Cell<bool> = const { Cell::new(false) };
     static LATELY: Cell<(Option<Instant>, u32)> = const { Cell::new((None, 0)) };
 }
 
@@ -43,6 +50,12 @@ thread_local! {
 pub fn hold(window: &NSWindow, delegate: &Delegate) {
     HELD.with(|h| *h.borrow_mut() = Some(Held { window: window.retain(), delegate: delegate.retain(), watched: Vec::new() }));
     place();
+    let look = block2::RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| moved());
+    let when = CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit;
+    let observer = unsafe { CFRunLoopObserver::with_handler(None, when.0, true, BEFORE_DRAWING, Some(&look)) };
+    if let Some(main) = CFRunLoop::main() {
+        main.add_observer(observer.as_deref(), unsafe { kCFRunLoopCommonModes });
+    }
 }
 
 /// The x just after the last of them.
@@ -58,23 +71,27 @@ pub fn times_moved() -> u32 {
 /// One of the views moved, or may have.
 pub fn moved() {
     // (By Volant, just now.)
-    if PLACING.with(|p| p.get()) {
+    if PLACING.with(|p| p.get()) || PULLED.with(|p| p.get()) {
         return;
+    }
+    if !place() {
+        return;
+    }
+    MOVED.with(|m| m.set(m.get() + 1));
+    // Whatever moved them may not be done.
+    if !LOOKING_AGAIN.with(|l| l.replace(true)) {
+        super::later(|| LOOKING_AGAIN.with(|l| l.set(false)));
     }
     let now = Instant::now();
     let (since, n) = LATELY.with(|l| l.get());
     let fresh = since.is_none_or(|s| now.duration_since(s).as_secs_f64() > 1.0);
-    if !fresh && n > MOST {
-        return;
-    }
+    LATELY.with(|l| l.set(if fresh { (Some(now), 1) } else { (since, n + 1) }));
     if n == MOST && !fresh {
+        PULLED.with(|p| p.set(true));
         super::after(1.1, || {
+            PULLED.with(|p| p.set(false));
             place();
         });
-    }
-    LATELY.with(|l| l.set(if fresh { (Some(now), 1) } else { (since, n + 1) }));
-    if place() {
-        MOVED.with(|m| m.set(m.get() + 1));
     }
 }
 

@@ -5,7 +5,7 @@
 use super::theme::{self, Rgba};
 use super::ui::SiteIcon;
 use super::views::{self, label, set_text, symbol, Hit, Kind, Weight};
-use super::{actions, ns, rect, Browser};
+use super::{actions, anim, ns, rect, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -101,12 +101,14 @@ pub fn is_field(b: &Browser, ptr: usize) -> bool {
 
 pub fn open(b: &mut Browser, mode: Mode, text: &str) {
     super::find::close(b);
+    let again = b.command.open;
     let c = &mut b.command;
     c.mode = mode;
     c.open = true;
     c.typed = text.to_string();
     c.selected = 0;
     c.field.setStringValue(&ns(text));
+    c.overlay.setAlphaValue(1.0);
     c.overlay.setHidden(false);
     // Build the history index now, so typing never waits for it.
     b.history.warm(super::now());
@@ -114,6 +116,10 @@ pub fn open(b: &mut Browser, mode: Mode, text: &str) {
     b.ui.root.addSubview(&b.command.overlay);
     rebuild(b);
     layout(b);
+    if !again {
+        anim::fade(&b.command.overlay, 0.0, 0.12);
+        anim::arrive(&b.command.panel, 10.0);
+    }
     b.window.makeFirstResponder(Some(&b.command.field));
     if let Some(ed) = b.command.field.currentEditor() {
         unsafe { ed.selectAll(None) };
@@ -125,7 +131,7 @@ pub fn close(b: &mut Browser) {
         return;
     }
     b.command.open = false;
-    b.command.overlay.setHidden(true);
+    anim::fade_out(&b.command.overlay, 0.12, |b| b.command.open, |v| v.setHidden(true));
     crate::shared::instant::field_closed(b);
     // Give the index's memory back until next time.
     b.history.cool();
@@ -326,6 +332,9 @@ fn go(b: &mut Browser, url: &str, new_tab: bool) {
 }
 
 pub fn choose(b: &mut Browser, i: usize, new_tab: bool) {
+    if !b.command.open {
+        return;
+    }
     let Some(s) = b.command.suggs.get(i).cloned() else { return };
     match s {
         Sugg::Go(u) => go(b, &u, new_tab),

@@ -2,7 +2,7 @@
 
 use super::theme;
 use super::views::{self, label, set_text, Hit, IconButton, Kind, Weight};
-use super::{ns, rect, Browser};
+use super::{anim, ns, rect, Browser};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -86,10 +86,14 @@ pub fn open(b: &mut Browser) {
     if super::command::is_open(b) {
         return;
     }
-    b.find.open = true;
+    let again = std::mem::replace(&mut b.find.open, true);
+    b.find.panel.setAlphaValue(1.0);
     b.find.panel.setHidden(false);
     b.ui.root.addSubview(&b.find.panel);
     layout(b);
+    if !again {
+        anim::arrive(&b.find.panel, 10.0);
+    }
     b.window.makeFirstResponder(Some(&b.find.field));
     if let Some(ed) = b.find.field.currentEditor() {
         unsafe { ed.selectAll(None) };
@@ -101,7 +105,7 @@ pub fn close(b: &mut Browser) {
         return;
     }
     b.find.open = false;
-    b.find.panel.setHidden(true);
+    anim::fade_out(&b.find.panel, 0.12, |b| b.find.open, |v| v.setHidden(true));
     set_text(&b.find.status, "");
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
         unsafe { w.web.evaluateJavaScript_completionHandler(&ns("getSelection().removeAllRanges()"), None) };

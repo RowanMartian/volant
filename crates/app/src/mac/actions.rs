@@ -3,7 +3,7 @@
 
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
-use super::{find, jet, ns, theme, ui, web, with, Browser};
+use super::{anim, find, jet, ns, theme, ui, web, with, Browser};
 use crate::shared::{instant, logins, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -19,7 +19,28 @@ pub const NEWTAB: &str = "volant://newtab";
 
 /// A click on one of the sidebar's (or a panel's) clickable views.
 pub fn hit(kind: Kind, data: u64, click: Click) {
-    with(move |b| match (kind, click) {
+    with(move |b| {
+        answer(b, kind);
+        press(b, kind, data, click);
+    });
+}
+
+/// The picture on a pressed button moves a little.
+fn answer(b: &Browser, kind: Kind) {
+    use anim::Press;
+    let ui = &b.ui;
+    match kind {
+        Kind::NewTab => anim::press(&ui.new_tab_icon, Press::Quarter),
+        Kind::Settings => anim::press(&ui.settings.img, Press::Round),
+        Kind::Shield => anim::press(&ui.shield.img, Press::Dip),
+        Kind::Reader => anim::press(&ui.reader.img, Press::Dip),
+        Kind::Key => anim::press(&ui.key.img, Press::Dip),
+        _ => {}
+    }
+}
+
+fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
+    match (kind, click) {
         (Kind::Tab, Click::Primary) => select(b, data),
         (Kind::Tab, Click::Middle) | (Kind::CloseTab, _) => close_tab(b, data),
         (Kind::NewTab, _) => new_tab(b),
@@ -57,7 +78,7 @@ pub fn hit(kind: Kind, data: u64, click: Click) {
         (Kind::FindNext, _) => find::step(b, false),
         (Kind::FindClose, _) => find::close(b),
         _ => {}
-    });
+    }
 }
 
 pub fn current_url(b: &Browser) -> String {
@@ -406,12 +427,14 @@ fn active_web(b: &Browser) -> Option<Retained<WKWebView>> {
 pub fn back(b: &mut Browser) {
     if let Some(w) = active_web(b) {
         unsafe { w.goBack() };
+        anim::press(&b.ui.back.img, anim::Press::Left);
     }
 }
 
 pub fn forward(b: &mut Browser) {
     if let Some(w) = active_web(b) {
         unsafe { w.goForward() };
+        anim::press(&b.ui.forward.img, anim::Press::Right);
     }
 }
 

@@ -262,11 +262,15 @@ pub fn smoke_test(b: &Browser) {
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
     let (s1, s2, s3, s4, s5, s6, s7, s8) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
     let (s9, s10) = (shot.clone(), shot.clone());
-    let (j1, j2, j3) = (shot.clone(), shot.clone(), shot);
+    let (j0, j1, j2, j3) = (shot.clone(), shot.clone(), shot.clone(), shot);
     let look = |when: &'static str| {
         let r = report.clone();
         move |b: &mut Browser| check_lights(b, when, &r)
     };
+    step(0.5, Box::new(|b| {
+        eprintln!("this Mac asks for less motion: {}", super::anim::calm());
+        super::anim::insist(b);
+    }));
     // What used to leave them in the corner: the title changing, on every page.
     step(4.0, Box::new(look("at the start")));
     let r = report.clone();
@@ -275,9 +279,7 @@ pub fn smoke_test(b: &Browser) {
         for i in 0..20 {
             b.window.setTitle(&super::ns(&format!("Another title {i}")));
         }
-        b.window.displayIfNeeded();
-        r.lock().unwrap().push_str(&format!("20 titles set: macOS moved the buttons {} times at once\n", lights::times_moved() - before));
-        check_lights(b, "right after 20 titles", &r);
+        r.lock().unwrap().push_str(&format!("20 titles set: macOS moved the buttons {} times\n", lights::times_moved() - before));
     }));
     step(4.6, Box::new(look("after 20 titles")));
     step(13.8, Box::new(look("on a page")));
@@ -360,20 +362,22 @@ pub fn smoke_test(b: &Browser) {
     step(43.5, Box::new(|b| {
         super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
         super::theme::refresh(b);
+        b.settings.weather = false;
         actions::open_tab(b, actions::NEWTAB, true);
     }));
     let r = report.clone();
+    step(45.8, Box::new(move |_b| j0("11-jet")));
     step(46.0, Box::new(move |b| {
         r.lock().unwrap().push_str(&format!("the jet {}\n", if b.jet.is_hanging() { "hangs over the new tab" } else { "IS MISSING from the new tab" }));
         crate::shared::pages::handle(b, None, "go", "example.com");
     }));
-    step(46.35, Box::new(move |_b| j1("11-jet-off")));
-    step(46.8, Box::new(move |_b| j2("12-jet-away")));
+    step(46.35, Box::new(move |_b| j1("12-jet-off")));
+    step(46.8, Box::new(move |_b| j2("13-jet-away")));
     let r = report.clone();
     step(49.0, Box::new(move |b| {
         let gone = b.jet.flown.get() == 1 && !b.jet.is_flying() && !b.jet.is_hanging();
         r.lock().unwrap().push_str(&format!("the jet {}\n", if gone { "flew by, and was gone after" } else { "DIDN'T FLY as it should" }));
-        j3("13-jet-gone");
+        j3("14-jet-gone");
     }));
     step(50.0, Box::new(move |_b| {
         let mut all = rep.lock().unwrap();

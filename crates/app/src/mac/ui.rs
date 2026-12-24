@@ -4,15 +4,16 @@
 use super::delegate::Delegate;
 use super::theme::{self, Rgba};
 use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Weight};
-use super::{ns, rect, Browser};
+use super::{anim, ns, rect, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use std::cell::Cell;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollView, NSScrollerStyle, NSTextField,
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSData, NSSize};
+use objc2_foundation::{NSData, NSPoint, NSSize};
 use crate::shared::palette::{tile, TILE_COLORS};
 use crate::shared::{logins, spaces};
 use crate::shared::suggest::{self, tab_title};
@@ -142,6 +143,10 @@ pub struct Ui {
     /// A waking tab's picture, over its page until that's back.
     cover: std::cell::RefCell<Option<Retained<Hit>>>,
     pub progress: Retained<Flipped>,
+    /// The tab whose loading the line shows.
+    loading: Cell<Option<TabId>>,
+    /// Whether the reload button is a stop button.
+    stops: Cell<bool>,
     pub show_sidebar: IconButton,
 }
 
@@ -294,6 +299,8 @@ impl Ui {
             content,
             cover: Default::default(),
             progress,
+            loading: Cell::new(None),
+            stops: Cell::new(false),
             show_sidebar,
         }
     }
@@ -305,6 +312,7 @@ pub fn layout(b: &mut Browser) {
     let (w, h) = (size.width, size.height);
     let show = b.settings.sidebar;
     let ui = &b.ui;
+    let (switched, before) = (ui.sidebar.isHidden() == show, ui.content.frame().origin);
     ui.sidebar.setHidden(!show);
     ui.sidebar.setFrame(rect(0.0, 0.0, SIDEBAR_W, h));
     super::lights::place();
@@ -313,6 +321,16 @@ pub fn layout(b: &mut Browser) {
     ui.show_sidebar.hit.setFrame(rect(if full_screen { 10.0 } else { super::lights::end() + 12.0 }, 13.0, 28.0, 28.0));
     let (cx, cy) = if show { (SIDEBAR_W, INSET) } else { (INSET, STRIP_H) };
     ui.content.setFrame(rect(cx, cy, w - cx - INSET, h - cy - INSET));
+    if switched && b.window.isVisible() {
+        if show {
+            // The page makes room at once, and the sidebar comes into it.
+            anim::fade(&ui.sidebar, 0.0, 0.16);
+            anim::glide(&ui.sidebar, -28.0, 0.0);
+        } else {
+            anim::glide(&ui.content, before.x - cx, before.y - cy);
+            anim::fade(&ui.show_sidebar.hit, 0.0, 0.3);
+        }
+    }
     let cb = ui.content.bounds();
     if let Some(t) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
         t.web.setFrame(cb);
@@ -344,6 +362,17 @@ fn layout_rows(b: &Browser) {
     }
     let vh = ui.scroll.contentSize().height;
     ui.list.setFrame(rect(0.0, 0.0, SIDEBAR_W, y.max(vh)));
+    // Which of them is under the pointer now.
+    let at = b.window.mouseLocationOutsideOfEventStream();
+    let in_list = inside(&ui.scroll, at);
+    for r in &ui.rows {
+        r.hit.set_hover(in_list && inside(&r.hit, at));
+    }
+}
+
+fn inside(v: &objc2_app_kit::NSView, at: NSPoint) -> bool {
+    let (p, s) = (v.convertPoint_fromView(at, None), v.bounds());
+    p.x >= s.origin.x && p.y >= s.origin.y && p.x < s.origin.x + s.size.width && p.y < s.origin.y + s.size.height
 }
 
 fn make_row(b: &Browser, id: TabId) -> Row {
@@ -382,20 +411,50 @@ fn fill_row(b: &Browser, r: &Row) {
     r.hit.set_selected(b.tabs.active == Some(r.id));
 }
 
-/// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
+/// Brings the tab list up to date. Tabs that stay keep their rows, which move to where they are now.
 pub fn sync_tabs(b: &mut Browser) {
     let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
     let have: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).collect();
     if ids != have {
-        for r in b.ui.rows.drain(..) {
-            r.hit.removeFromSuperview();
-        }
-        let rows: Vec<Row> = ids.iter().map(|&id| make_row(b, id)).collect();
-        for r in &rows {
-            b.ui.list.addSubview(&r.hit);
+        let mut old = std::mem::take(&mut b.ui.rows);
+        // Another space's tabs: they're all others.
+        let others = !ids.iter().any(|id| have.contains(id));
+        let mut was = Vec::with_capacity(ids.len());
+        let mut rows = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            match old.iter().position(|r| r.id == id) {
+                Some(i) => {
+                    let r = old.swap_remove(i);
+                    was.push(Some(r.hit.frame().origin.y));
+                    rows.push(r);
+                }
+                None => {
+                    let r = make_row(b, id);
+                    b.ui.list.addSubview(&r.hit);
+                    was.push(None);
+                    rows.push(r);
+                }
+            }
         }
         b.ui.rows = rows;
         layout_rows(b);
+        for (r, was) in b.ui.rows.iter().zip(was) {
+            match was {
+                Some(y) => anim::glide(&r.hit, 0.0, y - r.hit.frame().origin.y),
+                None if others => anim::fade(&r.hit, 0.0, 0.16),
+                None => {
+                    anim::fade(&r.hit, 0.0, 0.16);
+                    anim::glide(&r.hit, -14.0, 0.0);
+                }
+            }
+        }
+        for r in old {
+            if others {
+                r.hit.removeFromSuperview();
+            } else {
+                anim::fade_out(&r.hit, 0.12, |_| false, |v| v.removeFromSuperview());
+            }
+        }
     }
     for r in &b.ui.rows {
         fill_row(b, r);
@@ -475,7 +534,10 @@ pub fn update_chrome(b: &Browser) {
     ui.address_text.setFrame(rect(34.0, 9.0, pill_w - 44.0 - 28.0 * buttons, 18.0));
     views::tint(&ui.reader.img, if reading { t.accent } else { t.text2 });
     ui.reader.hit.setToolTip(Some(&ns(if reading { "Hide Reader (⇧⌘R)" } else { "Show Reader (⇧⌘R)" })));
-    set_text(&ui.address_text, &text);
+    if ui.address_text.stringValue().to_string() != text {
+        set_text(&ui.address_text, &text);
+        anim::fade(&ui.address_text, 0.0, 0.18);
+    }
     views::recolor(&ui.address_text, if dim { t.text3 } else { t.text });
     ui.address_icon.setImage(symbol(icon, 11.0, Weight::Semibold).as_deref());
     views::tint(&ui.address_icon, if dim { t.text3 } else { t.text2 });
@@ -483,6 +545,9 @@ pub fn update_chrome(b: &Browser) {
     ui.forward.set_enabled(web.map(|w| unsafe { w.web.canGoForward() }).unwrap_or(false));
     let loading = web.map(|w| unsafe { w.web.isLoading() }).unwrap_or(false);
     ui.reload.img.setImage(symbol(if loading { "xmark" } else { "arrow.clockwise" }, if loading { 12.0 } else { 13.0 }, Weight::Medium).as_deref());
+    if ui.stops.replace(loading) != loading {
+        anim::press(&ui.reload.img, anim::Press::Quarter);
+    }
     ui.reload.hit.setToolTip(Some(&ns(if loading { "Stop (⌘.)" } else { "Reload (⌘R)" })));
     let space = spaces::label(b);
     ui.space_icon.setHidden(space.is_some());
@@ -532,7 +597,7 @@ pub fn cover(b: &Browser, kept: &volant_core::tabs::Kept) -> bool {
 
 pub fn uncover(b: &Browser) {
     if let Some(cover) = b.ui.cover.take() {
-        cover.removeFromSuperview();
+        anim::fade_out(&cover, 0.12, |_| false, |v| v.removeFromSuperview());
     }
 }
 
@@ -542,17 +607,28 @@ pub fn update_progress(b: &Browser) {
     let web = b.tabs.active.and_then(|id| b.webs.get(&id));
     let (loading, p) = web.map(|w| unsafe { (w.web.isLoading(), w.web.estimatedProgress()) }).unwrap_or((false, 0.0));
     let w = ui.content.bounds().size.width;
+    let front = b.tabs.active;
     if loading && p < 1.0 {
-        ui.progress.setFrame(rect(0.0, 0.0, (w * p.max(0.08)).round(), 2.5));
-        ui.progress.setHidden(false);
-        if unsafe { ui.progress.superview() }.is_none() {
-            ui.content.addSubview(&ui.progress);
-        } else {
-            // Keep it above the web view.
-            ui.content.addSubview(&ui.progress);
+        let to = rect(0.0, 0.0, (w * p.max(0.08)).round(), 2.5);
+        if ui.loading.replace(front) != front {
+            // It starts over for another page.
+            ui.progress.setFrame(rect(0.0, 0.0, 0.0, 2.5));
+            ui.progress.setAlphaValue(1.0);
+            ui.progress.setHidden(false);
+            ui.progress.setFrame(to);
+        } else if to.size.width != ui.progress.frame().size.width {
+            anim::widen(&ui.progress, to);
         }
-    } else {
-        ui.progress.setHidden(true);
+        // Above the web view.
+        ui.content.addSubview(&ui.progress);
+    } else if let Some(id) = ui.loading.take() {
+        if Some(id) == front {
+            // It gets there, and goes.
+            anim::widen(&ui.progress, rect(0.0, 0.0, w, 2.5));
+            anim::fade_out(&ui.progress, 0.3, |b| b.ui.loading.get().is_some(), |v| v.setHidden(true));
+        } else {
+            ui.progress.setHidden(true);
+        }
     }
 }
 
@@ -587,13 +663,20 @@ pub fn update_downloads(b: &Browser) {
     match text {
         Some(t) => {
             set_text(&ui.downloads_label, &t);
+            if ui.downloads.isHidden() {
+                anim::arrive(&ui.downloads, -8.0);
+            }
             ui.downloads.setHidden(false);
         }
         None => ui.downloads.setHidden(true),
     }
     // Downloads take the slot first; otherwise it tells you about a new Volant.
     let offer = b.update.installing || b.update.available.is_some();
-    ui.update.setHidden(!offer || !ui.downloads.isHidden());
+    let shown = offer && ui.downloads.isHidden();
+    if shown && ui.update.isHidden() {
+        anim::arrive(&ui.update, -8.0);
+    }
+    ui.update.setHidden(!shown);
     set_text(&ui.update_label, if b.update.installing { "Updating Volant…" } else { "Update available" });
 }
 

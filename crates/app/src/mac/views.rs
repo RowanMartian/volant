@@ -2,7 +2,7 @@
 //! with a fill colour and rounded corners.
 
 use super::theme::{self, Rgba};
-use super::{actions, ns, rect};
+use super::{actions, anim, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::NSObjectProtocol;
@@ -73,6 +73,8 @@ pub struct HitIvars {
     /// Shown only while hovered or selected (a tab's close button).
     aux: RefCell<Option<Retained<NSView>>>,
     fill: Cell<Option<Rgba>>,
+    /// The fill it has now.
+    now: Cell<Rgba>,
 }
 
 define_class!(
@@ -172,6 +174,7 @@ impl Hit {
             hoverable: Cell::new(hoverable),
             aux: RefCell::new(None),
             fill: Cell::new(None),
+            now: Cell::new(Rgba(0.0, 0.0, 0.0, 0.0)),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -192,6 +195,13 @@ impl Hit {
     pub fn set_selected(&self, s: bool) {
         if self.ivars().selected.get() != s {
             self.ivars().selected.set(s);
+            self.restyle();
+        }
+    }
+
+    /// It moved: whether the pointer is over it now has to be worked out again.
+    pub fn set_hover(&self, on: bool) {
+        if self.ivars().hover.replace(on) != on {
             self.restyle();
         }
     }
@@ -226,8 +236,16 @@ impl Hit {
         if let Some(l) = self.layer() {
             l.setBackgroundColor(Some(&theme::cg(bg)));
         }
+        let was = iv.now.replace(bg);
+        if was != bg && iv.hoverable.get() {
+            anim::refill(self, &theme::cg(was));
+        }
         if let Some(a) = iv.aux.borrow().as_ref() {
-            a.setHidden(!(iv.hover.get() || iv.selected.get()));
+            let shown = iv.hover.get() || iv.selected.get();
+            if shown && a.isHidden() {
+                anim::fade(a, 0.0, 0.13);
+            }
+            a.setHidden(!shown);
         }
     }
 }
@@ -397,6 +415,10 @@ impl IconButton {
     }
 
     pub fn set_enabled(&self, on: bool) {
-        self.hit.setAlphaValue(if on { 1.0 } else { 0.35 });
+        let (was, now) = (self.hit.alphaValue(), if on { 1.0 } else { 0.35 });
+        if was != now {
+            self.hit.setAlphaValue(now);
+            anim::fade(&self.hit, was, 0.18);
+        }
     }
 }
