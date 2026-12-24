@@ -53,6 +53,7 @@ struct Run {
     a: TabId,
     b: TabId,
     writing: TabId,
+    used: u64,
 }
 
 impl Run {
@@ -107,7 +108,7 @@ pub fn start(b: &mut Browser) {
     b.settings.instant = true;
     b.settings.memory_limit = 0;
     let Some((port, asked)) = serve() else { return finish("FAIL no server\n") };
-    let run = Run { site: format!("http://127.0.0.1:{port}"), asked, report: String::new(), a: 0, b: 0, writing: 0 };
+    let run = Run { site: format!("http://127.0.0.1:{port}"), asked, report: String::new(), a: 0, b: 0, writing: 0, used: 0 };
     let steps: Vec<Step> = vec![
         // A tab with a page behind it, half filled in and scrolled down.
         (2.0, Box::new(|b, r| {
@@ -167,12 +168,18 @@ pub fn start(b: &mut Browser) {
         // The memory limit.
         (2.0, Box::new(|b, _| {
             b.tabs.list.iter_mut().for_each(|t| t.last_active = t.last_active.saturating_sub(1000));
+            sleep::look(b);
+        })),
+        (1.0, Box::new(|b, r| {
+            r.borrow_mut().used = b.sleep.used;
             b.settings.memory_limit = 1;
             sleep::look(b);
         })),
         (14.0, Box::new(|b, r| {
-            let (mut r, used) = (r.borrow_mut(), b.sleep.used >> 20);
-            r.check("pages are measured", used > 20, &format!("{used} MB in use before the last look"));
+            let mut r = r.borrow_mut();
+            let (before, used) = (r.used >> 20, b.sleep.used >> 20);
+            r.check("pages are measured", before > 20, "");
+            r.check("sleep gives the memory back", used * 4 < before * 3, &format!("{before} MB, then {used} MB"));
             let (a, c, w) = (b.webs.contains_key(&r.a), b.webs.contains_key(&r.b), b.webs.contains_key(&r.writing));
             r.check("over the limit, tabs sleep", !a && !c, &format!("{} of {} awake", b.webs.len(), b.tabs.len()));
             r.check("but not one that's being written in", w, "");

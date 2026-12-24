@@ -42,6 +42,8 @@ pub struct WebTab {
     /// It was given a tab's earlier pages to put behind a new one: WebKit sets
     /// off for the last of them, which isn't wanted.
     stay: bool,
+    /// It shares its process with the page that opened it, or one it opened.
+    shares: bool,
 }
 
 /// What a page looked like.
@@ -154,7 +156,17 @@ define_class!(
         fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, action: &WKNavigationAction, _f: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
             // target=_blank links and window.open(): a new tab, in front.
             let url = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-            if spoil(web) { None } else { super::try_with(|b| actions::adopt_popup(b, config, &url)) }
+            let opener = ptr_of(web);
+            if spoil(web) {
+                None
+            } else {
+                super::try_with(|b| {
+                    if let Some(w) = tab_of(b, opener).and_then(|id| b.webs.get_mut(&id)) {
+                        w.shares = true;
+                    }
+                    actions::adopt_popup(b, config, &url)
+                })
+            }
         }
 
         #[unsafe(method(webViewDidClose:))]
@@ -440,7 +452,7 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
     for key in OBSERVED {
         unsafe { web.addObserver_forKeyPath_options_context(&b.web_delegate, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut()) };
     }
-    b.webs.insert(id, WebTab { web: web.clone(), ucc, recorded: String::new(), storage: None, stay: false });
+    b.webs.insert(id, WebTab { web: web.clone(), ucc, recorded: String::new(), storage: None, stay: false, shares: config.is_some() });
     web
 }
 
@@ -456,6 +468,15 @@ pub fn release(b: &mut Browser, id: TabId) {
             t.web.setUIDelegate(None);
         }
         t.web.removeFromSuperview();
+        // WebKit would keep the page's process for half an hour, in case another
+        // page of the site is opened. The memory's worth more. (A moment later,
+        // so what the page last saved or sent is on its way.)
+        super::after(0.5, move || {
+            if !t.shares && t.web.respondsToSelector(sel!(_killWebContentProcess)) {
+                let _: () = unsafe { msg_send![&*t.web, _killWebContentProcess] };
+            }
+            drop(t);
+        });
     }
 }
 

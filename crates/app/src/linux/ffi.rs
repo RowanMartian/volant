@@ -243,6 +243,7 @@ extern "C" {
     pub fn webkit_web_view_go_to_back_forward_list_item(v: P, item: P);
     pub fn webkit_web_view_get_snapshot(v: P, region: c_int, options: c_int, cancel: P, done: Ready, data: P);
     pub fn webkit_web_view_get_snapshot_finish(v: P, res: P, err: *mut *mut GError) -> P;
+    pub fn webkit_web_view_terminate_web_process(v: P);
     pub fn webkit_web_view_set_is_muted(v: P, muted: c_int);
     pub fn webkit_web_view_is_playing_audio(v: P) -> c_int;
     pub fn webkit_web_view_get_is_muted(v: P) -> c_int;

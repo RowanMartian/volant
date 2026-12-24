@@ -509,9 +509,10 @@ impl History {
             }
         }
         let (_, j) = best?;
-        let addr = &ix.hay(j)[..ix.addr_len[j] as usize];
+        // As the address is written: past the host, capitals count.
+        let addr = omnibox::display(&self.pages[ix.page[j] as usize].url);
         let host = &addr[..addr.find(['/', '?', '#', ':']).unwrap_or(addr.len())];
-        Some(if host.starts_with(t) { host } else { addr }.to_string())
+        Some(if host.len() >= t.len() { host } else { &addr }.to_string())
     }
 
     /// Most-visited sites, one per host, for the new tab page. Cached for a few minutes.
@@ -618,6 +619,14 @@ mod tests {
         assert_eq!(h.complete("alp", now).as_deref(), Some("alpine.org"));
         h.cool();
         assert_eq!(h.query("alpine", 5, now)[0].url, "https://alpine.org/");
+    }
+
+    #[test]
+    fn completes_addresses_as_theyre_written() {
+        let mut h = History::ephemeral();
+        h.visit("https://en.wikipedia.org/wiki/Main_Page", "Wikipedia", 1000);
+        assert_eq!(h.complete("en.wikipedia.org/wiki/main", 1000).as_deref(), Some("en.wikipedia.org/wiki/Main_Page"));
+        assert_eq!(h.complete("en.wi", 1000).as_deref(), Some("en.wikipedia.org"));
     }
 
     #[test]

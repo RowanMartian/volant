@@ -22,6 +22,8 @@ pub struct WebTab {
     recorded: String,
     /// Session storage to put back when its page starts: whose, and what.
     pub storage: Option<(String, String)>,
+    /// It shares its process with the page that opened it, or one it opened.
+    shares: bool,
 }
 
 /// What a page looked like.
@@ -110,26 +112,30 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
         gtk_widget_set_hexpand(view.0, 1);
         gtk_widget_set_vexpand(view.0, 1);
         gtk_stack_add_child(b.ui.stack, view.0);
+        // GTK only gives a size to what it shows, and a page in the background
+        // should be laid out as it will be seen.
+        let (w, h) = (gtk_widget_get_width(b.ui.stage), gtk_widget_get_height(b.ui.stage));
+        if w > 0 && h > 0 {
+            let mut least = 0;
+            gtk_widget_measure(view.0, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            gtk_widget_size_allocate(view.0, &[0, 0, w, h], -1);
+        }
         let p = view.0;
-        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None });
+        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None, shares: opener.is_some() });
+        if let Some(w) = b.webs.values_mut().find(|w| Some(w.view.0) == opener) {
+            w.shares = true;
+        }
         p
     }
 }
 
-/// Loads an address in a view that isn't in front, laid out as if it were.
+/// Loads an address in a view that isn't in front.
 /// `state`: the pages to put behind it (see [`state`]).
 pub fn open_behind(b: &mut Browser, id: TabId, url: &str, state: &[u8]) {
     let view = create(b, id, None);
     unsafe {
         if instant::is_spare(b, id) {
             webkit_web_view_set_is_muted(view, 1);
-        }
-        // GTK only gives a size to what it shows.
-        let (w, h) = (gtk_widget_get_width(b.ui.stage), gtk_widget_get_height(b.ui.stage));
-        if w > 0 && h > 0 {
-            let mut least = 0;
-            gtk_widget_measure(view, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-            gtk_widget_size_allocate(view, &[0, 0, w, h], -1);
         }
     }
     restore(view, state);
@@ -235,6 +241,15 @@ pub fn release(b: &mut Browser, id: TabId) {
             webkit_web_view_stop_loading(t.view.0);
             gtk_stack_remove(b.ui.stack, t.view.0);
         }
+        // WebKit would keep the page's process for half an hour, in case another
+        // page of the site is opened. The memory's worth more. (A moment later,
+        // so what the page last saved or sent is on its way.)
+        super::after(0.5, move || {
+            if !t.shares {
+                unsafe { webkit_web_view_terminate_web_process(t.view.0) };
+            }
+            drop(t);
+        });
     }
 }
 
@@ -523,9 +538,9 @@ unsafe extern "C" fn load_failed(_view: P, _event: c_int, failing: Str, err: *co
 }
 
 /// The page's process crashed or was ended for its memory: bring it back.
-unsafe extern "C" fn process_ended(view: P, _why: c_int, _: P) {
-    let view = Obj(g_object_ref(view));
-    later(move || unsafe { webkit_web_view_reload(view.0) });
+unsafe extern "C" fn process_ended(_view: P, _why: c_int, data: P) {
+    let id = id_of(data);
+    later(move || with(move |b| if let Some(w) = b.webs.get(&id) { reload(w) }));
 }
 
 /// target=_blank links and window.open(): a new tab, in front.

@@ -9,7 +9,7 @@ use volant_core::store::AUTO;
 const MB: u64 = 1 << 20;
 
 /// A tab just left is likely to be gone back to.
-const JUST_LEFT_SECS: u64 = 20;
+pub const JUST_LEFT_SECS: u64 = 20;
 
 /// The limit in bytes for the setting `limit` (see `Settings::memory_limit`) on
 /// a computer with `ram` bytes. `None`: there isn't one.

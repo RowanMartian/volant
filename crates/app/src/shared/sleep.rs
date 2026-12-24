@@ -4,7 +4,7 @@
 
 use crate::os::{actions, after, now, system, ui, web, with, Browser};
 use super::pages;
-use canard::budget::{self, Candidate};
+use canard::budget::{self, Candidate, JUST_LEFT_SECS};
 use canard::sleep::{ready_js, Said, ASK_JS, PICTURE_SECS};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -194,8 +194,12 @@ pub fn limit(b: &Browser) -> Option<u64> {
 /// Something may have grown (a page loaded): looks at how much memory pages
 /// take, once things have settled.
 pub fn look_soon(b: &mut Browser) {
+    look_in(b, 3.0);
+}
+
+fn look_in(b: &mut Browser, secs: f64) {
     if limit(b).is_some() && !std::mem::replace(&mut b.sleep.looking, true) {
-        after(3.0, || with(look));
+        after(secs, || with(look));
     }
 }
 
@@ -221,6 +225,9 @@ pub fn look(b: &mut Browser) {
         }
         if !go.is_empty() {
             look_soon(b);
+        } else if used > limit && candidates.iter().any(|c| c.idle < JUST_LEFT_SECS) {
+            // Over it, and the rest were only just left: again once they weren't.
+            look_in(b, JUST_LEFT_SECS as f64);
         }
     });
 }
