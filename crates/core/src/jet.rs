@@ -435,8 +435,6 @@ pub struct Shape {
     pub len: usize,
     /// Red, green, blue and how clear it is, from 0 to 1.
     pub color: [f64; 4],
-    /// Its edge needs drawing too, in the same colour, so no hairline shows between neighbours.
-    pub edge: bool,
 }
 
 /// What to draw, first to last.
@@ -451,10 +449,13 @@ impl Picture {
         &self.points[s.start..s.start + s.len]
     }
 
-    fn put(&mut self, points: impl IntoIterator<Item = [f64; 2]>, color: [f64; 4], edge: bool) {
+    fn put(&mut self, points: impl IntoIterator<Item = [f64; 2]>, color: [f64; 4], solid: bool) {
         let start = self.points.len();
         self.points.extend(points);
-        self.shapes.push(Shape { start, len: self.points.len() - start, color, edge });
+        if solid {
+            grow(&mut self.points[start..], OVERLAP);
+        }
+        self.shapes.push(Shape { start, len: self.points.len() - start, color });
     }
 
     /// The least room it all fits in: left, top, right, bottom.
@@ -463,6 +464,32 @@ impl Picture {
             let b = b.unwrap_or([p[0], p[1], p[0], p[1]]);
             Some([b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
         })
+    }
+}
+
+/// How far the parts of a solid thing go under one another, in pixels: what's
+/// behind would show in a hairline where two only just meet.
+const OVERLAP: f64 = 0.35;
+
+/// Moves the sides of a flat shape without dents outward by `by`.
+fn grow(shape: &mut [[f64; 2]], by: f64) {
+    let n = shape.len();
+    let area: f64 = (0..n).map(|i| (shape[i], shape[(i + 1) % n])).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    // The way out from each side, whichever way round they come.
+    let out = |a: [f64; 2], b: [f64; 2]| {
+        let (x, y) = (b[1] - a[1], a[0] - b[0]);
+        let l = x.hypot(y) * area.signum();
+        if l.abs() < 1e-6 { None } else { Some([x / l, y / l]) }
+    };
+    let (first, mut before) = (shape[0], shape[n - 1]);
+    for i in 0..n {
+        let (here, next) = (shape[i], if i + 1 < n { shape[i + 1] } else { first });
+        let (Some(p), Some(q)) = (out(before, here).or(out(here, next)), out(here, next).or(out(before, here))) else { continue };
+        // Where the two moved sides meet; a sharp corner doesn't run away with it.
+        let (x, y) = (p[0] + q[0], p[1] + q[1]);
+        let far = (by * 2.0 / (x * x + y * y).max(0.25)).min(by * 3.0);
+        shape[i] = [here[0] + x * far, here[1] + y * far];
+        before = here;
     }
 }
 
@@ -884,6 +911,27 @@ fn ribbon(eye: &Eye, line: &[(V, f64)], color: u32, clear: f64, out: &mut Pictur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shapes_grow_on_every_side_whichever_way_round() {
+        for turned in [false, true] {
+            let mut s = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            if turned {
+                s.reverse();
+            }
+            grow(&mut s, 0.5);
+            if turned {
+                s.reverse();
+            }
+            for (a, b) in s.iter().zip([[-0.5, -0.5], [10.5, -0.5], [10.5, 10.5], [-0.5, 10.5]]) {
+                assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{s:?}");
+            }
+        }
+        // A needle doesn't run away.
+        let mut s = [[0.0, 0.0], [100.0, 0.1], [0.0, 0.2]];
+        grow(&mut s, 0.35);
+        assert!(s[1][0] < 103.0, "{s:?}");
+    }
 
     fn hanging() -> Show {
         let mut s = Show::default();

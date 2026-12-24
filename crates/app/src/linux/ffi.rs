@@ -326,10 +326,6 @@ extern "C" {
     pub fn cairo_move_to(c: P, x: c_double, y: c_double);
     pub fn cairo_line_to(c: P, x: c_double, y: c_double);
     pub fn cairo_close_path(c: P);
-    pub fn cairo_set_line_width(c: P, w: c_double);
-    pub fn cairo_set_line_join(c: P, how: c_int);
-    pub fn cairo_fill_preserve(c: P);
-    pub fn cairo_stroke(c: P);
     pub fn cairo_clip(c: P);
     pub fn cairo_fill(c: P);
 }

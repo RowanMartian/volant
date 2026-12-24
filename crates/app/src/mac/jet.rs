@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSGraphicsContext, NSView, NSViewLayerContentsRedrawPolicy, NSWindowOcclusionState};
-use objc2_core_graphics::{CGContext, CGLineJoin, CGPathDrawingMode};
+use objc2_core_graphics::CGContext;
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use std::cell::{Cell, RefCell};
@@ -55,8 +55,6 @@ define_class!(
             let cg = Some(&*cg);
             let mut p = self.ivars().picture.borrow_mut();
             self.ivars().show.borrow().draw(&mut p);
-            CGContext::set_line_join(cg, CGLineJoin::Round);
-            CGContext::set_line_width(cg, 0.6);
             for s in &p.shapes {
                 CGContext::begin_path(cg);
                 for (i, at) in p.corners(s).iter().enumerate() {
@@ -69,10 +67,7 @@ define_class!(
                 CGContext::close_path(cg);
                 let [r, g, b, a] = s.color;
                 CGContext::set_rgb_fill_color(cg, r, g, b, a);
-                if s.edge {
-                    CGContext::set_rgb_stroke_color(cg, r, g, b, a);
-                }
-                CGContext::draw_path(cg, if s.edge { CGPathDrawingMode::FillStroke } else { CGPathDrawingMode::Fill });
+                CGContext::fill_path(cg);
             }
         }
     }

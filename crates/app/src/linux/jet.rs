@@ -152,8 +152,6 @@ unsafe extern "C" fn draw(_: P, cr: P, wide: c_int, _: c_int, sky: P) {
     }
     let mut p = sky.picture.borrow_mut();
     sky.show.borrow().draw(&mut p);
-    cairo_set_line_join(cr, 1);
-    cairo_set_line_width(cr, 0.6);
     for s in &p.shapes {
         cairo_new_path(cr);
         for (i, at) in p.corners(s).iter().enumerate() {
@@ -162,12 +160,7 @@ unsafe extern "C" fn draw(_: P, cr: P, wide: c_int, _: c_int, sky: P) {
         cairo_close_path(cr);
         let [r, g, b, a] = s.color;
         cairo_set_source_rgba(cr, r, g, b, a);
-        if s.edge {
-            cairo_fill_preserve(cr);
-            cairo_stroke(cr);
-        } else {
-            cairo_fill(cr);
-        }
+        cairo_fill(cr);
     }
 }
 

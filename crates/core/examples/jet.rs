@@ -23,7 +23,7 @@ fn main() {
             let pts: Vec<String> = p.corners(s).iter().map(|q| format!("{:.2},{:.2}", q[0], q[1])).collect();
             let c = s.color.map(|v| (v * 255.0).round());
             let fill = format!("rgb({},{},{})", c[0], c[1], c[2]);
-            out += &format!("<polygon points='{}' fill='{fill}' fill-opacity='{}'{}/>", pts.join(" "), s.color[3], if s.edge { format!(" stroke='{fill}' stroke-width='.6' stroke-linejoin='round'") } else { String::new() });
+            out += &format!("<polygon points='{}' fill='{fill}' fill-opacity='{}'/>", pts.join(" "), s.color[3]);
         }
         out += "</g></svg>";
     };
