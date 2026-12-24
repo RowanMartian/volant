@@ -8,5 +8,6 @@ pub mod pages;
 pub mod palette;
 pub mod selftest;
 pub mod sleep;
+pub mod spaces;
 pub mod suggest;
 pub mod weather;

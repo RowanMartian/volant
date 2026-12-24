@@ -7,7 +7,7 @@
 
 pub mod actions;
 pub mod blocking;
-mod command;
+pub mod command;
 mod ffi;
 mod find;
 mod icons;
@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::ffi::c_int;
 use std::path::PathBuf;
 use volant_core::history::History;
-use volant_core::store::Settings;
+use volant_core::store::{Settings, Spaces};
 use volant_core::tabs::{TabId, Tabs};
 
 /// Also the name of Volant's .desktop file.
@@ -40,6 +40,7 @@ pub struct Paths {
     pub session: PathBuf,
     pub history: PathBuf,
     pub favorites: PathBuf,
+    pub spaces: PathBuf,
     pub downloads: PathBuf,
 }
 
@@ -57,6 +58,7 @@ impl Paths {
             session: data.join("session.txt"),
             history: data.join("history.log"),
             favorites: data.join("favorites.txt"),
+            spaces: data.join("spaces.txt"),
             downloads: system::downloads_dir(&home),
             data,
             cache,
@@ -74,6 +76,7 @@ pub struct Browser {
     pub engine: web::Engine,
     pub history: History,
     pub settings: Settings,
+    pub spaces: Spaces,
     pub favorites: volant_core::store::Favorites,
     pub weather: weather::Cache,
     pub paths: Paths,
@@ -201,6 +204,7 @@ unsafe extern "C" fn open(app: P, files: *const P, n: c_int, _hint: Str, _: P) {
     activate(app, NULL);
     later(|| {
         with(|b| {
+            b.tabs.leave_private();
             for url in PENDING_URLS.with(|p| std::mem::take(&mut *p.borrow_mut())) {
                 actions::open_tab(b, &url, true);
             }
@@ -213,11 +217,12 @@ fn start(app: P) {
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
+    let spaces = Spaces::load(&paths.spaces);
     let window = unsafe { gtk_application_window_new(app) };
     let ui = ui::Ui::build(window);
     let command = command::CommandBar::build(ui.root);
     let find = find::FindBar::build(ui.stage);
-    let engine = web::Engine::new(&paths, settings.canard);
+    let engine = web::Engine::new(settings.canard);
     let browser = Browser {
         app,
         window,
@@ -227,6 +232,7 @@ fn start(app: P) {
         engine,
         history,
         settings,
+        spaces,
         favorites,
         weather: Default::default(),
         icons: HashMap::new(),
@@ -251,6 +257,7 @@ fn start(app: P) {
         with(|b| {
             actions::restore(b);
             blocking::init(b);
+            crate::shared::spaces::tidy(b);
             every_minute();
             if flag("--smoke-test") {
                 smoke::run();

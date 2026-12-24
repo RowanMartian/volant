@@ -2,11 +2,12 @@
 
 use super::ffi::*;
 use super::{actions, blocking, find, later, system, theme, ui, with, Browser, Paths};
-use crate::shared::{files, instant, pages, sleep};
+use crate::shared::{files, instant, pages, sleep, spaces};
 use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
 use volant_core::omnibox;
-use volant_core::tabs::{Kept, TabId};
+use std::collections::HashMap;
+use volant_core::tabs::{Kept, SpaceId, TabId, PRIVATE};
 
 pub struct WebTab {
     pub view: Obj,
@@ -44,21 +45,16 @@ pub struct Download {
 
 /// What all tabs share.
 pub struct Engine {
-    pub session: Obj,
+    /// Cookies, data and caches: one set for each space that's been opened.
+    sessions: HashMap<SpaceId, Obj>,
     /// Settings for pages, and for pages with their scripts off.
     pub settings: Obj,
     pub no_js: Obj,
 }
 
 impl Engine {
-    pub fn new(paths: &Paths, canard: bool) -> Self {
+    pub fn new(canard: bool) -> Self {
         unsafe {
-            let path = |p: PathBuf| c(&p.to_string_lossy());
-            let session = Obj(webkit_network_session_new(path(paths.data.join("web")).as_ptr(), path(paths.cache.join("web")).as_ptr()));
-            webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(session.0), path(paths.data.join("cookies.sqlite")).as_ptr(), 1);
-            webkit_network_session_set_itp_enabled(session.0, 1);
-            webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session.0), 1);
-            on(session.0, "download-started", download_started as *const (), 0);
             webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), c"volant".as_ptr(), serve, NULL, NULL);
             let settings = |markup: c_int| {
                 let s = Obj(webkit_settings_new());
@@ -67,13 +63,64 @@ impl Engine {
                 s
             };
             let (with_js, no_js) = (settings(1), settings(0));
-            Self { session, settings: with_js, no_js }
+            Self { sessions: HashMap::new(), settings: with_js, no_js }
         }
     }
 }
 
+/// Where a space keeps its data, and its caches.
+fn folders(paths: &Paths, space: SpaceId) -> (PathBuf, PathBuf) {
+    if space == 0 { (paths.data.clone(), paths.cache.clone()) } else { (paths.data.join(format!("spaces/{space}")), paths.cache.join(format!("spaces/{space}"))) }
+}
+
+/// The session of a space's tabs: its cookies, data and caches.
+pub fn session(b: &mut Browser, space: SpaceId) -> P {
+    let paths = &b.paths;
+    b.engine.sessions.entry(space).or_insert_with(|| unsafe {
+        let path = |p: PathBuf| c(&p.to_string_lossy());
+        let session = if space == PRIVATE {
+            Obj(webkit_network_session_new_ephemeral())
+        } else {
+            let (data, cache) = folders(paths, space);
+            let _ = std::fs::create_dir_all(&data);
+            let s = Obj(webkit_network_session_new(path(data.join("web")).as_ptr(), path(cache.join("web")).as_ptr()));
+            webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(s.0), path(data.join("cookies.sqlite")).as_ptr(), 1);
+            s
+        };
+        webkit_network_session_set_itp_enabled(session.0, 1);
+        webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session.0), 1);
+        on(session.0, "download-started", download_started as *const (), 0);
+        session
+    }).0
+}
+
+/// Whether tabs can have sign-ins of their own here.
+pub fn has_spaces() -> bool {
+    true
+}
+
+/// The last private tab closed: what they had goes with it.
+pub fn forget_private(b: &mut Browser) {
+    b.engine.sessions.remove(&PRIVATE);
+}
+
+/// Deletes a removed space's data, once its pages are gone.
+pub fn delete_space(b: &mut Browser, space: SpaceId) {
+    b.engine.sessions.remove(&space);
+    let (data, cache) = folders(&b.paths, space);
+    super::after(3.0, move || {
+        let gone = |dir: &std::path::Path| std::fs::remove_dir_all(dir).is_ok() || !dir.exists();
+        if space != 0 && gone(&data) & gone(&cache) {
+            with(move |b| spaces::deleted(b, space));
+        }
+    });
+}
+
 /// Creates the web view for a tab. `opener`: the page that asked for this one (a popup).
 pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
+    // (A page made ahead isn't a tab yet: it's for the one in front.)
+    let space = b.tabs.get(id).map_or(b.tabs.space(), |t| t.space);
+    let session = session(b, space);
     unsafe {
         let ucm = Obj(webkit_user_content_manager_new());
         on(ucm.0, "script-message-received::volant", message as *const (), id);
@@ -84,7 +131,7 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
         let view = match opener {
             // A popup shares its opener's session (and process: they can talk).
             Some(o) => g_object_new(ty, c"related-view".as_ptr(), o, content, ucm.0, settings, b.engine.settings.0, NONE),
-            None => g_object_new(ty, c"network-session".as_ptr(), b.engine.session.0, content, ucm.0, settings, b.engine.settings.0, NONE),
+            None => g_object_new(ty, c"network-session".as_ptr(), session, content, ucm.0, settings, b.engine.settings.0, NONE),
         };
         let view = Obj::keep(view);
         for (signal, f) in [
@@ -150,7 +197,7 @@ pub fn shown(b: &mut Browser, id: TabId) {
     if url.starts_with("http") {
         w.recorded = url.clone();
         let title = title(w);
-        b.history.visit(&url, &title, super::now());
+        spaces::visited(b, id, &url, &title);
     }
 }
 
@@ -611,7 +658,7 @@ unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
             super::mark_dirty(b);
         }
         if new {
-            b.history.visit(&url, &title, super::now());
+            spaces::visited(b, id, &url, &title);
         }
         ui::update_row(b, id);
         if b.tabs.active == Some(id) {
@@ -632,7 +679,7 @@ unsafe extern "C" fn title_changed(_view: P, _: P, data: P) {
                 tab.title = title.clone();
             }
             let url = tab.url.clone();
-            b.history.set_title(&url, &title);
+            spaces::titled(b, id, &url, &title);
         }
         ui::update_row(b, id);
         super::mark_dirty(b);

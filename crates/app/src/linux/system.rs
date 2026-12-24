@@ -47,9 +47,12 @@ pub fn make_default() {
     with(|b| pages::notify(b, &format!("window.volantDefaultChanged && volantDefaultChanged({})", is_default())));
 }
 
-pub fn clear_website_data(b: &Browser) {
+pub fn clear_website_data(b: &mut Browser) {
     // Everything (every kind's bit), from the beginning of time.
-    unsafe { webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(b.engine.session.0), 0xfff, 0, NULL, None, NULL) };
+    for s in b.spaces.list.iter().map(|s| s.id).collect::<Vec<_>>() {
+        let session = super::web::session(b, s);
+        unsafe { webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(session), 0xfff, 0, NULL, None, NULL) };
+    }
 }
 
 /// Has the desktop open a link or a folder with the app for it.

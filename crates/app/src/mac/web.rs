@@ -1,6 +1,6 @@
 //! Web views and everything WebKit tells us about them.
 
-use crate::shared::{files, instant, pages, sleep};
+use crate::shared::{files, instant, pages, sleep, spaces};
 use super::{actions, ns, rect, theme, ui, with, Browser, Download};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -18,12 +18,12 @@ use objc2_web_kit::{
     WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler,
     WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
-    WKWindowFeatures,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::path::PathBuf;
-use volant_core::tabs::{Kept, TabId};
+use volant_core::tabs::{Kept, SpaceId, TabId, PRIVATE};
 
 /// Properties we watch on every web view.
 const OBSERVED: &[&str] = &["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward"];
@@ -161,10 +161,11 @@ define_class!(
                 None
             } else {
                 super::try_with(|b| {
-                    if let Some(w) = tab_of(b, opener).and_then(|id| b.webs.get_mut(&id)) {
+                    let opener = tab_of(b, opener);
+                    if let Some(w) = opener.and_then(|id| b.webs.get_mut(&id)) {
                         w.shares = true;
                     }
-                    actions::adopt_popup(b, config, &url)
+                    actions::adopt_popup(b, opener, config, &url)
                 })
             }
         }
@@ -424,12 +425,64 @@ pub fn paint_background(web: &WKWebView) {
     }
 }
 
+/// Whether this macOS can keep sign-ins apart (from macOS 14).
+pub fn has_spaces() -> bool {
+    objc2::class!(WKWebsiteDataStore).metaclass().responds_to(sel!(dataStoreForIdentifier:))
+}
+
+/// The name WebKit keeps a space's data under.
+fn identifier(space: SpaceId) -> Retained<objc2_foundation::NSUUID> {
+    let mut id = *b"\x56\x6f\x6c\x61\x6e\x74\x40\x00\x80\x53\x70\x61\0\0\0\0";
+    id[12..].copy_from_slice(&space.to_be_bytes());
+    objc2_foundation::NSUUID::from_bytes(id)
+}
+
+/// Where a space's tabs keep their cookies and data.
+pub fn store(b: &mut Browser, space: SpaceId) -> Retained<WKWebsiteDataStore> {
+    let mtm = b.mtm;
+    if space == 0 || (space != PRIVATE && !has_spaces()) {
+        return unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+    }
+    let make = || unsafe { if space == PRIVATE { WKWebsiteDataStore::nonPersistentDataStore(mtm) } else { WKWebsiteDataStore::dataStoreForIdentifier(&identifier(space), mtm) } };
+    b.stores.entry(space).or_insert_with(make).clone()
+}
+
+/// The last private tab closed: what they had goes with it.
+pub fn forget_private(b: &mut Browser) {
+    b.stores.remove(&PRIVATE);
+}
+
+/// Deletes a removed space's data, once its pages are gone.
+pub fn delete_space(b: &mut Browser, space: SpaceId) {
+    b.stores.remove(&space);
+    if space == 0 || !has_spaces() {
+        return;
+    }
+    let mtm = b.mtm;
+    super::after(3.0, move || {
+        let done = RcBlock::new(move |err: *mut NSError| {
+            // Still in use, say: it's tried again at the next launch.
+            if err.is_null() {
+                with(move |b| spaces::deleted(b, space));
+            }
+        });
+        unsafe { WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&identifier(space), &done, mtm) };
+    });
+}
+
 /// Creates the web view for a tab (or adopts one WebKit made for a popup).
 pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration>) -> Retained<WKWebView> {
     // Each tab gets its own content controller, so its blocking can follow the site it's on.
     let cfg: Retained<WKWebViewConfiguration> = match config {
         Some(c) => c.retain(),
-        None => b.config.copy(),
+        None => {
+            // (A page made ahead isn't a tab yet: it's for the one in front.)
+            let space = b.tabs.get(id).map_or(b.tabs.space(), |t| t.space);
+            let own = b.config.copy();
+            let store = store(b, space);
+            unsafe { own.setWebsiteDataStore(&store) };
+            own
+        }
     };
     let ucc = unsafe { WKUserContentController::new(b.mtm) };
     unsafe {
@@ -498,7 +551,7 @@ pub fn shown(b: &mut Browser, id: TabId) {
     let (url, title) = (uri(w), title(w));
     if url.starts_with("http") {
         w.recorded = url.clone();
-        b.history.visit(&url, &title, super::now());
+        spaces::visited(b, id, &url, &title);
     }
     if b.webs.get(&id).is_some_and(|w| !is_loading(w)) {
         fetch_icon(b, id);
@@ -760,7 +813,7 @@ fn changed(b: &mut Browser, ptr: usize, key: &str) {
                     tab.title = title.clone();
                 }
                 let url = tab.url.clone();
-                b.history.set_title(&url, &title);
+                spaces::titled(b, id, &url, &title);
             }
             ui::update_row(b, id);
             super::mark_dirty(b);
@@ -785,7 +838,7 @@ fn changed(b: &mut Browser, ptr: usize, key: &str) {
                 if w.recorded != url {
                     w.recorded = url.clone();
                     let title = unsafe { web.title() }.map(|t| t.to_string()).unwrap_or_default();
-                    b.history.visit(&url, &title, super::now());
+                    spaces::visited(b, id, &url, &title);
                 }
             }
             ui::update_row(b, id);

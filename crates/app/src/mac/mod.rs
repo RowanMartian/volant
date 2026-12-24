@@ -8,7 +8,7 @@
 
 pub mod actions;
 pub mod blocking;
-mod command;
+pub mod command;
 mod delegate;
 mod find;
 mod menu;
@@ -24,13 +24,13 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSImage, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use objc2_web_kit::WKWebViewConfiguration;
+use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use volant_core::history::History;
-use volant_core::store::Settings;
-use volant_core::tabs::{TabId, Tabs};
+use volant_core::store::{Settings, Spaces};
+use volant_core::tabs::{SpaceId, TabId, Tabs};
 
 use crate::shared::{instant, sleep, weather};
 pub use crate::{COMMIT, VERSION};
@@ -42,6 +42,7 @@ pub struct Paths {
     pub session: PathBuf,
     pub history: PathBuf,
     pub favorites: PathBuf,
+    pub spaces: PathBuf,
     pub downloads: PathBuf,
 }
 
@@ -55,6 +56,7 @@ impl Paths {
             session: data.join("session.txt"),
             history: data.join("history.log"),
             favorites: data.join("favorites.txt"),
+            spaces: data.join("spaces.txt"),
             downloads: home.join("Downloads"),
             data,
         }
@@ -79,6 +81,9 @@ pub struct Browser {
     pub webs: HashMap<TabId, web::WebTab>,
     pub history: History,
     pub settings: Settings,
+    pub spaces: Spaces,
+    /// Cookies and data of the spaces that have been opened (but the first, which has the usual ones).
+    pub stores: HashMap<SpaceId, Retained<WKWebsiteDataStore>>,
     pub favorites: volant_core::store::Favorites,
     pub weather: weather::Cache,
     pub update: updater::State,
@@ -206,6 +211,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
+    let spaces = Spaces::load(&paths.spaces);
     theme::apply_appearance(settings.appearance, mtm);
 
     let web_delegate = web::WebDelegate::new(mtm);
@@ -221,6 +227,8 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         webs: HashMap::new(),
         history,
         settings,
+        spaces,
+        stores: HashMap::new(),
         favorites,
         weather: Default::default(),
         update: Default::default(),
@@ -255,6 +263,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         with(|b| {
             actions::restore(b);
             blocking::init(b);
+            crate::shared::spaces::tidy(b);
             ui::layout(b);
             delegate::start_timers(b);
             updater::schedule(b);

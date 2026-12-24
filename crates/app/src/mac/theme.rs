@@ -1,10 +1,10 @@
 //! The palette as AppKit colours, following the system's appearance.
 
 use super::{ui, Browser};
-pub use crate::shared::palette::{Rgba, Theme, DARK, LIGHT};
+pub use crate::shared::palette::{Rgba, Theme, DARK, LIGHT, PRIVATE};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor};
+use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor};
 use objc2_core_graphics::CGColor;
 use objc2_foundation::NSArray;
 use std::cell::Cell;
@@ -49,9 +49,20 @@ pub fn apply(b: &mut Browser, a: Appearance) {
     refresh(b);
 }
 
+/// Private tabs look different: the space in front may have changed.
+pub fn follow(b: &mut Browser) {
+    if (current() == PRIVATE) == b.tabs.is_private() {
+        return;
+    }
+    // The system's own parts, and pages, are dark along with it.
+    let dark = if b.tabs.is_private() { NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) } else { None };
+    b.window.setAppearance(dark.as_deref());
+    refresh(b);
+}
+
 /// Recomputes the theme from the current appearance and repaints everything.
 pub fn refresh(b: &mut Browser) {
-    let t = if is_dark(b.mtm) { DARK } else { LIGHT };
+    let t = if b.tabs.is_private() { PRIVATE } else if is_dark(b.mtm) { DARK } else { LIGHT };
     CURRENT.with(|c| c.set(t));
     ui::repaint(b);
     ui::relight_soon();

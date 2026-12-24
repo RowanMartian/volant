@@ -19,6 +19,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 .row b{display:block;font-weight:550;font-size:13px}
 .row small{display:block;color:var(--text2);font-size:12px;margin-top:1px}
 .row .field{background:var(--bg);width:auto}
+.row .grow{flex:1;min-width:0}
 .seg{display:flex;background:var(--fill);border-radius:9px;padding:2px;gap:2px;flex:none}
 .seg button{height:28px;padding:0 12px;border-radius:7px;color:var(--text2);font-weight:500}
 .seg button:hover{color:var(--text)}
@@ -37,7 +38,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 </head>
 <body>
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
-<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832 };</script>
+<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
 <script src="volant://app/volant.js"></script>
 
 <div class="wrap">
@@ -75,6 +76,16 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <button class="btn danger" id="clear-history">Clear History…</button></div>
     <div class="row"><div class="tx"><b>Cookies and website data</b><small>Signs you out of websites</small></div>
       <button class="btn danger" id="clear-data">Clear Data…</button></div>
+  </div>
+
+  <div id="spaces" hidden>
+  <h2>SPACES</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><small>Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.</small></div></div>
+    <div id="space-list"></div>
+    <form class="row" id="space-add"><input class="field grow" id="space-name" placeholder="New space, such as Work" maxlength="30" autocomplete="off" spellcheck="false">
+      <button class="btn">Add Space</button></form>
+  </div>
   </div>
 
   <h2>DEFAULT BROWSER</h2>
@@ -155,6 +166,29 @@ $$('.seg').forEach((seg) => {
   });
 });
 blockStatus();
+
+let spaces = V.spaces;
+function renderSpaces() {
+  $('#spaces').hidden = !spaces;
+  $('#space-list').innerHTML = (spaces || []).map(([id, name]) => `<div class="row"><input class="field grow" data-id="${id}" value="${esc(name)}" maxlength="30" aria-label="Name of this space" autocomplete="off" spellcheck="false">
+    ${id ? `<button class="btn danger" data-id="${id}">Delete…</button>` : ''}</div>`).join('');
+  $('#space-add').hidden = (spaces || []).length >= 8;
+}
+window.volantSpaces = (list) => { spaces = list; renderSpaces(); };
+$('#space-list').onchange = (e) => volant.send('spaceRename', e.target.dataset.id + '\t' + e.target.value.trim());
+$('#space-list').onclick = (e) => {
+  const x = e.target.closest('button');
+  const s = x && spaces.find(([id]) => id === +x.dataset.id);
+  if (s && confirm(`Delete “${s[1]}”? Its tabs close, and its sign-ins and site data are deleted.`)) volant.send('spaceRemove', s[0]);
+};
+$('#space-add').onsubmit = (e) => {
+  e.preventDefault();
+  const name = $('#space-name').value.trim();
+  if (name) { volant.send('spaceAdd', name); $('#space-name').value = ''; toast('Space added. Switch beside New Tab.'); }
+};
+renderSpaces();
+if (location.hash === '#spaces') $('#spaces').scrollIntoView();
+window.onhashchange = () => { if (location.hash === '#spaces') $('#spaces').scrollIntoView({ behavior: 'smooth' }); };
 
 $('#hist-count').textContent = V.historyCount ? `${Number(V.historyCount).toLocaleString()} pages remembered` : 'Nothing remembered yet';
 $('#clear-history').onclick = () => { if (confirm('Clear all browsing history?')) { volant.send('clearHistory'); $('#hist-count').textContent = 'Nothing remembered yet'; toast('History cleared'); } };

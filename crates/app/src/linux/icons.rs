@@ -25,11 +25,12 @@ pub enum Icon {
     Pin,
     Down,
     Up,
+    Spaces,
 }
 
-const ALL: [Icon; 18] = [
+const ALL: [Icon; 19] = [
     Icon::Back, Icon::Forward, Icon::Reload, Icon::Stop, Icon::Plus, Icon::Close, Icon::Search, Icon::Lock, Icon::Warning, Icon::Page, Icon::Reader,
-    Icon::ShieldOn, Icon::ShieldOff, Icon::Gear, Icon::Sidebar, Icon::Pin, Icon::Down, Icon::Up,
+    Icon::ShieldOn, Icon::ShieldOff, Icon::Gear, Icon::Sidebar, Icon::Pin, Icon::Down, Icon::Up, Icon::Spaces,
 ];
 
 /// A widget showing `icon`, `px` wide and high.
@@ -156,6 +157,12 @@ unsafe extern "C" fn draw(area: P, cr: P, w: c_int, h: c_int, data: P) {
         Icon::Sidebar => {
             round_rect(1.8, 2.8, 12.4, 10.4, 2.4);
             line(&[(6.2, 2.8), (6.2, 13.2)]);
+        }
+        Icon::Spaces => {
+            round_rect(2.2, 5.4, 8.4, 8.4, 2.0);
+            line(&[(6.2, 2.4), (11.6, 2.4)]);
+            cairo_arc(cr, 11.6, 4.4, 2.0, -std::f64::consts::FRAC_PI_2, 0.0);
+            line(&[(13.6, 4.4), (13.6, 9.8)]);
         }
         Icon::Pin => {
             ring(8.0, 5.8, 3.0);

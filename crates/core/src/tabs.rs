@@ -2,9 +2,16 @@
 //! which tabs have been idle long enough to sleep. The app mirrors this
 //! with web views; keeping the rules here makes them testable anywhere.
 
-use crate::store::{SavedTab, Session};
+use crate::store::{SavedTab, Session, Spaces};
 
 pub type TabId = u64;
+
+/// Which sign-ins and site data a tab uses: 0 is the first space, others are
+/// made in Settings (see [`crate::store::Spaces`]).
+pub type SpaceId = u32;
+
+/// The space whose tabs leave nothing behind.
+pub const PRIVATE: SpaceId = SpaceId::MAX;
 
 /// What a tab was like when its web view was let go, to bring it back as it was.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -40,6 +47,7 @@ pub struct Tab {
     pub url: String,
     pub title: String,
     pub pinned: bool,
+    pub space: SpaceId,
     /// When this tab was last in front (seconds).
     pub last_active: u64,
     /// Asleep: its web view has been released, and comes back when it's selected.
@@ -56,6 +64,12 @@ pub struct Tabs {
     next_id: TabId,
     /// Background tabs opened in a row from the same tab, so the next one goes after them.
     run: Option<(TabId, usize)>,
+    /// The space in front: new tabs belong to it, and only its tabs are listed.
+    space: SpaceId,
+    /// The last one that wasn't private, to come back to.
+    before: SpaceId,
+    /// The tab last in front in each space.
+    fronts: Vec<(SpaceId, TabId)>,
 }
 
 impl Tabs {
@@ -85,6 +99,48 @@ impl Tabs {
 
     pub fn active_tab(&self) -> Option<&Tab> {
         self.active.and_then(|id| self.get(id))
+    }
+
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.space == PRIVATE
+    }
+
+    /// The tabs of the space in front, in order.
+    pub fn here(&self) -> impl DoubleEndedIterator<Item = &Tab> {
+        self.list.iter().filter(|t| t.space == self.space)
+    }
+
+    /// The tab here that shows `url`, whatever part of it (`#…`) either is at.
+    pub fn showing(&self, url: &str) -> Option<TabId> {
+        let page = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+        let tab = self.here().find(|t| page(&t.url) == page(url)).map(|t| t.id);
+        tab
+    }
+
+    /// New tabs belong to `space` from now on.
+    pub fn enter(&mut self, space: SpaceId) {
+        self.space = space;
+        if space != PRIVATE {
+            self.before = space;
+        }
+    }
+
+    /// Links from elsewhere aren't opened in private.
+    pub fn leave_private(&mut self) {
+        if self.is_private() {
+            self.enter(self.before);
+        }
+    }
+
+    /// The tab to show when going to `space`.
+    pub fn front_of(&self, space: SpaceId) -> Option<TabId> {
+        let mut tabs = self.list.iter().filter(|t| t.space == space);
+        let last = self.fronts.iter().find(|f| f.0 == space).map(|f| f.1);
+        tabs.clone().find(|t| Some(t.id) == last).or(tabs.next()).map(|t| t.id)
     }
 
     fn pinned_count(&self) -> usize {
@@ -127,7 +183,7 @@ impl Tabs {
     /// Opens a tab. New tabs go right after the current one (or after the pinned tabs).
     pub fn open(&mut self, url: &str, title: &str, pinned: bool, next_to_active: bool, now: u64) -> TabId {
         let id = self.reserve();
-        let tab = Tab { id, url: url.into(), title: title.into(), pinned, last_active: now, asleep: false, kept: None };
+        let tab = Tab { id, url: url.into(), title: title.into(), pinned, space: self.space, last_active: now, asleep: false, kept: None };
         let at = if pinned {
             self.pinned_count()
         } else if next_to_active {
@@ -154,7 +210,11 @@ impl Tabs {
         }
         if let Some(t) = self.get_mut(id) {
             t.last_active = now;
+            let space = t.space;
             self.active = Some(id);
+            self.enter(space);
+            self.fronts.retain(|f| f.0 != space);
+            self.fronts.push((space, id));
             true
         } else {
             false
@@ -168,21 +228,34 @@ impl Tabs {
         if let Some(k) = t.kept.as_mut() {
             k.picture = Vec::new();
         }
-        self.closed.push((SavedTab { url: t.url, title: t.title, pinned: t.pinned }, i, t.kept));
+        if t.space != PRIVATE {
+            self.closed.push((SavedTab { url: t.url, title: t.title, pinned: t.pinned, space: t.space }, i, t.kept));
+        }
         if self.closed.len() > 50 {
             self.closed.remove(0);
         }
         if self.active == Some(id) {
             // Like Safari: the tab to the right, else the one to the left.
-            self.active = self.list.get(i).or_else(|| i.checked_sub(1).and_then(|j| self.list.get(j))).map(|t| t.id);
+            let here = |t: &&Tab| t.space == self.space;
+            self.active = self.list[i..].iter().find(here).or_else(|| self.list[..i].iter().rev().find(here)).map(|t| t.id);
+            if self.active.is_none() && self.is_private() {
+                self.leave_private();
+                self.active = self.front_of(self.space);
+            }
         }
         self.active
+    }
+
+    /// Forgets the closed tabs of a space that's gone.
+    pub fn forget_closed(&mut self, space: SpaceId) {
+        self.closed.retain(|c| c.0.space != space);
     }
 
     /// Brings back the most recently closed tab (⇧⌘T), asleep if there's
     /// something to wake it to.
     pub fn reopen(&mut self, now: u64) -> Option<TabId> {
         let (s, at, kept) = self.closed.pop()?;
+        self.enter(s.space);
         let id = self.open(&s.url, &s.title, s.pinned, false, now);
         let cur = self.index(id)?;
         let mut t = self.list.remove(cur);
@@ -204,12 +277,13 @@ impl Tabs {
 
     /// The tab `delta` steps away from the current one, wrapping around (⌃Tab).
     pub fn neighbor(&self, delta: isize) -> Option<TabId> {
-        let n = self.list.len() as isize;
+        let ids: Vec<TabId> = self.here().map(|t| t.id).collect();
+        let n = ids.len() as isize;
         if n == 0 {
             return None;
         }
-        let i = self.active.and_then(|a| self.index(a)).unwrap_or(0) as isize;
-        Some(self.list[((i + delta) % n + n) as usize % n as usize].id)
+        let i = ids.iter().position(|id| Some(*id) == self.active).unwrap_or(0) as isize;
+        Some(ids[(i + delta).rem_euclid(n) as usize])
     }
 
     /// Tabs that have sat in the background longer than `idle_secs` and are still awake.
@@ -224,11 +298,28 @@ impl Tabs {
             .collect()
     }
 
+    /// What to come back to next time: everything but private tabs.
     pub fn to_session(&self) -> Session {
+        let front = if self.is_private() { self.front_of(self.before) } else { self.active };
+        let kept = || self.list.iter().filter(|t| t.space != PRIVATE);
         Session {
-            tabs: self.list.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned }).collect(),
-            active: self.active.and_then(|a| self.index(a)).unwrap_or(0),
+            tabs: kept().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned, space: t.space }).collect(),
+            active: kept().position(|t| Some(t.id) == front).unwrap_or(0),
         }
+    }
+
+    /// Opens a session's tabs, all asleep. Returns the one that was in front.
+    /// Tabs of a space that isn't there any more go to the first one.
+    pub fn restore(&mut self, s: &Session, spaces: &Spaces, now: u64) -> Option<TabId> {
+        let mut ids = Vec::new();
+        for t in &s.tabs {
+            self.space = if spaces.get(t.space).is_some() { t.space } else { 0 };
+            let id = self.open(&t.url, &t.title, t.pinned, false, now);
+            self.get_mut(id).expect("just opened").asleep = true;
+            ids.push(id);
+        }
+        self.space = 0;
+        ids.get(s.active).or(ids.first()).copied()
     }
 }
 
@@ -254,6 +345,44 @@ mod tests {
         let r = t.reopen(2).unwrap();
         assert_eq!(t.get(r).unwrap().url, "b");
         assert_eq!(t.active, Some(r));
+    }
+
+    #[test]
+    fn spaces_and_private_tabs() {
+        let mut t = Tabs::new();
+        let a = t.open("a", "", false, true, 0);
+        t.select(a, 0);
+        t.enter(7);
+        let w = t.open("w", "", false, true, 1);
+        t.select(w, 1);
+        let w2 = t.open("w2", "", false, true, 1);
+        assert_eq!(t.here().map(|x| x.id).collect::<Vec<_>>(), [w, w2]);
+        assert_eq!((t.neighbor(1), t.neighbor(-1)), (Some(w2), Some(w2)));
+        t.enter(PRIVATE);
+        let p = t.open("secret", "", false, true, 2);
+        t.select(p, 2);
+        let s = t.to_session();
+        assert_eq!((s.tabs.len(), s.tabs[s.active].url.as_str()), (3, "w"));
+        assert!(!s.serialize().contains("secret"));
+        // The last private tab closes: back to the space before, and nothing to reopen.
+        assert_eq!(t.close(p), Some(w));
+        t.select(w, 3);
+        assert_eq!((t.space(), t.reopen(3)), (7, None));
+        // The last tab of a space closes: there's nothing to show there.
+        t.close(w2);
+        assert_eq!((t.close(w), t.space()), (None, 7));
+        assert_eq!(t.front_of(0), Some(a));
+        // Reopening goes to where it was.
+        t.select(a, 4);
+        let r = t.reopen(5).unwrap();
+        assert_eq!((t.get(r).unwrap().url.as_str(), t.space()), ("w", 7));
+        // A session comes back, minus spaces that are gone.
+        let (mut u, mut spaces) = (Tabs::new(), Spaces::default());
+        assert_eq!(u.restore(&s, &spaces, 0).and_then(|id| u.get(id)).map(|x| (x.url.as_str(), x.space)), Some(("w", 0)));
+        spaces.list.push(crate::store::Space { id: 7, name: "Work".into() });
+        let mut u = Tabs::new();
+        let front = u.restore(&s, &spaces, 0).unwrap();
+        assert_eq!(u.get(front).map(|x| x.space), Some(7));
     }
 
     #[test]

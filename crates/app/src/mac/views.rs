@@ -42,12 +42,14 @@ pub enum Kind {
     Shield,
     /// A waking tab's picture.
     Cover,
+    /// The switcher beside New Tab.
+    Space,
 }
 
 impl Kind {
     fn from(v: u32) -> Self {
         use Kind::*;
-        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover]
+        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover, Space]
             .get(v as usize)
             .copied()
             .unwrap_or(None)

@@ -3,7 +3,7 @@
 //! that a page made ahead is there on Return. Writes canard.txt to
 //! $VOLANT_SMOKE_DIR and quits; CI fails unless its last line is PASS.
 
-use super::{instant, sleep};
+use super::{instant, sleep, spaces};
 use crate::os::{actions, after, quit, web, with, Browser};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -71,6 +71,9 @@ type Step = (f64, Box<dyn FnOnce(&mut Browser, &R)>);
 const FILL: &str = "a.value='hello';p.value='secret';t.value='a draft';c.checked=true;sessionStorage.setItem('cart','3 \"things\"');scrollTo(0,1500);''";
 const LOOK: &str = "[location.pathname,Math.round(scrollY),a.value,p.value,t.value,c.checked,sessionStorage.getItem('cart'),history.length,document.visibilityState].join('|')";
 const WRITE: &str = "e.textContent='some words';e.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true}));''";
+
+const SIGN_IN: &str = "document.cookie='who=ada;max-age=9999';localStorage.setItem('who','ada');'ada|'+localStorage.getItem('who')";
+const SIGNED_IN: &str = "[location.pathname,document.cookie,localStorage.getItem('who')||''].join('|')";
 
 /// Asks the page in a tab for `js` and hands the answer on with the run.
 fn ask(b: &Browser, id: TabId, r: &R, js: &str, then: impl FnOnce(&mut Run, String) + 'static) {
@@ -237,10 +240,72 @@ pub fn start(b: &mut Browser) {
             after(0.5, move || {
                 with(move |b| {
                     r.borrow_mut().check("a wrong guess is let go", b.webs.len() == before - 1, &format!("{before} views, then {}", b.webs.len()));
-                    let report = std::mem::take(&mut r.borrow_mut().report);
-                    finish(&report);
                 })
             });
+        })),
+        // Private tabs and spaces: what one knows, the others don't.
+        (1.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, SIGN_IN, |r, got| r.check("signed in", got == "ada|ada", &got));
+        })),
+        (0.3, Box::new(|b, r| {
+            spaces::private(b);
+            let url = format!("{}/secret", r.borrow().site);
+            actions::navigate(b, &url);
+        })),
+        (2.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, SIGNED_IN, |r, got| r.check("a private tab has no sign-ins", got == "/secret||", &got));
+            ask(b, id, r, SIGN_IN, |_, _| {});
+        })),
+        (0.5, Box::new(|b, r| {
+            let url = format!("{}/secret", r.borrow().site);
+            let written = b.tabs.to_session().serialize();
+            r.borrow_mut().check("it's in no history and no session", b.history.get(&url).is_none() && !written.contains("secret"), "");
+            actions::close_current(b);
+            r.borrow_mut().check("closing it goes back", !b.tabs.is_private() && b.tabs.active_tab().is_some_and(|t| !t.url.contains("secret")), "");
+            spaces::private(b);
+            actions::navigate(b, &url);
+        })),
+        (2.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, SIGNED_IN, |r, got| r.check("the next private tab knows nothing of it", got == "/secret||", &got));
+        })),
+        (0.5, Box::new(|b, r| {
+            actions::close_current(b);
+            if web::has_spaces() {
+                spaces::add(b, "Work");
+                let id = b.spaces.list[1].id;
+                spaces::go(b, id);
+                let url = format!("{}/work", r.borrow().site);
+                actions::navigate(b, &url);
+            }
+        })),
+        (2.0, Box::new(|b, r| {
+            if let Some(id) = b.tabs.active.filter(|_| web::has_spaces()) {
+                ask(b, id, r, SIGNED_IN, |r, got| r.check("a new space has no sign-ins", got == "/work||", &got));
+                ask(b, id, r, SIGN_IN.replace("ada", "worker").as_str(), |_, _| {});
+                actions::open_tab(b, &format!("{}/work2", r.borrow().site), true);
+            }
+        })),
+        (2.0, Box::new(|b, r| {
+            if let Some(id) = b.tabs.active.filter(|_| web::has_spaces()) {
+                ask(b, id, r, SIGNED_IN, |r, got| r.check("its tabs share theirs", got == "/work2|who=worker|worker", &got));
+            }
+        })),
+        (0.5, Box::new(|b, r| {
+            spaces::go(b, 0);
+            if let Some(id) = b.tabs.active {
+                ask(b, id, r, SIGNED_IN, |r, got| r.check("the first space kept its own", got.ends_with("|who=ada|ada"), &got));
+            }
+            if let Some(id) = b.spaces.list.get(1).map(|s| s.id) {
+                spaces::remove(b, id);
+            }
+        })),
+        (4.5, Box::new(|b, r| {
+            let mut r = r.borrow_mut();
+            r.check("a deleted space is gone, with its data", b.spaces.list.len() == 1 && b.spaces.gone.is_empty() && b.tabs.list.iter().all(|t| t.space == 0), &format!("{:?}", b.spaces.gone));
+            finish(&r.report);
         })),
     ];
     next(steps.into_iter(), Rc::new(RefCell::new(run)));

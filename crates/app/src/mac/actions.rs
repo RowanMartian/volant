@@ -3,8 +3,8 @@
 
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
-use super::{find, ns, ui, web, with, Browser};
-use crate::shared::{instant, sleep};
+use super::{find, ns, theme, ui, web, with, Browser};
+use crate::shared::{instant, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -49,6 +49,8 @@ pub fn hit(kind: Kind, data: u64, click: Click) {
                 open_or_switch(b, "volant://blocker");
             }
         }
+        // A menu runs a loop of its own, so not while the state is in use.
+        (Kind::Space, _) => super::later(show_space_menu),
         (Kind::Cover, _) => sleep::uncover(b),
         (Kind::FindPrev, _) => find::step(b, true),
         (Kind::FindNext, _) => find::step(b, false),
@@ -101,6 +103,24 @@ pub fn shield_menu() -> Option<Retained<NSMenu>> {
     })
 }
 
+/// The menu of spaces, under its button beside New Tab.
+fn show_space_menu() {
+    let made = super::try_with(|b| {
+        let menu = NSMenu::new(b.mtm);
+        for (title, n) in spaces::menu(b) {
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&title), Some(sel!(spaceMenu:)), &ns("")) };
+            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
+            item.setTag(n as isize);
+            menu.addItem(&item);
+        }
+        (menu, b.ui.space.clone())
+    });
+    if let Some((menu, under)) = made {
+        let at = objc2_foundation::NSPoint::new(0.0, under.bounds().size.height + 4.0);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&under));
+    }
+}
+
 pub fn shield_menu_action(b: &mut Browser, tag: isize) {
     match tag {
         1 => super::blocking::pick_element(b),
@@ -115,7 +135,7 @@ pub fn tab_menu_action(b: &mut Browser, tag: isize) {
         1 => sleep::duplicate(b, id),
         2 => close_tab(b, id),
         3 => {
-            let others: Vec<TabId> = b.tabs.list.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
+            let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
             for o in others {
                 close_tab(b, o);
             }
@@ -143,19 +163,10 @@ pub fn restore(b: &mut Browser) {
     }
     let session = Session::load(&b.paths.session);
     if b.settings.restore_session && !session.tabs.is_empty() {
-        let now = super::now();
-        let mut ids = Vec::new();
-        for t in &session.tabs {
-            let id = b.tabs.open(&t.url, &t.title, t.pinned, false, now);
-            // Every tab but the one in front stays asleep until you visit it.
-            if let Some(tab) = b.tabs.get_mut(id) {
-                tab.asleep = true;
-            }
-            ids.push(id);
+        // Every tab but the one in front stays asleep until you visit it.
+        if let Some(id) = b.tabs.restore(&session, &b.spaces, super::now()) {
+            select(b, id);
         }
-        let active = ids.get(session.active).copied().unwrap_or(ids[0]);
-        select(b, active);
-        ui::sync_tabs(b);
     } else {
         open_tab(b, NEWTAB, true);
     }
@@ -191,8 +202,11 @@ pub fn new_tab(b: &mut Browser) {
 }
 
 pub fn open_or_switch(b: &mut Browser, url: &str) {
-    if let Some(id) = b.tabs.list.iter().find(|t| t.url == url).map(|t| t.id) {
+    if let Some(id) = b.tabs.showing(url) {
         select(b, id);
+        if url.contains('#') {
+            web::load(b, id, url);
+        }
     } else {
         open_tab(b, url, true);
     }
@@ -200,6 +214,7 @@ pub fn open_or_switch(b: &mut Browser, url: &str) {
 
 /// A link from another app.
 pub fn open_external(b: &mut Browser, url: &str) {
+    b.tabs.leave_private();
     open_tab(b, url, true);
     b.window.makeKeyAndOrderFront(None);
 }
@@ -217,6 +232,7 @@ pub fn select(b: &mut Browser, id: TabId) {
     let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
     let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return };
     b.tabs.select(id, super::now());
+    theme::follow(b);
     web.setFrame(b.ui.content.bounds());
     b.ui.content.addSubview(&web);
     sleep::front_changed(b);
@@ -248,6 +264,7 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
             open_tab(b, NEWTAB, true);
         }
     }
+    spaces::closed(b);
     ui::sync_tabs(b);
 }
 
@@ -268,11 +285,17 @@ pub fn reopen_closed(b: &mut Browser) {
 }
 
 /// WebKit wants a new window (target=_blank, window.open): give it a tab.
-pub fn adopt_popup(b: &mut Browser, config: &WKWebViewConfiguration, url: &str) -> Retained<WKWebView> {
+pub fn adopt_popup(b: &mut Browser, opener: Option<TabId>, config: &WKWebViewConfiguration, url: &str) -> Retained<WKWebView> {
+    let space = opener.and_then(|id| b.tabs.get(id)).map_or(b.tabs.space(), |t| t.space);
     let id = b.tabs.open(url, "", false, true, super::now());
+    if let Some(t) = b.tabs.get_mut(id) {
+        t.space = space;
+    }
     let web = web::create(b, id, Some(config));
     let b_ptr = id;
-    super::later(move || with(move |b| select(b, b_ptr)));
+    if space == b.tabs.space() {
+        super::later(move || with(move |b| select(b, b_ptr)));
+    }
     ui::sync_tabs(b);
     web
 }
@@ -421,7 +444,7 @@ pub fn toggle_pin(b: &mut Browser, id: TabId) {
 
 pub fn select_index(b: &mut Browser, i: usize) {
     // ⌘9 always means the last tab, like every other browser.
-    let id = if i >= 8 { b.tabs.list.last().map(|t| t.id) } else { b.tabs.list.get(i).map(|t| t.id) };
+    let id = if i >= 8 { b.tabs.here().last() } else { b.tabs.here().nth(i) }.map(|t| t.id);
     if let Some(id) = id {
         select(b, id);
     }

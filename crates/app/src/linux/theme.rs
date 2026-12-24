@@ -2,7 +2,7 @@
 
 use super::ffi::*;
 use super::{web, with, Browser};
-pub use crate::shared::palette::{Rgba, Theme, DARK, LIGHT};
+pub use crate::shared::palette::{Rgba, Theme, DARK, LIGHT, PRIVATE};
 use std::cell::Cell;
 use std::ffi::c_int;
 use volant_core::store::Appearance;
@@ -83,6 +83,13 @@ pub fn apply(b: &mut Browser, _: Appearance) {
     refresh(b);
 }
 
+/// Private tabs look different: the space in front may have changed.
+pub fn follow(b: &mut Browser) {
+    if (current() == PRIVATE) != b.tabs.is_private() {
+        refresh(b);
+    }
+}
+
 /// Works out the look and repaints everything in it.
 pub fn refresh(b: &mut Browser) {
     let dark = match b.settings.appearance {
@@ -90,7 +97,8 @@ pub fn refresh(b: &mut Browser) {
         Appearance::Light => false,
         Appearance::Dark => true,
     };
-    let t = if dark { DARK } else { LIGHT };
+    let dark = dark || b.tabs.is_private();
+    let t = if b.tabs.is_private() { PRIVATE } else if dark { DARK } else { LIGHT };
     CURRENT.with(|c| c.set(t));
     unsafe {
         // Pages follow this too (prefers-color-scheme).
@@ -149,6 +157,8 @@ window.volant .address button.icon { min-width: 26px; min-height: 24px; border-r
 window.volant .address button.on { color: $accent; }
 window.volant .address button.off { color: $text3; }
 window.volant button.newtab { min-height: 32px; padding: 0 10px; margin-bottom: 6px; }
+window.volant button.space { min-height: 24px; padding: 0 8px; margin: 0 0 6px 4px; border-radius: 7px; font-size: 11.5px; font-weight: 500; }
+window.volant button.space.named { background-color: $fill; }
 window.volant .tab { border-radius: 8px; min-height: 34px; padding: 0 5px 0 10px; margin-bottom: 2px; }
 window.volant .tab:hover { background-color: $hover; }
 window.volant .tab.front { background-color: $active; }

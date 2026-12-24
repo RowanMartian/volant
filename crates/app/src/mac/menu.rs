@@ -43,13 +43,14 @@ pub enum Cmd {
     CheckUpdates,
     PickElement,
     BlockerSettings,
+    PrivateTab,
     Tab1 = 100,
 }
 
 const CMDS: &[Cmd] = &[
     Cmd::Settings, Cmd::MakeDefault, Cmd::NewTab, Cmd::OpenLocation, Cmd::ReopenTab, Cmd::CloseTab, Cmd::Print, Cmd::Find, Cmd::FindNext,
     Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
-    Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings,
+    Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings, Cmd::PrivateTab,
 ];
 
 const CMD: u8 = 1;
@@ -153,6 +154,7 @@ pub fn install(b: &Browser) {
     Builder::new(b, "File")
         .cmd("New Tab", "t", CMD, Cmd::NewTab)
         .alt("n", CMD, Cmd::NewTab)
+        .cmd("New Private Tab", "n", CMD | SHIFT, Cmd::PrivateTab)
         .cmd("Open Location…", "l", CMD, Cmd::OpenLocation)
         .cmd("Reopen Closed Tab", "t", CMD | SHIFT, Cmd::ReopenTab)
         .sep()
@@ -294,6 +296,7 @@ pub fn run(b: &mut Browser, tag: isize) {
         Cmd::CheckUpdates => super::updater::check(b, true),
         Cmd::PickElement => super::blocking::pick_element(b),
         Cmd::BlockerSettings => actions::open_or_switch(b, "volant://blocker"),
+        Cmd::PrivateTab => crate::shared::spaces::private(b),
         Cmd::Tab1 => {}
     }
 }

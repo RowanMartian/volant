@@ -4,6 +4,7 @@
 use super::command::{self, Mode};
 use super::ffi::*;
 use super::{actions, blocking, find, system, ui, with, Browser};
+use crate::shared::spaces;
 use std::ffi::{c_int, c_uint};
 
 const SHIFT: u32 = 1;
@@ -73,6 +74,7 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
     }
     match (mods, ch) {
         (CTRL, 't' | 'n') => actions::new_tab(b),
+        (CS, 'n') => spaces::private(b),
         (CTRL, 'l') | (ALT, 'd') => {
             let url = actions::current_url(b);
             command::open(b, Mode::Current, &url);

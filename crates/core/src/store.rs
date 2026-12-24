@@ -266,6 +266,96 @@ pub struct SavedTab {
     pub url: String,
     pub title: String,
     pub pinned: bool,
+    pub space: u32,
+}
+
+/// A set of tabs with sign-ins and site data of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Space {
+    pub id: u32,
+    pub name: String,
+}
+
+/// The spaces there are. The first is always there, with the number 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spaces {
+    pub list: Vec<Space>,
+    /// Removed ones whose data may still be there.
+    pub gone: Vec<u32>,
+}
+
+pub const MAX_SPACES: usize = 8;
+
+impl Default for Spaces {
+    fn default() -> Self {
+        Self { list: vec![Space { id: 0, name: "Personal".into() }], gone: Vec::new() }
+    }
+}
+
+impl Spaces {
+    pub fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for (id, name) in text.lines().filter_map(|l| l.split_once('\t')) {
+            let Ok(id) = id.parse::<u32>() else { continue };
+            if id == 0 {
+                s.rename(0, name);
+            } else if name.is_empty() {
+                s.gone.push(id);
+            } else if id != u32::MAX && s.get(id).is_none() && s.list.len() < MAX_SPACES {
+                s.list.push(Space { id, name: clean(name) });
+            }
+        }
+        s
+    }
+
+    pub fn serialize(&self) -> String {
+        let list = self.list.iter().map(|s| format!("{}\t{}\n", s.id, clean(&s.name)));
+        list.chain(self.gone.iter().map(|id| format!("{id}\t\n"))).collect()
+    }
+
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        let _ = write_atomic(path, &self.serialize());
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Space> {
+        self.list.iter().find(|s| s.id == id)
+    }
+
+    /// Makes a space. Its number is the time, so one that was deleted never comes back.
+    pub fn add(&mut self, name: &str, now: u64) -> Option<u32> {
+        let name = clean(name.trim());
+        if name.is_empty() || self.list.len() >= MAX_SPACES {
+            return None;
+        }
+        let mut id = (now as u32).clamp(1, u32::MAX - 100);
+        while self.get(id).is_some() || self.gone.contains(&id) {
+            id += 1;
+        }
+        self.list.push(Space { id, name });
+        Some(id)
+    }
+
+    pub fn rename(&mut self, id: u32, name: &str) {
+        let name = clean(name.trim());
+        if let Some(s) = self.list.iter_mut().find(|s| s.id == id).filter(|_| !name.is_empty()) {
+            s.name = name;
+        }
+    }
+
+    /// Whether it was there (and wasn't the first).
+    pub fn remove(&mut self, id: u32) -> bool {
+        let n = self.list.len();
+        self.list.retain(|s| s.id == 0 || s.id != id);
+        let removed = self.list.len() < n;
+        if removed {
+            self.gone.push(id);
+        }
+        removed
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -288,8 +378,9 @@ impl Session {
                     let pinned = f.next() == Some("1");
                     let url = f.next().unwrap_or("").to_string();
                     let title = f.next().unwrap_or("").to_string();
+                    let space = f.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                     if !url.is_empty() {
-                        s.tabs.push(SavedTab { url, title, pinned });
+                        s.tabs.push(SavedTab { url, title, pinned, space });
                     }
                 }
                 Some("active") => s.active = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -305,7 +396,7 @@ impl Session {
     pub fn serialize(&self) -> String {
         let mut o = String::new();
         for t in &self.tabs {
-            o.push_str(&format!("tab\t{}\t{}\t{}\n", if t.pinned { 1 } else { 0 }, clean(&t.url), clean(&t.title)));
+            o.push_str(&format!("tab\t{}\t{}\t{}\t{}\n", if t.pinned { 1 } else { 0 }, clean(&t.url), clean(&t.title), t.space));
         }
         o.push_str(&format!("active\t{}\n", self.active));
         o
@@ -365,8 +456,8 @@ mod tests {
     fn session_round_trip() {
         let s = Session {
             tabs: vec![
-                SavedTab { url: "https://a.com/".into(), title: "A\tB".into(), pinned: true },
-                SavedTab { url: "https://b.com/".into(), title: "".into(), pinned: false },
+                SavedTab { url: "https://a.com/".into(), title: "A\tB".into(), pinned: true, space: 0 },
+                SavedTab { url: "https://b.com/".into(), title: "".into(), pinned: false, space: 5 },
             ],
             active: 1,
         };
@@ -374,6 +465,24 @@ mod tests {
         assert_eq!(t.tabs.len(), 2);
         assert_eq!(t.tabs[0].title, "A B");
         assert!(t.tabs[0].pinned);
-        assert_eq!(t.active, 1);
+        assert_eq!((t.active, t.tabs[1].space), (1, 5));
+        // Written before there were spaces.
+        assert_eq!(Session::parse("tab\t0\thttps://a.com/\tA\nactive\t0\n").tabs[0].space, 0);
+    }
+
+    #[test]
+    fn spaces_round_trip() {
+        let mut s = Spaces::default();
+        let work = s.add(" Work\t", 1000).unwrap();
+        let other = s.add("Other", 1000).unwrap();
+        assert!(work != other && s.add("  ", 1).is_none());
+        s.rename(0, "Home");
+        s.rename(work, "");
+        assert!(s.remove(other) && !s.remove(0) && !s.remove(5));
+        let t = Spaces::parse(&s.serialize());
+        assert_eq!(t, s);
+        assert_eq!(t.list.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Home", "Work"]);
+        assert_eq!(t.gone, [other]);
+        assert_eq!(Spaces::parse("nonsense"), Spaces::default());
     }
 }

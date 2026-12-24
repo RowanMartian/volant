@@ -6,7 +6,7 @@ use super::ffi::*;
 use super::icons::{self, Icon};
 use super::{actions, blocking, later, system, web, with, Browser};
 use crate::shared::palette::{tile, TILE_COLORS};
-use crate::shared::sleep;
+use crate::shared::{sleep, spaces};
 use crate::shared::suggest::{self, tab_title, Mark};
 use std::ffi::{c_double, c_int};
 use volant_core::omnibox;
@@ -46,6 +46,10 @@ pub struct Ui {
     shield: P,
     shield_icon: P,
     reader: P,
+    /// Which space is in front, and the way to the others.
+    space: P,
+    space_icon: P,
+    space_name: P,
     scroll: P,
     list: P,
     rows: Vec<Row>,
@@ -70,14 +74,15 @@ enum Do {
     Shield,
     Reader,
     NewTab,
+    Space,
     Settings,
     Sidebar,
     Downloads,
     Allow,
     Deny,
 }
-const DOS: [Do; 12] =
-    [Do::Back, Do::Forward, Do::Reload, Do::Address, Do::Shield, Do::Reader, Do::NewTab, Do::Settings, Do::Sidebar, Do::Downloads, Do::Allow, Do::Deny];
+const DOS: [Do; 13] =
+    [Do::Back, Do::Forward, Do::Reload, Do::Address, Do::Shield, Do::Reader, Do::NewTab, Do::Space, Do::Settings, Do::Sidebar, Do::Downloads, Do::Allow, Do::Deny];
 
 unsafe extern "C" fn clicked(_: P, data: P) {
     let what = DOS[data as usize];
@@ -93,6 +98,11 @@ unsafe extern "C" fn clicked(_: P, data: P) {
         Do::Shield => actions::open_or_switch(b, "volant://blocker"),
         Do::Reader => actions::toggle_reader(b),
         Do::NewTab => actions::new_tab(b),
+        Do::Space => {
+            let items = spaces::menu(b);
+            let items: Vec<(&str, u64)> = items.iter().map(|(s, n)| (s.as_str(), *n)).collect();
+            menu(b.ui.space, &items, space_chosen, 0);
+        }
         Do::Settings => actions::open_or_switch(b, "volant://settings"),
         Do::Sidebar => actions::toggle_sidebar(b),
         Do::Downloads => actions::reveal_download(b),
@@ -281,7 +291,19 @@ impl Ui {
             gtk_box_append(row, label("New Tab"));
             let new_tab = hook(button(row, "New Tab (Ctrl+T)"), Do::NewTab);
             class(new_tab, "newtab");
-            gtk_box_append(sidebar, new_tab);
+            gtk_widget_set_hexpand(new_tab, 1);
+            let inner = gtk_box_new(0, 0);
+            let (space_icon, space_name) = (icons::new(Icon::Spaces, 15), label(""));
+            gtk_label_set_max_width_chars(space_name, 14);
+            gtk_widget_set_hexpand(space_name, 0);
+            gtk_box_append(inner, space_icon);
+            gtk_box_append(inner, space_name);
+            let space = hook(button(inner, "Spaces and private tabs"), Do::Space);
+            class(space, "space");
+            let line = gtk_box_new(0, 0);
+            gtk_box_append(line, new_tab);
+            gtk_box_append(line, space);
+            gtk_box_append(sidebar, line);
 
             let scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(scroll, 2, 1);
@@ -387,6 +409,9 @@ impl Ui {
                 shield,
                 shield_icon,
                 reader,
+                space,
+                space_icon,
+                space_name,
                 scroll,
                 list,
                 rows: Vec::new(),
@@ -484,19 +509,19 @@ fn fill_row(b: &Browser, r: &Row) {
 
 /// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
 pub fn sync_tabs(b: &mut Browser) {
-    let same = b.ui.rows.len() == b.tabs.len() && b.ui.rows.iter().zip(&b.tabs.list).all(|(r, t)| r.id == t.id);
+    let same = b.ui.rows.len() == b.tabs.here().count() && b.ui.rows.iter().zip(b.tabs.here()).all(|(r, t)| r.id == t.id);
     if !same {
         unsafe {
             for r in &b.ui.rows {
                 gtk_box_remove(b.ui.list, r.root);
             }
-            b.ui.rows = b.tabs.list.iter().map(|t| make_row(t.id)).collect();
+            b.ui.rows = b.tabs.here().map(|t| make_row(t.id)).collect();
             for r in &b.ui.rows {
                 gtk_box_append(b.ui.list, r.root);
             }
         }
     }
-    let pinned = b.tabs.list.iter().filter(|t| t.pinned).count();
+    let pinned = b.tabs.here().filter(|t| t.pinned).count();
     for (i, r) in b.ui.rows.iter().enumerate() {
         set_class(r.root, "last-pin", i + 1 == pinned && pinned < b.ui.rows.len());
         fill_row(b, r);
@@ -595,13 +620,18 @@ unsafe extern "C" fn tab_chosen(_: P, data: P) {
                 1 => sleep::duplicate(b, id),
                 2 => actions::close_tab(b, id),
                 3 => {
-                    let others: Vec<TabId> = b.tabs.list.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
+                    let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
                     others.into_iter().for_each(|o| actions::close_tab(b, o));
                 }
                 _ => system::copy_text(b, &url),
             }
         })
     });
+}
+
+unsafe extern "C" fn space_chosen(_: P, data: P) {
+    let n = data as usize as u64;
+    super::after(0.15, move || with(move |b| spaces::chosen(b, n)));
 }
 
 unsafe extern "C" fn shield_pressed(_: P, _: c_int, _: c_double, _: c_double, _: P) {
@@ -644,6 +674,11 @@ pub fn update_chrome(b: &Browser) {
         let loading = can(webkit_web_view_is_loading) != 0;
         icons::set(ui.reload_icon, if loading { Icon::Stop } else { Icon::Reload });
         gtk_widget_set_tooltip_text(ui.reload, if loading { c"Stop".as_ptr() } else { c"Reload (Ctrl+R)".as_ptr() });
+        let space = spaces::label(b);
+        show(ui.space_icon, space.is_none());
+        show(ui.space_name, space.is_some());
+        set_class(ui.space, "named", space.is_some());
+        gtk_label_set_text(ui.space_name, c(&space.unwrap_or_default()).as_ptr());
         let title = b.tabs.active_tab().map_or("Volant".into(), tab_title);
         gtk_window_set_title(ui.window, c(&title).as_ptr());
     }

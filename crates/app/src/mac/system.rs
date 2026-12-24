@@ -97,11 +97,12 @@ pub fn measure(b: &Browser, done: impl FnOnce(&mut Browser, u64, HashMap<TabId, 
     });
 }
 
-pub fn clear_website_data(b: &Browser) {
+pub fn clear_website_data(b: &mut Browser) {
     unsafe {
-        let store = WKWebsiteDataStore::defaultDataStore(b.mtm);
         let types = WKWebsiteDataStore::allWebsiteDataTypes(b.mtm);
         let done = RcBlock::new(|| {});
-        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done);
+        for s in b.spaces.list.iter().map(|s| s.id).collect::<Vec<_>>() {
+            super::web::store(b, s).removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done);
+        }
     }
 }

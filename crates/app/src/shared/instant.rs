@@ -36,7 +36,7 @@ pub fn is_spare(b: &Browser, id: TabId) -> bool {
 pub fn consider(b: &mut Browser, typed: &str, shown: &str) {
     let url = omnibox::resolve(shown, &b.settings.engine);
     let same = |a: &str, b: &str| omnibox::display(a).trim_end_matches('/') == omnibox::display(b).trim_end_matches('/');
-    let on = b.settings.canard && b.settings.instant && super::sleep::limit(b).is_none_or(|most| b.sleep.used < most);
+    let on = b.settings.canard && b.settings.instant && !b.tabs.is_private() && super::sleep::limit(b).is_none_or(|most| b.sleep.used < most);
     let sure = on && b.history.sure(typed, now()).is_some_and(|p| same(&p.url, &url)) && b.instant.judge.may(&url);
     if !sure {
         b.instant.wanted.clear();

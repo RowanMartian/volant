@@ -2,8 +2,8 @@
 //! keyboard shortcuts alike.
 
 use super::ffi::*;
-use super::{command, find, system, ui, web, with, Browser};
-use crate::shared::{instant, pages, sleep};
+use super::{command, find, system, theme, ui, web, with, Browser};
+use crate::shared::{instant, pages, sleep, spaces};
 use volant_core::store::Session;
 use volant_core::tabs::TabId;
 
@@ -25,11 +25,10 @@ pub fn restore(b: &mut Browser) {
     }
     let session = Session::load(&b.paths.session);
     if b.settings.restore_session && !session.tabs.is_empty() {
-        let now = super::now();
         // Every tab but the one in front stays asleep until you visit it.
-        let ids: Vec<TabId> = session.tabs.iter().map(|t| b.tabs.open(&t.url, &t.title, t.pinned, false, now)).collect();
-        b.tabs.list.iter_mut().for_each(|t| t.asleep = true);
-        select(b, ids.get(session.active).copied().unwrap_or(ids[0]));
+        if let Some(id) = b.tabs.restore(&session, &b.spaces, super::now()) {
+            select(b, id);
+        }
     } else {
         open_tab(b, NEWTAB, true);
     }
@@ -64,8 +63,11 @@ pub fn new_tab(b: &mut Browser) {
 }
 
 pub fn open_or_switch(b: &mut Browser, url: &str) {
-    if let Some(id) = b.tabs.list.iter().find(|t| t.url == url).map(|t| t.id) {
+    if let Some(id) = b.tabs.showing(url) {
         select(b, id);
+        if url.contains('#') {
+            web::load(b, id, url);
+        }
     } else {
         open_tab(b, url, true);
     }
@@ -81,6 +83,7 @@ pub fn select(b: &mut Browser, id: TabId) {
         find::close(b);
     }
     b.tabs.select(id, super::now());
+    theme::follow(b);
     unsafe { gtk_stack_set_visible_child(b.ui.stack, b.webs[&id].view.0) };
     sleep::front_changed(b);
     if let Some(kept) = woken {
@@ -110,6 +113,7 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
         }
     }
     web::release(b, id);
+    spaces::closed(b);
     ui::sync_tabs(b);
 }
 
@@ -127,7 +131,12 @@ pub fn reopen_closed(b: &mut Browser) {
 
 /// WebKit wants a new window (target=_blank, window.open): give it a tab.
 pub fn adopt_popup(b: &mut Browser, opener: P, url: &str, front: bool) -> P {
+    let space = b.webs.iter().find(|(_, w)| w.view.0 == opener).and_then(|(id, _)| b.tabs.get(*id)).map_or(b.tabs.space(), |t| t.space);
     let id = b.tabs.open(url, "", false, true, super::now());
+    if let Some(t) = b.tabs.get_mut(id) {
+        t.space = space;
+    }
+    let front = front && space == b.tabs.space();
     let view = web::create(b, id, Some(opener));
     // WebKit loads it itself; it's shown once this answer has reached it.
     super::later(move || with(move |b| if front { select(b, id) } else { ui::sync_tabs(b) }));
@@ -261,7 +270,7 @@ pub fn toggle_pin(b: &mut Browser, id: TabId) {
 
 pub fn select_index(b: &mut Browser, i: usize) {
     // Ctrl+9 always means the last tab, like every other browser.
-    let tab = if i >= 8 { b.tabs.list.last() } else { b.tabs.list.get(i) };
+    let tab = if i >= 8 { b.tabs.here().last() } else { b.tabs.here().nth(i) };
     if let Some(id) = tab.map(|t| t.id) {
         select(b, id);
     }

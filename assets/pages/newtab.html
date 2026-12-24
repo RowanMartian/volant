@@ -18,6 +18,7 @@ form.search input{flex:1;min-width:0;border:0;background:none;font-size:15px;hei
 form.search input::placeholder{color:var(--text3)}
 form.search input:focus,form.search input:focus-visible{outline:none}
 /* Wrapping row, centred on the search bar: any count, any last row, stays centred. */
+.private{width:min(460px,100%);margin:28px 0 0;text-align:center;color:var(--text2);font-size:13px;line-height:1.55}
 .sites{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;width:min(560px,100%);margin-top:40px}
 .site{width:96px;flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 6px 10px;border-radius:var(--r-md);color:var(--text);text-decoration:none!important}
 .site:hover{background:var(--fill-soft)}
@@ -76,6 +77,7 @@ form.search input:focus,form.search input:focus-visible{outline:none}
   <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 11l3.2 3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
   <input id="q" type="text" spellcheck="false" autocapitalize="off" autofocus>
 </form>
+<p class="private" id="private" hidden>These tabs keep no history, and their cookies and site data go when the last one closes. Downloads and favourites stay. Your network and the sites you visit can still see you.</p>
 <div class="sites" id="sites"></div>
 
 <button class="edit" id="edit" title="Edit your home page" aria-label="Edit your home page">
@@ -260,7 +262,11 @@ $$('#wx-unit button').forEach((b) => b.onclick = () => {
 
 renderSites();
 syncWeatherControls();
-if (W.on && W.place) { if (W.data) renderWeather(W.data); else volant.send('weatherFetch'); }
+if (V.private) {
+  document.title = 'Private Tab';
+  $('#private').hidden = false;
+  $('#sites').hidden = $('#edit').hidden = true;
+} else if (W.on && W.place) { if (W.data) renderWeather(W.data); else volant.send('weatherFetch'); }
 $('#q').focus();
 </script>
 </body>

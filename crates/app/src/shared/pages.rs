@@ -1,7 +1,7 @@
 //! Volant's own pages (volant://welcome, newtab, settings, history) and the
 //! messages they send back.
 
-use super::{favicons, weather};
+use super::{favicons, spaces, weather};
 use crate::os::{actions, blocking, system, theme, ui, updater, web, Browser};
 use volant_core::json::{self, Obj};
 use volant_core::search::{self, ENGINES};
@@ -59,7 +59,7 @@ fn page_data(b: &Browser, page: &str) -> String {
                 .str("unit", &s.weather_unit)
                 .str("data", weather::cached(b).unwrap_or(""))
                 .done();
-            Obj::new().raw("favorites", &favorites_json(b)).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
+            Obj::new().raw("favorites", &favorites_json(b)).bool("private", b.tabs.is_private()).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
         }
         "settings" => Obj::new()
             .raw("engines", &engines_json())
@@ -70,6 +70,7 @@ fn page_data(b: &Browser, page: &str) -> String {
             .str("commit", crate::COMMIT.map(|c| &c[..c.len().min(7)]).unwrap_or(""))
             .num("historyCount", b.history.len())
             .str("update", updater::state_word(b))
+            .raw("spaces", &if web::has_spaces() { spaces::json(b) } else { "null".into() })
             .done(),
         "history" => {
             let items = b.history.recent(3000).into_iter().map(|p| json::array([json::string(&p.url), json::string(&p.title), p.last.to_string()]));
@@ -227,6 +228,17 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             if let Some((from, to)) = value.split_once('\t').and_then(|(f, t)| Some((f.parse().ok()?, t.parse().ok()?))) {
                 b.favorites.reorder(from, to);
                 b.favorites.save(&b.paths.favorites);
+            }
+        }
+        "spaceAdd" => spaces::add(b, value),
+        "spaceRename" => {
+            if let Some((id, name)) = value.split_once('\t').and_then(|(id, name)| Some((id.parse().ok()?, name))) {
+                spaces::rename(b, id, name);
+            }
+        }
+        "spaceRemove" => {
+            if let Ok(id) = value.parse() {
+                spaces::remove(b, id);
             }
         }
         "weatherPlace" => weather::find_place(value),

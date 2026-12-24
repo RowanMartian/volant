@@ -127,6 +127,7 @@ extern "C" {
     pub fn gtk_button_set_child(b: P, child: P);
     pub fn gtk_label_new(text: Str) -> P;
     pub fn gtk_label_set_text(l: P, text: Str);
+    pub fn gtk_label_set_max_width_chars(l: P, n: c_int);
     pub fn gtk_label_set_ellipsize(l: P, mode: c_int);
     pub fn gtk_label_set_xalign(l: P, x: f32);
     pub fn gtk_image_new() -> P;

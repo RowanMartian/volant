@@ -14,6 +14,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
 use crate::shared::palette::{tile, TILE_COLORS};
+use crate::shared::spaces;
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
 use volant_core::tabs::TabId;
@@ -121,6 +122,10 @@ pub struct Ui {
     pub new_tab: Retained<Hit>,
     pub new_tab_icon: Retained<NSImageView>,
     pub new_tab_label: Retained<NSTextField>,
+    /// Which space is in front, and the way to the others.
+    pub space: Retained<Hit>,
+    space_icon: Retained<NSImageView>,
+    space_name: Retained<NSTextField>,
     pub scroll: Retained<NSScrollView>,
     pub list: Retained<Flipped>,
     pub rows: Vec<Row>,
@@ -203,6 +208,16 @@ impl Ui {
         new_tab.addSubview(&new_tab_label);
         new_tab.setToolTip(Some(&ns("New Tab (⌘T)")));
         sidebar.addSubview(&new_tab);
+        let space = Hit::new(Kind::Space, 0, rect(SIDEBAR_W - 10.0 - 28.0, 98.0, 28.0, 24.0), true, mtm);
+        if let Some(l) = space.layer() {
+            l.setCornerRadius(7.0);
+        }
+        let space_icon = views::image_view(symbol("square.on.square", 12.0, Weight::Medium).as_deref(), rect(0.0, 0.0, 28.0, 24.0), None, mtm);
+        let space_name = label("", 11.5, Weight::Medium, theme::current().text2, mtm);
+        space.addSubview(&space_icon);
+        space.addSubview(&space_name);
+        space.setToolTip(Some(&ns("Spaces and private tabs")));
+        sidebar.addSubview(&space);
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H));
         scroll.setDrawsBackground(false);
@@ -257,6 +272,9 @@ impl Ui {
             new_tab,
             new_tab_icon,
             new_tab_label,
+            space,
+            space_icon,
+            space_name,
             scroll,
             list,
             rows: Vec::new(),
@@ -406,7 +424,7 @@ fn fill_row(b: &Browser, r: &Row) {
 
 /// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
 pub fn sync_tabs(b: &mut Browser) {
-    let ids: Vec<TabId> = b.tabs.list.iter().map(|t| t.id).collect();
+    let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
     let have: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).collect();
     if ids != have {
         for r in b.ui.rows.drain(..) {
@@ -488,6 +506,15 @@ pub fn update_chrome(b: &Browser) {
     let loading = web.map(|w| unsafe { w.web.isLoading() }).unwrap_or(false);
     ui.reload.img.setImage(symbol(if loading { "xmark" } else { "arrow.clockwise" }, if loading { 12.0 } else { 13.0 }, Weight::Medium).as_deref());
     ui.reload.hit.setToolTip(Some(&ns(if loading { "Stop (⌘.)" } else { "Reload (⌘R)" })));
+    let space = spaces::label(b);
+    ui.space_icon.setHidden(space.is_some());
+    ui.space_name.setHidden(space.is_none());
+    ui.space.set_fill(space.is_some().then_some(t.fill));
+    set_text(&ui.space_name, &space.clone().unwrap_or_default());
+    let wide = if space.is_some() { ui.space_name.intrinsicContentSize().width.ceil().min(104.0) + 16.0 } else { 28.0 };
+    ui.space.setFrame(rect(SIDEBAR_W - 10.0 - wide, 98.0, wide, 24.0));
+    ui.space_name.setFrame(rect(8.0, 4.0, wide - 16.0, 16.0));
+    ui.new_tab.setFrame(rect(10.0, 94.0, SIDEBAR_W - 24.0 - wide, 32.0));
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     b.window.setTitle(&ns(&title));
 }
@@ -592,6 +619,9 @@ pub fn repaint(b: &mut Browser) {
         btn.hit.restyle();
     }
     views::tint(&ui.new_tab_icon, t.text2);
+    views::tint(&ui.space_icon, t.text2);
+    views::recolor(&ui.space_name, t.text2);
+    ui.space.restyle();
     views::recolor(&ui.new_tab_label, t.text2);
     views::recolor(&ui.downloads_label, t.text2);
     views::recolor(&ui.update_label, t.accent);

@@ -62,6 +62,18 @@ pub const DARK: Theme = Theme {
     scrim: alpha(Rgba(0.0, 0.0, 0.0, 1.0), 0.42),
 };
 
+/// Private tabs, whatever the rest looks like.
+pub const PRIVATE: Theme = Theme {
+    side: hex(0x2a2440),
+    panel: hex(0x352e50),
+    fill: hex(0x3a3357),
+    text2: hex(0xb5aed0),
+    text3: hex(0x8078a0),
+    accent: hex(0xa78bfa),
+    accent_soft: alpha(hex(0xa78bfa), 0.20),
+    ..DARK
+};
+
 /// Behind the first letter of a site that has no icon.
 pub const TILE_COLORS: [u32; 8] = [0x0088fe, 0x7b5cf5, 0xe0457b, 0xf26b3a, 0xe2a400, 0x23a559, 0x0fa5a5, 0x5b6b82];
 

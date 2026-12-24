@@ -146,6 +146,12 @@ define_class!(
             with(move |b| actions::shield_menu_action(b, tag));
         }
 
+        #[unsafe(method(spaceMenu:))]
+        fn space_menu_action(&self, sender: &NSMenuItem) {
+            let n = sender.tag() as u64;
+            with(move |b| crate::shared::spaces::chosen(b, n));
+        }
+
         #[unsafe(method(tabMenu:))]
         fn tab_menu_action(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
