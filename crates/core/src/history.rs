@@ -347,6 +347,32 @@ impl History {
         self.write(&format!("v\t{now}\t{url}\t{title}\n"));
     }
 
+    /// Adds what another browser knew, and says how many pages were new. Pages
+    /// already here keep the more recent visit and the higher count.
+    pub fn import(&mut self, pages: Vec<Page>) -> usize {
+        let before = self.pages.len();
+        for p in pages {
+            let url = clean(&p.url);
+            if !recordable(&url) || p.last == 0 {
+                continue;
+            }
+            let i = self.slot(&url);
+            let have = &mut self.pages[i];
+            have.visits = have.visits.max(p.visits).max(1);
+            have.last = have.last.max(p.last);
+            if have.title.is_empty() {
+                have.title = clean(&p.title);
+            }
+        }
+        *self.index.get_mut() = None;
+        *self.top_cache.get_mut() = None;
+        self.compact();
+        if let Some(path) = &self.path {
+            self.log = OpenOptions::new().create(true).append(true).open(path).ok();
+        }
+        self.pages.len() - before
+    }
+
     /// Updates the title of a page you've visited (titles arrive after the visit).
     pub fn set_title(&mut self, url: &str, title: &str) {
         let Some(&i) = self.by_url.get(url) else { return };
@@ -572,6 +598,23 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_in_another_browsers() {
+        let path = std::env::temp_dir().join(format!("volant-history-import-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let page = |url: &str, visits, last| Page { url: url.into(), title: "Theirs".into(), visits, last };
+        let mut h = History::open(&path);
+        h.visit("https://a.example/", "Mine", 500);
+        assert_eq!(h.import(vec![page("https://a.example/", 9, 100), page("https://b.example/", 0, 300), page("chrome://x", 1, 1)]), 1);
+        h.visit("https://c.example/", "C", 600);
+        drop(h);
+        let h = History::open(&path);
+        let _ = std::fs::remove_file(&path);
+        let a = h.get("https://a.example/").unwrap();
+        assert_eq!((a.title.as_str(), a.visits, a.last, h.len()), ("Mine", 9, 500, 3));
+        assert_eq!(h.get("https://b.example/").unwrap().visits, 1);
+    }
 
     #[test]
     fn log_round_trip_and_rank() {

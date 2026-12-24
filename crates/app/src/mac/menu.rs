@@ -44,6 +44,9 @@ pub enum Cmd {
     PickElement,
     BlockerSettings,
     PrivateTab,
+    Bookmark,
+    Bookmarks,
+    Import,
     Tab1 = 100,
 }
 
@@ -51,6 +54,7 @@ const CMDS: &[Cmd] = &[
     Cmd::Settings, Cmd::MakeDefault, Cmd::NewTab, Cmd::OpenLocation, Cmd::ReopenTab, Cmd::CloseTab, Cmd::Print, Cmd::Find, Cmd::FindNext,
     Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
     Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings, Cmd::PrivateTab,
+    Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import,
 ];
 
 const CMD: u8 = 1;
@@ -203,6 +207,10 @@ pub fn install(b: &Browser) {
         .cmd("New Tab Page", "h", CMD | SHIFT, Cmd::Home)
         .sep()
         .cmd("Show All History", "y", CMD, Cmd::History)
+        .cmd("Bookmark This Page", "d", CMD | SHIFT, Cmd::Bookmark)
+        .cmd("Show Bookmarks", "o", CMD | SHIFT, Cmd::Bookmarks)
+        .sep()
+        .cmd("Import from Another Browser…", "", 0, Cmd::Import)
         .done(&bar);
 
     let tabs = Builder::new(b, "Tabs")
@@ -296,6 +304,9 @@ pub fn run(b: &mut Browser, tag: isize) {
         Cmd::CheckUpdates => super::updater::check(b, true),
         Cmd::PickElement => super::blocking::pick_element(b),
         Cmd::BlockerSettings => actions::open_or_switch(b, "volant://blocker"),
+        Cmd::Bookmark => crate::shared::import::toggle(b),
+        Cmd::Bookmarks => actions::open_or_switch(b, "volant://bookmarks"),
+        Cmd::Import => actions::open_or_switch(b, "volant://import"),
         Cmd::PrivateTab => crate::shared::spaces::private(b),
         Cmd::Tab1 => {}
     }

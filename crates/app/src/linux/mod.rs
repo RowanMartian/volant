@@ -41,6 +41,7 @@ pub struct Paths {
     pub session: PathBuf,
     pub history: PathBuf,
     pub favorites: PathBuf,
+    pub bookmarks: PathBuf,
     pub spaces: PathBuf,
     pub downloads: PathBuf,
 }
@@ -59,6 +60,7 @@ impl Paths {
             session: data.join("session.txt"),
             history: data.join("history.log"),
             favorites: data.join("favorites.txt"),
+            bookmarks: data.join("bookmarks.txt"),
             spaces: data.join("spaces.txt"),
             downloads: system::downloads_dir(&home),
             data,
@@ -79,6 +81,9 @@ pub struct Browser {
     pub settings: Settings,
     pub spaces: Spaces,
     pub favorites: volant_core::store::Favorites,
+    pub bookmarks: volant_core::bookmarks::Bookmarks,
+    /// What the address pill says for a moment.
+    pub says: Option<&'static str>,
     pub weather: weather::Cache,
     pub paths: Paths,
     /// Site icons for the sidebar, by host.
@@ -219,6 +224,7 @@ fn start(app: P) {
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
+    let bookmarks = volant_core::bookmarks::Bookmarks::load(&paths.bookmarks);
     let spaces = Spaces::load(&paths.spaces);
     let window = unsafe { gtk_application_window_new(app) };
     let ui = ui::Ui::build(window);
@@ -236,6 +242,8 @@ fn start(app: P) {
         settings,
         spaces,
         favorites,
+        bookmarks,
+        says: None,
         weather: Default::default(),
         icons: HashMap::new(),
         command,

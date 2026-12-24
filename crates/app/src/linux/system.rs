@@ -11,6 +11,7 @@ use volant_core::tabs::TabId;
 /// Volant's pages are written for the Mac. (Longer matches first.)
 pub const WORDS: &[(&str, &str)] = &[
     ("⇧ ⌘ T", "Ctrl Shift T"),
+    ("⇧ ⌘ D", "Ctrl Shift D"),
     ("'⌘ ", "'Ctrl "),
     ("⇧⌘R", "Ctrl+Alt+R"),
     ("View → Block Element… (⌥⌘B)", "Right-click the shield → Block Element… (Ctrl+Alt+B)"),

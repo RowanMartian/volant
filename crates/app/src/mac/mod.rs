@@ -43,6 +43,7 @@ pub struct Paths {
     pub session: PathBuf,
     pub history: PathBuf,
     pub favorites: PathBuf,
+    pub bookmarks: PathBuf,
     pub spaces: PathBuf,
     pub downloads: PathBuf,
 }
@@ -57,6 +58,7 @@ impl Paths {
             session: data.join("session.txt"),
             history: data.join("history.log"),
             favorites: data.join("favorites.txt"),
+            bookmarks: data.join("bookmarks.txt"),
             spaces: data.join("spaces.txt"),
             downloads: home.join("Downloads"),
             data,
@@ -86,6 +88,9 @@ pub struct Browser {
     /// Cookies and data of the spaces that have been opened (but the first, which has the usual ones).
     pub stores: HashMap<SpaceId, Retained<WKWebsiteDataStore>>,
     pub favorites: volant_core::store::Favorites,
+    pub bookmarks: volant_core::bookmarks::Bookmarks,
+    /// What the address pill says for a moment.
+    pub says: Option<&'static str>,
     pub weather: weather::Cache,
     pub update: updater::State,
     pub paths: Paths,
@@ -213,6 +218,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
+    let bookmarks = volant_core::bookmarks::Bookmarks::load(&paths.bookmarks);
     let spaces = Spaces::load(&paths.spaces);
     theme::apply_appearance(settings.appearance, mtm);
 
@@ -232,6 +238,8 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         spaces,
         stores: HashMap::new(),
         favorites,
+        bookmarks,
+        says: None,
         weather: Default::default(),
         update: Default::default(),
         paths,

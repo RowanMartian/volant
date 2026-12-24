@@ -3,6 +3,7 @@
 pub mod enginetest;
 pub mod favicons;
 pub mod files;
+pub mod import;
 pub mod instant;
 pub mod logins;
 pub mod pages;

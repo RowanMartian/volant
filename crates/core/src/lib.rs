@@ -22,6 +22,7 @@
 //! * [`macho`]: universal (fat) Mach-O binaries, as `lipo -create` makes them.
 
 
+pub mod bookmarks;
 pub mod deflate;
 pub mod favicon;
 pub mod hash;

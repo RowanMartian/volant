@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bookmarks</title>
+<link rel="stylesheet" href="volant://app/style.css">
+<style>
+body{padding:56px 24px 64px}
+.wrap{width:min(720px,100%);margin:0 auto}
+.top{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+h1{font-size:24px;font-weight:700;letter-spacing:-.02em;flex:1}
+.search{width:240px}
+h2{font-size:12px;font-weight:600;color:var(--text3);margin:22px 0 6px 12px}
+.item{display:flex;align-items:center;gap:12px;height:44px;padding:0 8px 0 12px;border-radius:var(--r-sm);color:var(--text);text-decoration:none!important}
+.item:hover{background:var(--fill-soft)}
+.item .tx{flex:1;min-width:0;display:flex;gap:10px;align-items:baseline}
+.item .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;max-width:60%}
+.item .h{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text3);font-size:12px;flex:1}
+.item time{color:var(--text3);font-size:12px;font-variant-numeric:tabular-nums}
+.item .x{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--text3);visibility:hidden;font-size:16px}
+.item:hover .x{visibility:visible}
+.item .x:hover{background:var(--fill);color:var(--text)}
+.empty{color:var(--text3);text-align:center;padding:80px 0}
+</style>
+</head>
+<body>
+<script id="volant-data" type="application/json">__VOLANT_DATA__</script>
+<script>window.VOLANT_SAMPLE = { bookmarks: [['https://github.com/RowanMartian/volant','Volant',''],['https://doc.rust-lang.org/book/','The Rust Programming Language','Reading']] };</script>
+<script src="volant://app/volant.js"></script>
+
+<div class="wrap">
+  <div class="top"><h1>Bookmarks</h1><input class="field search" id="q" type="search" placeholder="Search bookmarks" autocomplete="off" spellcheck="false">
+    <a class="btn" href="volant://import">Import…</a></div>
+  <div id="list"></div>
+</div>
+
+<script>
+let items = V.bookmarks || [];
+const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+function render() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = items.filter((b) => words.every((w) => b.join(' ').toLowerCase().includes(w)));
+  if (!shown.length) { $('#list').innerHTML = `<div class="empty">${items.length ? 'No matches' : 'Press ⇧ ⌘ D on a page to bookmark it.'}</div>`; return; }
+  // The ones in no folder first, newest first; then each folder.
+  const folders = new Map([['', []]]);
+  for (const b of shown) { if (!folders.has(b[2])) folders.set(b[2], []); folders.get(b[2]).push(b); }
+  folders.get('').reverse();
+  let html = '', left = 3000;
+  for (const [name, list] of folders) {
+    if (name && left > 0) html += `<h2>${esc(name)}</h2>`;
+    for (const [u, t] of list.slice(0, Math.max(0, left))) {
+      const h = host(u);
+      html += `<a class="item" href="${esc(u)}">${siteIcon(h, u, 22)}<span class="tx"><span class="t">${esc(t || h)}</span><span class="h">${esc(h)}</span></span>
+        <button class="x" data-url="${esc(u)}" title="Remove">×</button></a>`;
+    }
+    left -= list.length;
+  }
+  $('#list').innerHTML = html;
+}
+$('#list').addEventListener('click', (e) => {
+  const x = e.target.closest('.x');
+  if (!x) return;
+  e.preventDefault();
+  volant.send('bookmarkRemove', x.dataset.url);
+  items = items.filter(([u]) => u !== x.dataset.url);
+  render();
+});
+$('#q').oninput = render;
+render();
+$('#q').focus();
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 use super::command::{self, Mode};
 use super::ffi::*;
 use super::{actions, blocking, find, system, ui, with, Browser};
-use crate::shared::spaces;
+use crate::shared::{import, spaces};
 use std::ffi::{c_int, c_uint};
 
 const SHIFT: u32 = 1;
@@ -94,6 +94,8 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
                 actions::toggle_pin(b, id);
             }
         }
+        (CS, 'd') => import::toggle(b),
+        (CS, 'o') => actions::open_or_switch(b, "volant://bookmarks"),
         (CTRL, 'p') => actions::print(b),
         (CTRL, 'h') => actions::open_or_switch(b, "volant://history"),
         (CTRL, ',') => actions::open_or_switch(b, "volant://settings"),

@@ -621,7 +621,7 @@ fn menu(parent: P, items: &[(&str, u64)], f: unsafe extern "C" fn(P, P), data: u
 fn tab_menu(b: &Browser, id: TabId) {
     let (Some(r), Some(t)) = (b.ui.rows.iter().find(|r| r.id == id), b.tabs.get(id)) else { return };
     let pin = if t.pinned { "Unpin Tab" } else { "Pin Tab" };
-    menu(r.root, &[(pin, 0), ("Duplicate Tab", 1), ("Copy Link", 4), ("Close Tab", 2), ("Close Other Tabs", 3)], tab_chosen, id);
+    menu(r.root, &[(pin, 0), ("Duplicate Tab", 1), ("Copy Link", 4), ("Bookmarks", 5), ("Close Tab", 2), ("Close Other Tabs", 3)], tab_chosen, id);
 }
 
 unsafe extern "C" fn tab_chosen(_: P, data: P) {
@@ -637,6 +637,7 @@ unsafe extern "C" fn tab_chosen(_: P, data: P) {
                     let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
                     others.into_iter().for_each(|o| actions::close_tab(b, o));
                 }
+                5 => actions::open_or_switch(b, "volant://bookmarks"),
                 _ => system::copy_text(b, &url),
             }
         })

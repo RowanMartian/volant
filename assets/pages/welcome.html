@@ -40,7 +40,7 @@ h2{font-size:22px;font-weight:700;letter-spacing:-.015em}
 </head>
 <body>
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
-<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo','Private search, no tracking'],['google','Google',''],['brave','Brave Search',''],['kagi','Kagi',''],['bing','Bing',''],['ecosia','Ecosia','']], settings: { engine: 'duckduckgo', ublock: true }, isDefault: false, version: '0.1.0' };</script>
+<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo','Private search, no tracking'],['google','Google',''],['brave','Brave Search',''],['kagi','Kagi',''],['bing','Bing',''],['ecosia','Ecosia','']], settings: { engine: 'duckduckgo', ublock: true }, isDefault: false, version: '0.1.0', sources: ['Chrome', 'Firefox'] };</script>
 <script src="volant://app/volant.js"></script>
 
 <div class="wrap">
@@ -66,6 +66,12 @@ h2{font-size:22px;font-weight:700;letter-spacing:-.015em}
   <section class="step" data-step="blocking">
     <div class="head"><h2>Block ads and trackers</h2><p class="lead">Powered by uBlock. Change lists, add your own filters or trust a site any time in Settings.</p></div>
     <div class="choices" id="blocking"></div>
+    <div class="actions"><button class="btn ghost" data-back>Back</button><span class="grow"></span><button class="btn primary" data-next>Continue</button></div>
+  </section>
+
+  <section class="step" data-step="import">
+    <div class="head"><h2>Bring your things</h2><p class="lead" id="imported">Bookmarks and history from the browser you’re coming from. Passwords can follow, in Settings.</p></div>
+    <div class="choices" id="sources"></div>
     <div class="actions"><button class="btn ghost" data-back>Back</button><span class="grow"></span><button class="btn primary" data-next>Continue</button></div>
   </section>
 
@@ -98,6 +104,7 @@ const KEYS = [
   ['New tab: search or type an address', '⌘ T'], ['Edit the address', '⌘ L'], ['Show or hide the sidebar', '⌘ S'],
   ['Pin the current tab', '⌘ D'], ['Reopen a closed tab', '⇧ ⌘ T'], ['Find on the page', '⌘ F'],
 ];
+if (!(V.sources || []).length) $('[data-step=import]').remove();
 const steps = $$('.step');
 let at = 0;
 $('#dots').innerHTML = steps.map(() => '<i></i>').join('');
@@ -126,6 +133,11 @@ function choices(el, items, current, key) {
 }
 choices($('#engines'), (V.engines || []).map(([id, name]) => [id, name, ENGINE_NOTES[id] || '']), (V.settings || {}).engine, 'engine');
 choices($('#blocking'), LEVELS, (V.settings || {}).ublock === false ? '0' : '1', 'ublock');
+$$('#sources').forEach((el) => {
+  el.innerHTML = V.sources.map((name) => `<button class="choice" data-from="${esc(name)}"><span class="ic">${esc(name[0])}</span><span class="tx"><b>${esc(name)}</b></span></button>`).join('');
+  $$('.choice', el).forEach((c) => c.onclick = () => { c.classList.add('on'); $('#imported').textContent = 'Importing…'; volant.send('importFrom', c.dataset.from); });
+  window.volantImported = (text) => { $('#imported').textContent = text; };
+});
 $('#keys').innerHTML = KEYS.map(([l, k]) => `<div class="key"><span>${esc(l)}</span><span>${shortcutKeys(k)}</span></div>`).join('');
 
 function markDefault(yes) {

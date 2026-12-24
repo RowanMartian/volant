@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Import</title>
+<link rel="stylesheet" href="volant://app/style.css">
+<style>
+body{padding:56px 24px 64px}
+.wrap{width:min(600px,100%);margin:0 auto}
+h1{font-size:24px;font-weight:700;letter-spacing:-.02em;margin-bottom:8px}
+.lead,.note{color:var(--text2);line-height:1.5;margin:0 0 18px}
+.note{min-height:1.5em}
+.row{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 14px;background:var(--fill-soft);border-radius:var(--r-md);margin-bottom:8px}
+.row .tx{flex:1;min-width:0}
+.row b{display:block;font-weight:550}
+.row small{display:block;color:var(--text3);font-size:12px;line-height:1.45}
+</style>
+</head>
+<body>
+<script id="volant-data" type="application/json">__VOLANT_DATA__</script>
+<script>window.VOLANT_SAMPLE = { sources: ['Safari', 'Chrome (Me)', 'Firefox'] };</script>
+<script src="volant://app/volant.js"></script>
+
+<div class="wrap">
+  <h1>Bring your things</h1>
+  <p class="lead">Your bookmarks and history, from the browsers on this computer. They’re only read, and nothing leaves it.</p>
+  <p class="note" id="note" role="status"></p>
+  <div id="list"></div>
+  <div class="row"><div class="tx"><b>A bookmarks file</b><small>The HTML file any browser can export its bookmarks to</small></div>
+    <button class="btn" id="pick">Choose File…</button><input type="file" id="file" accept=".html,.htm,text/html" hidden></div>
+  <div class="row"><div class="tx"><b>Passwords</b><small>From the CSV file any browser can export its passwords to</small></div>
+    <a class="btn" href="volant://passwords">Passwords…</a></div>
+</div>
+
+<script>
+const note = $('#note');
+$('#list').innerHTML = (V.sources || []).map((name) => `<div class="row"><div class="tx"><b>${esc(name)}</b><small>Bookmarks and history</small></div><button class="btn primary" data-from="${esc(name)}">Import</button></div>`).join('');
+$('#list').onclick = (e) => {
+  const x = e.target.closest('button');
+  if (!x) return;
+  note.textContent = 'Importing…';
+  volant.send('importFrom', x.dataset.from);
+};
+$('#pick').onclick = () => $('#file').click();
+$('#file').onchange = async () => {
+  const f = $('#file').files[0];
+  if (f) volant.send('importFile', await f.text());
+  $('#file').value = '';
+};
+window.volantImported = (text) => { note.textContent = text; };
+</script>
+</body>
+</html>

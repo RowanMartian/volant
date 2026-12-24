@@ -1,7 +1,7 @@
 //! Volant's own pages (volant://welcome, newtab, settings, history) and the
 //! messages they send back.
 
-use super::{favicons, logins, spaces, weather};
+use super::{favicons, import, logins, spaces, weather};
 use crate::os::{actions, blocking, system, theme, ui, updater, web, Browser};
 use volant_core::json::{self, Obj};
 use volant_core::search::{self, ENGINES};
@@ -13,6 +13,8 @@ const WELCOME: &str = include_str!("../../../../assets/pages/welcome.html");
 const NEWTAB: &str = include_str!("../../../../assets/pages/newtab.html");
 const SETTINGS: &str = include_str!("../../../../assets/pages/settings.html");
 const HISTORY: &str = include_str!("../../../../assets/pages/history.html");
+const BOOKMARKS: &str = include_str!("../../../../assets/pages/bookmarks.html");
+const IMPORT: &str = include_str!("../../../../assets/pages/import.html");
 const PASSWORDS: &str = include_str!("../../../../assets/pages/passwords.html");
 const ERROR: &str = include_str!("../../../../assets/pages/error.html");
 const READER: &str = include_str!("../../../../assets/pages/reader.html");
@@ -47,7 +49,7 @@ fn binary_mb() -> Option<String> {
 fn page_data(b: &Browser, page: &str) -> String {
     match page {
         "welcome" => {
-            let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).bool("isDefault", system::is_default()).str("version", crate::VERSION);
+            let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).raw("sources", &import::json()).bool("isDefault", system::is_default()).str("version", crate::VERSION);
             if let Some(mb) = binary_mb() {
                 o = o.str("binaryMB", &mb);
             }
@@ -115,6 +117,8 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         }
         "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
         "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
+        "bookmarks" => ("text/html", fill(BOOKMARKS, &Obj::new().raw("bookmarks", &import::bookmarks_json(b)).done())),
+        "import" => ("text/html", fill(IMPORT, &Obj::new().raw("sources", &import::json()).done())),
         "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
         "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         "error" | "reader" => ("text/html", real_page(url)),
@@ -234,6 +238,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             }
         }
         "loginList" | "loginCopy" | "loginRemove" | "loginImport" => logins::handle(b, cmd, value),
+        "importFrom" | "importFile" | "bookmarkRemove" => import::handle(b, cmd, value),
         "spaceAdd" => spaces::add(b, value),
         "spaceRename" => {
             if let Some((id, name)) = value.split_once('\t').and_then(|(id, name)| Some((id.parse().ok()?, name))) {
