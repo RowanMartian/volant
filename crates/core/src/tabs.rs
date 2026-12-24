@@ -1,5 +1,5 @@
 //! The tab strip as data: order, pinning, selection, closed-tab memory and
-//! which tabs have been idle long enough to sleep. The macOS shell mirrors this
+//! which tabs have been idle long enough to sleep. The app mirrors this
 //! with web views; keeping the rules here makes them testable anywhere.
 
 use crate::store::{SavedTab, Session};
@@ -134,15 +134,6 @@ impl Tabs {
         self.list.insert(at, t);
     }
 
-    /// Moves a tab to position `to`, keeping pinned tabs above the rest.
-    pub fn move_to(&mut self, id: TabId, to: usize) {
-        let Some(i) = self.index(id) else { return };
-        let t = self.list.remove(i);
-        let p = self.pinned_count();
-        let to = if t.pinned { to.min(p) } else { to.clamp(p, self.list.len()) };
-        self.list.insert(to, t);
-    }
-
     /// The tab `delta` steps away from the current one, wrapping around (⌃Tab).
     pub fn neighbor(&self, delta: isize) -> Option<TabId> {
         let n = self.list.len() as isize;
@@ -206,7 +197,6 @@ mod tests {
         assert_eq!(t.list[0].id, b);
         let p = t.open("p", "", true, false, 0);
         assert_eq!(t.list[1].id, p);
-        t.move_to(a, 0);
         assert_eq!(t.list[2].id, a, "unpinned tabs stay below pinned ones");
         t.select(a, 0);
         assert_eq!(t.neighbor(1), Some(b));

@@ -156,12 +156,6 @@ impl Value {
             _ => None,
         }
     }
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Value::Num(n) => Some(*n),
-            _ => None,
-        }
-    }
     pub fn as_array(&self) -> &[Value] {
         match self {
             Value::Arr(a) => a,
@@ -351,7 +345,7 @@ mod tests {
         let j = r#" {"a": [1, -2.5e3, true, false, null], "s": "x\"y\u00e9\ud83d\ude00\n", "o": {"k": "v"}, "e": {}, "z": []} "#;
         let v = parse(j).unwrap();
         assert_eq!(v.get("a").unwrap().as_array().len(), 5);
-        assert_eq!(v.get("a").unwrap().as_array()[1].as_f64(), Some(-2500.0));
+        assert!(matches!(v.get("a").unwrap().as_array()[1], Value::Num(n) if n == -2500.0));
         assert_eq!(v.str_at("s"), Some("x\"yé😀\n"));
         assert_eq!(v.get("o").unwrap().str_at("k"), Some("v"));
         assert_eq!(v.get("e"), Some(&Value::Obj(vec![])));

@@ -1418,17 +1418,6 @@ pub fn bundle_json(b: &Bundle) -> String {
     format!("{{\"hide\":{},\"procedural\":{},\"scriptlets\":{calls}}}", strs(&b.hide), strs(&b.procedural))
 }
 
-/// A list for the sites you've trusted: blocking off there.
-pub fn trusted_list(domains: &[String]) -> Option<String> {
-    let doms: Vec<String> = domains.iter().filter_map(|d| webkit_domain(d)).collect();
-    if doms.is_empty() {
-        return None;
-    }
-    let mut l = RuleList::new();
-    l.push(&Trigger { url_filter: ".*".into(), if_domain: doms, ..Default::default() }, "ignore-previous-rules", None);
-    Some(l.finish())
-}
-
 /// Whether `host` is one of the trusted sites (or under one).
 pub fn is_trusted(host: &str, trusted: &[String]) -> bool {
     let host = host.to_ascii_lowercase();
@@ -1579,7 +1568,6 @@ mod tests {
         let t = vec!["example.com".to_string()];
         assert!(is_trusted("www.example.com", &t) && is_trusted("a.example.com", &t));
         assert!(!is_trusted("notexample.com", &t));
-        assert!(trusted_list(&t).unwrap().contains("*example.com"));
     }
 
     #[test]

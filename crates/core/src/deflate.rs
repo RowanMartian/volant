@@ -524,42 +524,6 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// Adler-32, zlib's checksum.
-fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for part in data.chunks(5552) {
-        for &x in part {
-            a += x as u32;
-            b += a;
-        }
-        a %= 65521;
-        b %= 65521;
-    }
-    b << 16 | a
-}
-
-/// Unpacks a zlib stream (RFC 1950), checking its sum.
-pub fn unzlib(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
-    let [cmf, flg, rest @ ..] = data else { return Err(Error::Truncated) };
-    if cmf & 15 != 8 || (*cmf as u16 * 256 + *flg as u16) % 31 != 0 || flg & 32 != 0 {
-        return Err(Error::Corrupt);
-    }
-    let (out, used) = inflate_counted(rest, limit)?;
-    let sum = rest.get(used..used + 4).ok_or(Error::Truncated)?;
-    if sum != adler32(&out).to_be_bytes() || rest.len() != used + 4 {
-        return Err(Error::Corrupt);
-    }
-    Ok(out)
-}
-
-/// Packs `data` as a zlib stream.
-pub fn zlib(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x9c];
-    out.extend(deflate(data));
-    out.extend(adler32(data).to_be_bytes());
-    out
-}
-
 /// Packs `data` as a gzip file.
 pub fn gzip(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
@@ -748,17 +712,9 @@ mod tests {
 
     #[test]
     fn wrapped_streams() {
-        assert_eq!(adler32(b"Wikipedia"), 0x11e60398);
         for data in [b"".to_vec(), b"hello hello hello".to_vec(), sample()] {
             assert_eq!(gunzip(&gzip(&data), 1 << 30).unwrap(), data);
-            let z = zlib(&data);
-            assert_eq!(unzlib(&z, 1 << 30).unwrap(), data);
-            assert!(unzlib(&z[..z.len() - 1], 1 << 30).is_err());
-            let mut bad = z;
-            *bad.last_mut().unwrap() ^= 1;
-            assert!(unzlib(&bad, 1 << 30).is_err());
         }
-        assert!(unzlib(&[0x78], 9).is_err() && unzlib(&[0, 0, 0], 9).is_err());
     }
 
     fn sample() -> Vec<u8> {
