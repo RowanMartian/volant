@@ -119,11 +119,13 @@ fn repaint(b: &mut Browser) {
     for w in b.webs.values() {
         web::paint_background(b, w.view.ptr());
     }
+    super::pages::tell(b, super::pages::News::Motion);
 }
 
 /// The colours of the letter tiles, which are the same in light and dark.
 fn tile_css() -> String {
-    TILE_COLORS.iter().enumerate().map(|(i, c)| format!(".volant .letter.tile{i} {{ background-color: #{c:06x}; }}\n")).collect()
+    let pots: String = volant_core::notes::PALETTE.iter().enumerate().map(|(i, c)| format!(".volant .pot{i} {{ background-color: {}; }}\n", c[super::pages::is_dark() as usize])).collect();
+    pots + &TILE_COLORS.iter().enumerate().map(|(i, c)| format!(".volant .letter.tile{i} {{ background-color: #{c:06x}; }}\n")).collect::<String>()
 }
 
 /// Private tabs, whatever the rest looks like.
@@ -179,6 +181,11 @@ const CSS: &str = "
 .volant .footer { padding: 4px 8px 8px 8px; }
 .volant button.downloads { font-weight: normal; font-size: .9em; padding: 0 8px; }
 
+.volant .holder { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; margin: 0 2px; }
+.volant .holder button { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; }
+.volant .holder button.on { background-color: @raised; }
+.volant .holder button.news image { color: @accent_color; }
+
 .volant .letter { color: white; border-radius: 4px; font-size: 9px; font-weight: 700; min-width: 16px; min-height: 16px; }
 .volant .big .letter { border-radius: 6px; font-size: 13px; min-width: 24px; min-height: 24px; }
 .volant .tile { background-color: alpha(currentColor, .08); border-radius: 12px; min-width: 48px; min-height: 48px; }
@@ -228,6 +235,71 @@ const CSS: &str = "
 .volant .facts > box { background-color: alpha(currentColor, .05); border-radius: 12px; padding: 14px; }
 .volant textview, .volant textview > text { background: none; }
 .volant .filters { background-color: alpha(currentColor, .05); border-radius: 12px; padding: 12px; }
+
+.volant .private .head { padding: 18px 18px 8px 18px; }
+.volant .private .hold { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; }
+.volant .private .hold button { min-height: 28px; min-width: 30px; padding: 0 10px; border-radius: 7px; background: none; font-weight: 500; }
+.volant .private .hold button.image-button { padding: 0; }
+.volant .private .hold button.on { background-color: @raised; }
+.volant .private .tools button.on, .volant .private .head button.on { color: @accent_color; }
+.volant .private button.starry.on, .volant .private .star { color: #e5a50a; }
+.volant .private .offer { background-color: alpha(@accent_bg_color, .12); border-radius: 12px; padding: 8px 8px 8px 14px; margin: 0 18px 8px 18px; }
+.volant .private .sheet .offer, .volant .private .letterbox .offer { margin: 0; }
+.volant .private .emblem { background-color: alpha(currentColor, .07); border-radius: 18px; padding: 18px; }
+.volant .private .lock entry, .volant .private .sheet entry { border-radius: 10px; }
+.volant .private .side { padding: 0 4px 12px 18px; }
+.volant .private .side list, .volant .private .side listview { background: none; padding: 0; }
+.volant .private .tools { padding: 4px 18px; }
+.volant .private .notes > row { padding: 9px 12px; margin: 0 0 2px 0; border-radius: 10px; min-height: 0; }
+.volant .private .paper { font-size: 1.12em; }
+.volant .private .hint { font-size: 1.12em; }
+.volant .private .pots { background-color: @popover_bg_color; border-radius: 16px; padding: 4px 8px; margin: 14px; }
+.volant .private button.dip { min-width: 28px; min-height: 32px; padding: 0; border-radius: 9px; }
+.volant .private button.dip.on { background-color: alpha(currentColor, .14); }
+.volant .private .pot { min-width: 16px; min-height: 16px; border-radius: 8px; }
+.volant .private .nib { background-color: currentColor; border-radius: 99px; }
+.volant .private button.chooser { min-height: 28px; padding: 0 10px; border-radius: 8px; font-weight: 600; background-color: alpha(currentColor, .07); }
+.volant .private button.chooser.on { background-color: @accent_bg_color; color: @accent_fg_color; }
+.volant .private .mail > row { padding: 10px 12px; margin: 0 0 2px 0; border-radius: 10px; min-height: 0; }
+.volant .private .mail > row.new .from, .volant .private .mail > row.new .subject { font-weight: 700; }
+.volant .private .dot { min-width: 7px; min-height: 7px; border-radius: 4px; background-color: @accent_bg_color; }
+.volant .private .state { padding: 0 4px; opacity: .7; }
+.volant .private .state.error { opacity: 1; }
+.volant .private button.more { font-weight: 600; margin: 6px 0; }
+.volant .private .letterbox { padding: 0 24px 18px 20px; }
+.volant .private .letterbox .tools { padding: 0; }
+.volant .letter.face { border-radius: 11px; font-size: 16px; min-width: 40px; min-height: 40px; }
+.volant .private .letterpaper { border-radius: 12px; }
+.volant .private .letterpaper.white { background-color: white; }
+.volant .private button.clip { border-radius: 10px; padding: 6px 12px; font-weight: 500; background-color: alpha(currentColor, .07); }
+.volant .private flowboxchild { padding: 0; background: none; }
+.volant .private button.service { border-radius: 14px; padding: 14px 6px 12px 6px; font-weight: 500; background-color: alpha(currentColor, .05); }
+.volant .private button.service.on { background-color: alpha(@accent_bg_color, .2); }
+.volant .private .photos { background: none; padding: 0 24px 24px 24px; }
+.volant .private .photos > row { padding: 0 0 6px 0; background: none; }
+.volant .private .month { padding: 16px 0 6px 0; font-size: 1.15em; }
+.volant .private button.shot { padding: 0; min-width: 0; min-height: 0; border-radius: 8px; background: none; }
+.volant .private .cell { border-radius: 8px; background-color: alpha(currentColor, .07); }
+.volant .private .badge { color: white; background-color: alpha(black, .45); border-radius: 99px; padding: 5px; margin: 6px; }
+.volant .private .tick { color: transparent; background-color: alpha(white, .7); border-radius: 99px; padding: 5px; margin: 6px; opacity: 0; }
+.volant .private.choosing .tick, .volant .private .choosing .tick { opacity: 1; }
+.volant .private button.shot.chosen .tick { color: @accent_fg_color; background-color: @accent_bg_color; }
+.volant .private button.shot.chosen .cell { opacity: .72; }
+.volant .private .footbar { padding: 10px 18px 14px 18px; }
+.volant .private .files > row { padding: 7px 10px; margin: 0 0 2px 0; border-radius: 10px; }
+.volant .private .filedesk { padding: 0 18px 18px 8px; }
+.volant .private .filefoot { padding: 12px 0 0 4px; }
+.volant .private .reading { background-color: alpha(currentColor, .05); border-radius: 12px; }
+.volant .private .viewer { background-color: @view_bg_color; }
+.volant .private .viewer .top { padding: 12px 14px 8px 14px; }
+.volant .private .viewer .strip { padding: 10px; }
+.volant .private .viewer .strip button.shot { opacity: .55; }
+.volant .private .viewer .strip button.shot.on { opacity: 1; }
+.volant .private .viewer button.arrow { min-width: 38px; min-height: 38px; margin: 0 14px; background-color: alpha(@view_bg_color, .8); }
+.lively .private .viewer .strip button.shot { transition: opacity 130ms ease-out; }
+.lively .private button.shot .cell { transition: opacity 130ms ease-out; }
+.lively .private .letterbox { animation: appear 160ms ease-out; }
+.lively .private .lock { animation: arrive 220ms ease-out; }
 /* Things that move, once each and then they're still. Only in a lively window. */
 @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
 @keyframes appear { from { opacity: 0; } }

@@ -50,12 +50,14 @@ pub enum Kind {
     AddSpace,
     /// Closes the private tabs.
     ClosePrivate,
+    /// Mail, Notes or the Vault.
+    Place,
 }
 
 impl Kind {
     fn from(v: u32) -> Self {
         use Kind::*;
-        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover, Space, Key, AddSpace, ClosePrivate]
+        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover, Space, Key, AddSpace, ClosePrivate, Place]
             .get(v as usize)
             .copied()
             .unwrap_or(None)
@@ -154,6 +156,7 @@ define_class!(
                 Kind::Tab => actions::tab_menu(self.ivars().data.get()),
                 Kind::Shield => actions::shield_menu(),
                 Kind::Space => actions::space_menu(self.ivars().data.get()),
+                Kind::Place => actions::place_menu(self.ivars().data.get()),
                 _ => None,
             }
         }
@@ -195,6 +198,10 @@ impl Hit {
             this.addTrackingArea(&area);
         }
         this
+    }
+
+    pub fn set_data(&self, data: u64) {
+        self.ivars().data.set(data);
     }
 
     pub fn set_selected(&self, s: bool) {

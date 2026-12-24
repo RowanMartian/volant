@@ -25,7 +25,7 @@ pub struct State {
 
 /// Runs `job` with the store on a thread (it may ask the person to unlock it),
 /// then hands what it gave back.
-fn at_the_store<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Browser, T) + Send + 'static) {
+pub fn away<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Browser, T) + Send + 'static) {
     std::thread::spawn(move || {
         let got = job();
         on_main(move || with(move |b| then(b, got)));
@@ -34,7 +34,7 @@ fn at_the_store<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, the
 
 fn load(b: &mut Browser) {
     let _ = b;
-    at_the_store(vault::list, |b, all| {
+    away(vault::list, |b, all| {
         let (mut all, error) = match all {
             Ok(all) => (all, String::new()),
             Err(e) => (Vec::new(), e),
@@ -119,7 +119,7 @@ fn see(id: TabId, tries: u32) {
 }
 
 fn compare(login: Login, secret: String) {
-    at_the_store(
+    away(
         move || {
             let had = vault::list().ok().filter(|all| all.contains(&login)).map(|_| vault::get(&login));
             (login, secret, had)
@@ -134,7 +134,7 @@ fn compare(login: Login, secret: String) {
 
 fn offer(b: &mut Browser, login: Login, secret: String, new: bool) {
     if b.logins.yes {
-        return at_the_store(move || vault::put(&login, &secret), |b, _| load(b));
+        return away(move || vault::put(&login, &secret), |b, _| load(b));
     }
     let who = if login.name.is_empty() { String::new() } else { format!(" for {}", login.name) };
     let (text, save) = if new { (format!("Update the password{who} on {}?", login.site), "Update") } else { (format!("Save the password{who} on {}?", login.site), "Save") };
@@ -143,7 +143,7 @@ fn offer(b: &mut Browser, login: Login, secret: String, new: bool) {
             b.settings.passwords_never.push(login.site);
             b.settings.save(&b.paths.settings);
         }
-        2 => at_the_store(move || vault::put(&login, &secret), |b, done| {
+        2 => away(move || vault::put(&login, &secret), |b, done| {
             load(b);
             if let Err(e) = done {
                 ui::question(b, &format!("The password wasn’t saved: {e}"), &["OK"], |_, _| {});
@@ -171,7 +171,7 @@ pub fn words(l: &Login) -> String {
 pub fn fill(b: &mut Browser, i: usize) {
     let (Some(login), Some(id)) = (choices(b).into_iter().nth(i), b.tabs.active) else { return };
     command::close(b);
-    at_the_store(move || (vault::get(&login), login), move |b, (secret, login)| {
+    away(move || (vault::get(&login), login), move |b, (secret, login)| {
         let Ok(secret) = secret else { return };
         let Some(w) = b.webs.get(&id).filter(|_| b.tabs.active == Some(id)) else { return };
         // Still that site: and the script looks again, where it can't have changed.
@@ -192,7 +192,7 @@ pub fn handle(b: &mut Browser, cmd: &str, value: &str) {
         "loginList" => load(b),
         "loginCopy" => {
             let Some(l) = login() else { return };
-            at_the_store(move || vault::get(&l), |b, got| match got {
+            away(move || vault::get(&l), |b, got| match got {
                 Ok(secret) => {
                     system::copy_text(b, &secret);
                     tell(b, "Password copied.");
@@ -202,11 +202,11 @@ pub fn handle(b: &mut Browser, cmd: &str, value: &str) {
         }
         "loginRemove" => {
             let Some(l) = login() else { return };
-            at_the_store(move || vault::remove(&l), |b, _| load(b));
+            away(move || vault::remove(&l), |b, _| load(b));
         }
         "loginImport" => {
             let all = logins::from_csv(value);
-            at_the_store(
+            away(
                 move || {
                     let n = all.len();
                     match all.iter().try_for_each(|(l, secret)| vault::put(l, secret)) {

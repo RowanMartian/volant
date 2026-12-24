@@ -149,6 +149,34 @@ pub fn icon(name: &str, px: c_int) -> P {
     }
 }
 
+/// An icon of Volant's own: lines on a square of 16, in the colour words have there.
+pub fn drawn(svg: &str, px: c_int) -> P {
+    unsafe extern "C" fn draw(area: P, cr: P, w: c_int, _: c_int, path: P) {
+        let mut ink = Color::default();
+        gtk_widget_get_color(area, &mut ink);
+        let k = w as f64 / 16.0;
+        cairo_scale(cr, k, k);
+        cairo_set_source_rgba(cr, ink.r as f64, ink.g as f64, ink.b as f64, ink.a as f64);
+        cairo_set_line_width(cr, 1.5);
+        cairo_set_line_cap(cr, 1);
+        cairo_set_line_join(cr, 1);
+        gsk_path_to_cairo(path, cr);
+        cairo_stroke(cr);
+    }
+    unsafe {
+        let area = gtk_drawing_area_new();
+        gtk_widget_set_size_request(area, px, px);
+        gtk_widget_set_halign(area, CENTER);
+        gtk_widget_set_valign(area, CENTER);
+        gtk_drawing_area_set_draw_func(area, draw, gsk_path_parse(c(svg).as_ptr()), Some(gsk_path_unref));
+        area
+    }
+}
+
+pub fn is_shown(w: P) -> bool {
+    unsafe { gtk_widget_get_visible(w) != 0 }
+}
+
 pub fn set_icon(i: P, name: &str) {
     unsafe { gtk_image_set_from_icon_name(i, c(&format!("{name}-symbolic")).as_ptr()) };
 }

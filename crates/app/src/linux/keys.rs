@@ -80,6 +80,10 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
             return true;
         }
     }
+    let page = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()).map(|p| p.held());
+    if page.is_some_and(|p| p.key(b, mods, key)) {
+        return true;
+    }
     match (mods, ch) {
         (CTRL, 't' | 'n') => actions::new_tab(b),
         (CS, 'n') => spaces::private(b),

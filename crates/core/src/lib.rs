@@ -20,6 +20,9 @@
 //! * [`deflate`], [`hash`], [`zip`]: DEFLATE both ways, gzip, SHA-256, CRC-32 and
 //!   zip archives, for updates, downloads and packaging.
 //! * [`jet`]: the 3D jet over the new tab page, and how it flies off when you search.
+//! * [`seal`]: how the private folder's files are encrypted, with the system's ciphers.
+//! * [`imap`], [`mime`]: reading mail: the servers' protocol, and messages.
+//! * [`notes`], [`shelf`]: notes with drawings, and what's in the vault.
 //! * [`macho`]: universal (fat) Mach-O binaries, as `lipo -create` makes them.
 
 
@@ -31,13 +34,18 @@ pub mod fuzzy;
 pub mod history;
 pub mod jet;
 pub mod json;
+pub mod imap;
 pub mod macho;
+pub mod mime;
+pub mod notes;
 pub mod html;
 pub mod http;
 pub mod omnibox;
 pub mod reader;
 pub mod scriptlets;
+pub mod seal;
 pub mod search;
+pub mod shelf;
 pub mod store;
 pub mod tabs;
 pub mod zip;

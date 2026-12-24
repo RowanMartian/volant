@@ -424,6 +424,9 @@ fn for_tab(data: P, f: impl FnOnce(&mut Browser, TabId) + 'static) {
 unsafe extern "C" fn serve(req: P, _: P) {
     let url = text(webkit_uri_scheme_request_get_uri(req));
     let view = webkit_uri_scheme_request_get_web_view(req);
+    if let Some(rest) = url.strip_prefix("volant://vault/").filter(|_| pages::is_player(view)) {
+        return serve_vault(req, rest);
+    }
     // Volant's pages are for Volant: a website can't show or probe them.
     let from = view as usize;
     let ours = view.is_null() || text(webkit_web_view_get_uri(view)).starts_with("volant:");
@@ -439,6 +442,30 @@ unsafe extern "C" fn serve(req: P, _: P) {
             g_bytes_unref(bytes);
             webkit_uri_scheme_request_finish(req.ptr(), stream.ptr(), body.len() as i64, c(mime).as_ptr());
         }
+    });
+}
+
+/// Answers a view that shows what's in the vault: a file, or a page to play it.
+unsafe fn serve_vault(req: P, what: &str) {
+    struct To(Obj);
+    // SAFETY: only the main thread touches it.
+    unsafe impl Send for To {}
+    fn answer(to: To, mime: &str, body: &[u8]) {
+        unsafe {
+            let bytes = g_bytes_new(body.as_ptr(), body.len());
+            let stream = Obj::own(g_memory_input_stream_new_from_bytes(bytes));
+            g_bytes_unref(bytes);
+            webkit_uri_scheme_request_finish(to.0.ptr(), stream.ptr(), body.len() as i64, c(mime).as_ptr());
+        }
+    }
+    let to = To(Obj::own(g_object_ref(req)));
+    let Some((how, id)) = what.split_once('/').and_then(|(how, id)| Some((how.to_string(), id.parse::<u64>().ok()?))) else { return answer(to, "text/plain", b"") };
+    with(move |b| {
+        if how == "play" {
+            return answer(to, "text/html", crate::shared::stash::player(b, id).as_bytes());
+        }
+        let mime = b.stash.shelf.get(id).map_or("text/plain", |i| volant_core::shelf::kind(&i.name).1);
+        crate::shared::locker::work(b, move |s| crate::shared::stash::bytes_of(s, id), move |_, got| answer(to, mime, &got.unwrap_or_default()));
     });
 }
 

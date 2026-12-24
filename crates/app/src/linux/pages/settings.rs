@@ -5,6 +5,7 @@ use crate::os::ffi::*;
 use crate::os::gtk::{self, action_row, add, add_rows, choice_row, confirm, group, icon, set_subtitle, show, switch_row, tag, toast, word_button, CENTER};
 use crate::os::{actions, help, later, system, with, Browser};
 use crate::shared::pages::handle;
+use crate::shared::places::{self, PLACES};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 use std::rc::Rc;
@@ -22,6 +23,11 @@ struct Settings {
     space_rows: RefCell<Vec<P>>,
     /// (Kept, as it's taken out and put back.)
     new_space: Obj,
+    /// The private folder's pass: what's said of it, and what can be done.
+    pass: P,
+    pass_words: [P; 4],
+    lock_after: P,
+    bar: [P; 3],
     default: P,
     make_default: P,
     /// Rows are being set to what's so, not by the person.
@@ -48,6 +54,12 @@ impl Page for Rc<Settings> {
                 self.setting.set(true);
                 unsafe { adw_switch_row_set_active(self.blocking, b.settings.ublock as c_int) };
                 self.setting.set(false);
+            }
+            News::Locker(_) => self.show_pass(b),
+            News::Bar => {
+                for (r, on) in self.bar.into_iter().zip(places::shown(b)) {
+                    unsafe { adw_switch_row_set_active(r, on as c_int) };
+                }
             }
             News::Spaces => {
                 let me = Rc::downgrade(self);
@@ -88,6 +100,17 @@ impl Settings {
     fn show_default(&self, yes: bool) {
         unsafe { adw_preferences_row_set_title(self.default, if yes { c"Volant Is Your Default Browser" } else { c"Volant Is Not Your Default Browser" }.as_ptr()) };
         show(self.make_default, !yes);
+    }
+
+    fn show_pass(&self, b: &Browser) {
+        let l = &b.locker;
+        let (has, locked) = (l.has_pass(), l.is_locked());
+        set_subtitle(self.pass, if l.converting { "One moment: everything is being changed over" } else if locked { "Locked. Unlock it to change the pass." } else if has { "Everything is encrypted (AES-256). If you forget it, nobody can open the folder." } else { "None. Anyone who uses this computer as you can open them." });
+        for (w, on) in self.pass_words.into_iter().zip([!has, has && !locked, has && !locked, locked]) {
+            show(w, on);
+            unsafe { gtk_widget_set_sensitive(w, (!l.converting && !l.busy) as c_int) };
+        }
+        show(self.lock_after, has);
     }
 
     fn show_spaces(self: &Rc<Self>, b: &mut Browser) {
@@ -223,6 +246,22 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         })]),
     ]);
 
+    let private = group("Mail, Notes and Vault");
+    unsafe { adw_preferences_group_set_description(private, c"They share a private folder on this computer. With a pass, everything in it is encrypted.".as_ptr()) };
+    let set_pass = word_button("Set a Pass…", "suggested-action", |b| super::private::ask_pass(b, super::private::Ask::Set));
+    let change_pass = word_button("Change…", "", |b| super::private::ask_pass(b, super::private::Ask::Change));
+    let clear_pass = word_button("Remove…", "", |b| super::private::ask_pass(b, super::private::Ask::Clear));
+    let unlock = word_button("Unlock…", "", |b| actions::navigate(b, "volant://vault"));
+    let pass = action_row("Pass", "", &[set_pass, change_pass, clear_pass, unlock]);
+    let lock_after = pick("Lock Again", "When none of them has been used for a while", "lock_minutes", &[("5", "After 5 minutes"), ("10", "After 10 minutes"), ("30", "After 30 minutes"), ("60", "After 1 hour"), ("0", "When Volant closes")], s.lock_minutes.to_string());
+    let bar = [("Mail in the Bar", "bar_mail", s.bar_mail), ("Notes in the Bar", "bar_notes", s.bar_notes), ("Vault in the Bar", "bar_vault", s.bar_vault)].map(|(words, key, on)| {
+        let i = ["bar_mail", "bar_notes", "bar_vault"].iter().position(|k| *k == key).unwrap_or(0);
+        toggle(words, &format!("Always at {}", PLACES[i].url), key, on)
+    });
+    add_rows(private, &[pass, lock_after]);
+    add_rows(private, &bar);
+    add_rows(private, &[toggle("Load Pictures in Mail", "They tell the sender you’ve opened the message. Off, each message asks.", "mail_pictures", s.mail_pictures)]);
+
     let spaces = group("Spaces");
     unsafe { adw_preferences_group_set_description(spaces, c"Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.".as_ptr()) };
     let new_space = gtk::entry_row("New space, such as Work", "");
@@ -255,10 +294,12 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     }
     add_rows(about, &[volant, action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", "They come from where you installed Volant", &[])]);
 
-    add(page.column, &[general, motion, privacy, spaces, system, about]);
-    let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), default, make_default, setting: Cell::new(false) });
+    add(page.column, &[general, motion, privacy, private, spaces, system, about]);
+    let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
     *me.borrow_mut() = Some(settings.clone());
     settings.show_spaces(b);
+    crate::shared::locker::enter(b);
+    settings.show_pass(b);
     settings.show_default(system::is_default());
     handle(b, None, "memory", "");
     Rc::new(settings)

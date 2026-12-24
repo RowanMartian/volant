@@ -2,10 +2,13 @@
 //! is up to the system they're on (`os::pages`): HTML on the Mac, GTK on Linux.
 //! Reader is the same page on both.
 
-use super::{favicons, flights, import, logins, spaces, weather};
+use super::{favicons, flights, import, locker, logins, mail, notes, spaces, stash, weather};
 use crate::os::{actions, blocking, jet, system, theme, ui, Browser};
 pub use crate::os::pages::tell;
 use canard::logins::Login;
+use std::sync::Arc;
+use volant_core::imap::Role;
+use volant_core::mime::Message;
 use volant_core::json::Obj;
 use volant_core::tabs::TabId;
 
@@ -34,8 +37,27 @@ pub enum News<'a> {
     Update(&'a str),
     DefaultBrowser(bool),
     Blocker,
-    /// The jet, or whether things move.
+    /// The jet, whether things move, or light and dark.
     Motion,
+    /// What's in the holder beside Settings.
+    Bar,
+    /// The private folder was opened or locked, or this is what there is to say about it.
+    Locker(&'a str),
+    /// A folder of mail changed; or (none) the accounts, how they are, or what was found.
+    Mail(Option<Role>),
+    /// Why an account couldn't be added. Empty: it's being tried. "ok": it's here.
+    MailAdded(&'a str),
+    /// A message that was asked for.
+    MailOpen(mail::Which, Result<Arc<Message>, String>),
+    Notes,
+    /// This one's new, and is to be shown.
+    NoteAdded(u64),
+    /// What's in the vault.
+    Shelf,
+    /// This many files went into it.
+    Added(usize),
+    /// Something to say for a moment.
+    Say(&'a str),
 }
 
 /// What Volant's pages in HTML share.
@@ -100,6 +122,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 "canard" => blocking::apply_switches(b),
                 "memory_limit" => super::sleep::look(b),
                 "sidebar" => ui::layout(b),
+                "bar_mail" | "bar_notes" | "bar_vault" => ui::update_bar(b),
                 "jet" | "flyby" | "motion" => {
                     theme::apply_motion(b);
                     tell(b, News::Motion);
@@ -186,6 +209,10 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         "ublockLists" => blocking::set_lists_selected(b, value),
         "ublockMyFilters" => blocking::set_my_filters(b, value),
         "ublockTrusted" => blocking::set_trusted(b, value),
+        c if c.starts_with("locker") => locker::handle(b, cmd, value),
+        c if c.starts_with("mail") => mail::handle(b, cmd, value),
+        c if c.starts_with("note") => notes::handle(b, cmd, value),
+        c if c.starts_with("vault") => stash::handle(b, cmd, value),
         "exitReader" => actions::toggle_reader(b),
         _ => {}
     }

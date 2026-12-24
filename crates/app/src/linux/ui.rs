@@ -7,6 +7,7 @@ use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_
 use super::switcher::{self, Switcher};
 use super::{actions, blocking, find, help, later, system, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
+use crate::shared::places::{self, PLACES};
 use crate::shared::{import, logins, palette::tile, sleep, spaces};
 use std::cell::Cell;
 use std::ffi::{c_double, c_int};
@@ -69,6 +70,9 @@ pub struct Ui {
     list: P,
     rows: Vec<Row>,
     menu: P,
+    /// Mail, Notes and the Vault, in a holder of their own.
+    holder: P,
+    places: [P; 3],
     downloads: P,
     downloads_text: P,
     question: P,
@@ -316,13 +320,21 @@ impl Ui {
             class(downloads, "flat downloads");
             gtk_widget_set_hexpand(downloads, 1);
             show(downloads, false);
-            let middle = gtk::spring();
-            add(middle, &[downloads]);
+            let holder = row(2);
+            class(holder, "holder");
+            let places = ["mail-unread", "document-edit", "system-lock-screen"].map(|i| icon_button(icon(i, 16), ""));
+            for (i, w) in places.into_iter().enumerate() {
+                when(w, "clicked", move |b| actions::open_or_switch(b, PLACES[i].url));
+                on_press(w, 3, move |_, _, _| gtk::menu(w, vec![vec![gtk::item(format!("Remove {} From Here", PLACES[i].name), move |b| places::take_out(b, i))]]));
+                add(holder, &[w]);
+            }
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
             class(settings, "gear");
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
-            add(footer, &[settings, menu, middle, hide]);
-            adw_toolbar_view_add_bottom_bar(side, footer);
+            add(footer, &[settings, menu, holder, gtk::spring(), hide]);
+            let foot = gtk::column(0);
+            add(foot, &[downloads, footer]);
+            adw_toolbar_view_add_bottom_bar(side, foot);
 
             // ---- the page
             let main = adw_toolbar_view_new();
@@ -402,6 +414,8 @@ impl Ui {
                 list,
                 rows: Vec::new(),
                 menu,
+                holder,
+                places,
                 downloads,
                 downloads_text,
                 question,
@@ -743,9 +757,27 @@ pub fn update_chrome(b: &Browser) {
         show(ui.close_private, private);
         gtk::set_text(ui.new_tab_text, if private { "New Private Tab" } else { "New Tab" });
         switcher::update(b);
+        update_bar(b);
         let title = b.tabs.active_tab().map_or("Volant".into(), tab_title);
         gtk_window_set_title(ui.window, c(&title).as_ptr());
     }
+}
+
+/// The holder beside Settings: what's in it, which one is in front, and whether there's mail.
+pub fn update_bar(b: &Browser) {
+    let (shown, front) = (places::shown(b), places::front(b));
+    show(b.ui.holder, shown.contains(&true));
+    for (i, w) in b.ui.places.into_iter().enumerate() {
+        show(w, shown[i]);
+        set_class(w, "on", front == Some(i));
+        set_class(w, "news", places::has_news(b, i));
+        tip(w, &places::tip(b, i));
+    }
+}
+
+/// Says something for a moment.
+pub fn notice(b: &Browser, what: &str) {
+    gtk::toast(b, what);
 }
 
 /// Shows a tab's picture over the page, if the page is still that size.

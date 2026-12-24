@@ -4,6 +4,7 @@
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
 use super::{anim, find, jet, ns, switcher, theme, ui, web, with, Browser};
+use crate::shared::places::PLACES;
 use crate::shared::{flights, instant, logins, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -24,13 +25,13 @@ pub fn hit(kind: Kind, data: u64, click: Click) {
         if kind != Kind::Panel {
             switcher::named(b);
         }
-        answer(b, kind);
+        answer(b, kind, data);
         press(b, kind, data, click);
     });
 }
 
 /// The picture on a pressed button moves a little.
-fn answer(b: &Browser, kind: Kind) {
+fn answer(b: &Browser, kind: Kind, data: u64) {
     use anim::Press;
     let ui = &b.ui;
     match kind {
@@ -39,6 +40,7 @@ fn answer(b: &Browser, kind: Kind) {
         Kind::Shield => anim::press(&ui.shield.img, Press::Dip),
         Kind::Reader => anim::press(&ui.reader.img, Press::Dip),
         Kind::Key => anim::press(&ui.key.img, Press::Dip),
+        Kind::Place => anim::press(&ui.places[(data as usize).min(2)].img, Press::Dip),
         _ => {}
     }
 }
@@ -78,6 +80,7 @@ fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
         (Kind::Space, Click::Primary) => spaces::go(b, data as SpaceId),
         (Kind::AddSpace, _) => switcher::name(b, None),
         (Kind::ClosePrivate, _) => spaces::close_private(b),
+        (Kind::Place, _) => open_or_switch(b, PLACES[(data as usize).min(2)].url),
         (Kind::Cover, _) => sleep::uncover(b),
         (Kind::FindPrev, _) => find::step(b, true),
         (Kind::FindNext, _) => find::step(b, false),
@@ -162,6 +165,19 @@ fn use_key() {
 fn pop_up(menu: &NSMenu, under: &objc2_app_kit::NSView) {
     let at = objc2_foundation::NSPoint::new(0.0, under.bounds().size.height + 4.0);
     menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(under));
+}
+
+/// Right-click on Mail, Notes or the Vault.
+pub fn place_menu(i: u64) -> Option<Retained<NSMenu>> {
+    super::try_with(|b| {
+        let menu = NSMenu::new(b.mtm);
+        let words = format!("Remove {} From Here", PLACES[i as usize].name);
+        let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&words), Some(sel!(placeMenu:)), &ns("")) };
+        unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
+        item.setTag(i as isize);
+        menu.addItem(&item);
+        menu
+    })
 }
 
 /// Right-click on one of the switcher's places.

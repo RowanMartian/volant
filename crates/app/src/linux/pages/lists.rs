@@ -440,12 +440,12 @@ fn bookmarks(b: &Browser) -> Vec<Thing> {
 }
 
 /// Days and times, said as the desktop says them.
-struct Clock {
+pub struct Clock {
     twelve: bool,
 }
 
 impl Clock {
-    fn new() -> Self {
+    pub fn new() -> Self {
         // GNOME's own setting, where there is one.
         let twelve = unsafe {
             let id = c"org.gnome.desktop.interface".as_ptr();
@@ -474,6 +474,23 @@ impl Clock {
 
     fn day(&self, at: i64) -> String {
         self.say(at, c"%A, %B %-e")
+    }
+
+    /// The time if it was today, the day if it was this year, or the month.
+    pub fn short(&self, at: i64) -> String {
+        let now = crate::os::now() as i64;
+        if self.day(at) == self.day(now) && (now - at).abs() < 86_400 {
+            self.time(at)
+        } else if self.say(at, c"%Y") == self.say(now, c"%Y") {
+            self.say(at, c"%b %-e")
+        } else {
+            self.say(at, c"%b %Y")
+        }
+    }
+
+    /// All of it.
+    pub fn full(&self, at: i64) -> String {
+        format!("{}, {}, {}", self.day(at), self.say(at, c"%Y"), self.time(at))
     }
 
     fn time(&self, at: i64) -> String {

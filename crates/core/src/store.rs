@@ -79,6 +79,17 @@ pub struct Settings {
     pub flyby: bool,
     /// Whether things in the window move into place, or are just there.
     pub motion: bool,
+    /// Which of Volant's own places are in the holder beside Settings.
+    pub bar_mail: bool,
+    pub bar_notes: bool,
+    pub bar_vault: bool,
+    /// The private folder locks when it hasn't been used for this long, if it
+    /// has a pass. 0 = when Volant ends.
+    pub lock_minutes: u32,
+    /// Setting a pass for the private folder was suggested.
+    pub pass_offered: bool,
+    /// Whether mail loads its pictures from elsewhere without being asked to.
+    pub mail_pictures: bool,
 }
 
 impl Default for Settings {
@@ -114,6 +125,12 @@ impl Default for Settings {
             jet: true,
             flyby: true,
             motion: true,
+            bar_mail: true,
+            bar_notes: true,
+            bar_vault: true,
+            lock_minutes: 10,
+            pass_offered: false,
+            mail_pictures: false,
         }
     }
 }
@@ -161,6 +178,12 @@ impl Settings {
                 "jet" => s.jet = v == "1",
                 "flyby" => s.flyby = v == "1",
                 "motion" => s.motion = v == "1",
+                "bar_mail" => s.bar_mail = v == "1",
+                "bar_notes" => s.bar_notes = v == "1",
+                "bar_vault" => s.bar_vault = v == "1",
+                "lock_minutes" => s.lock_minutes = v.parse().unwrap_or(s.lock_minutes),
+                "pass_offered" => s.pass_offered = v == "1",
+                "mail_pictures" => s.mail_pictures = v == "1",
                 "reader_font" => s.reader_font = if v == "sans" { "sans".into() } else { "serif".into() },
                 "weather" => s.weather = v == "1",
                 "weather_place" => s.weather_place = v.to_string(),
@@ -177,7 +200,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nbar_mail={}\nbar_notes={}\nbar_vault={}\nlock_minutes={}\npass_offered={}\nmail_pictures={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -204,6 +227,12 @@ impl Settings {
             b(self.jet),
             b(self.flyby),
             b(self.motion),
+            b(self.bar_mail),
+            b(self.bar_notes),
+            b(self.bar_vault),
+            self.lock_minutes,
+            b(self.pass_offered),
+            b(self.mail_pictures),
             b(self.weather),
             self.weather_place,
             self.weather_at.map(|(a, o)| format!("{a},{o}")).unwrap_or_default(),
@@ -225,7 +254,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "bar_mail" | "bar_notes" | "bar_vault" | "lock_minutes" | "pass_offered" | "mail_pictures" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

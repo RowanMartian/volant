@@ -8,10 +8,12 @@
 pub mod actions;
 pub mod blocking;
 pub mod command;
+pub mod crypto;
 mod ffi;
 mod find;
 pub mod gtk;
 mod help;
+pub mod images;
 pub mod jet;
 pub mod switcher;
 mod keys;
@@ -24,7 +26,7 @@ pub mod ui;
 pub mod vault;
 pub mod web;
 
-use crate::shared::{instant, logins, sleep, weather};
+use crate::shared::{instant, locker, logins, mail, notes, sleep, stash, weather};
 use ffi::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -97,6 +99,10 @@ pub struct Browser {
     pub flights: crate::shared::flights::Flights,
     pub instant: instant::State,
     pub logins: logins::State,
+    pub locker: locker::State,
+    pub mail: mail::State,
+    pub notes: notes::State,
+    pub stash: stash::State,
     pub session_dirty: bool,
 }
 
@@ -170,6 +176,7 @@ pub fn quit() {
     later(|| {
         with(|b| {
             actions::save_session(b);
+            locker::quitting(b);
             unsafe { g_application_quit(b.app) };
         })
     });
@@ -262,6 +269,10 @@ fn start(app: P) {
         flights: Default::default(),
         instant: Default::default(),
         logins: Default::default(),
+        locker: Default::default(),
+        mail: Default::default(),
+        notes: Default::default(),
+        stash: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));
@@ -319,6 +330,8 @@ fn every_minute() {
             }
             blocking::ask(b, |sh, s| sh.tick(s));
             weather::tick(b);
+            locker::tick(b);
+            mail::tick(b);
         });
         every_minute();
     });

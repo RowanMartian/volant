@@ -16,6 +16,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
 use crate::shared::palette::{tile, TILE_COLORS};
+use crate::shared::places::{self, PLACES};
 use crate::shared::{logins, spaces};
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
@@ -36,6 +37,8 @@ const NEW_TAB: f64 = 130.0;
 const LIST_TOP: f64 = 168.0;
 const CLOSE_ALL: f64 = 66.0;
 const FOOTER_H: f64 = 46.0;
+/// From one of the holder's buttons to the next.
+const HOLDER_STEP: f64 = 30.0;
 /// The shield's glyph is drawn smaller than Reader's page glyph at the same
 /// point size, so it gets a point more to look the same size beside it.
 const SHIELD_PT: f64 = 13.0;
@@ -140,6 +143,10 @@ pub struct Ui {
     pub rows: Vec<Row>,
     pub settings: IconButton,
     pub toggle: IconButton,
+    /// Mail, Notes and the Vault, in a holder of their own.
+    holder: Retained<Flipped>,
+    pub places: [IconButton; 3],
+    news: Retained<Flipped>,
     pub downloads: Retained<Hit>,
     pub downloads_label: Retained<NSTextField>,
     pub update: Retained<Hit>,
@@ -148,6 +155,8 @@ pub struct Ui {
     pub content: Retained<Flipped>,
     /// A waking tab's picture, over its page until that's back.
     cover: std::cell::RefCell<Option<Retained<Hit>>>,
+    /// What's being said over the page.
+    notice: std::cell::RefCell<Option<Retained<Flipped>>>,
     pub progress: Retained<Flipped>,
     /// The tab whose loading the line shows.
     loading: Cell<Option<TabId>>,
@@ -248,15 +257,15 @@ impl Ui {
 
         let settings = IconButton::new(Kind::Settings, "gearshape", 14.0, rect(10.0, h - 38.0, 28.0, 28.0), "Settings (⌘,)", mtm);
         let toggle = IconButton::new(Kind::Sidebar, "sidebar.left", 14.0, rect(SIDEBAR_W - 38.0, h - 38.0, 28.0, 28.0), "Hide Sidebar (⌘S)", mtm);
-        let downloads = Hit::new(Kind::Downloads, 0, rect(42.0, h - 38.0, SIDEBAR_W - 84.0, 28.0), true, mtm);
+        let downloads = Hit::new(Kind::Downloads, 0, rect(10.0, h - 74.0, SIDEBAR_W - 20.0, 28.0), true, mtm);
         let downloads_label = label("", 11.5, Weight::Medium, theme::current().text2, mtm);
-        downloads_label.setFrame(rect(8.0, 6.0, SIDEBAR_W - 100.0, 16.0));
+        downloads_label.setFrame(rect(8.0, 6.0, SIDEBAR_W - 36.0, 16.0));
         downloads.addSubview(&downloads_label);
         downloads.setHidden(true);
-        let update = Hit::new(Kind::Update, 0, rect(42.0, h - 38.0, SIDEBAR_W - 84.0, 28.0), true, mtm);
+        let update = Hit::new(Kind::Update, 0, rect(10.0, h - 74.0, SIDEBAR_W - 20.0, 28.0), true, mtm);
         let update_dot = plate(rect(9.0, 11.0, 6.0, 6.0), 3.0, mtm);
         let update_label = label("Update available", 12.0, Weight::Semibold, theme::current().accent, mtm);
-        update_label.setFrame(rect(21.0, 6.0, SIDEBAR_W - 110.0, 16.0));
+        update_label.setFrame(rect(21.0, 6.0, SIDEBAR_W - 50.0, 16.0));
         update.addSubview(&update_dot);
         update.addSubview(&update_label);
         update.setToolTip(Some(&ns("A newer build of Volant is ready. Click to update.")));
@@ -264,6 +273,17 @@ impl Ui {
         for v in [&settings.hit, &toggle.hit, &downloads, &update] {
             sidebar.addSubview(v);
         }
+        let holder = plate(rect(44.0, h - 38.0, HOLDER_STEP * 3.0 + 2.0, 28.0), 9.0, mtm);
+        let places = std::array::from_fn(|i| {
+            let p = IconButton::new(Kind::Place, ["envelope", "square.and.pencil", "lock.square"][i], 13.0, rect(2.0, 2.0, HOLDER_STEP - 2.0, 24.0), PLACES[i].name, mtm);
+            p.hit.set_data(i as u64);
+            holder.addSubview(&p.hit);
+            p
+        });
+        let news = plate(rect(18.0, 4.0, 6.0, 6.0), 3.0, mtm);
+        news.setHidden(true);
+        places[0].hit.addSubview(&news);
+        sidebar.addSubview(&holder);
 
         let content = plate(rect(SIDEBAR_W, INSET, w - SIDEBAR_W - INSET, h - INSET * 2.0), 10.0, mtm);
         if let Some(l) = content.layer() {
@@ -300,6 +320,9 @@ impl Ui {
             rows: Vec::new(),
             settings,
             toggle,
+            holder,
+            places,
+            news,
             downloads,
             downloads_label,
             update,
@@ -307,6 +330,7 @@ impl Ui {
             update_dot,
             content,
             cover: Default::default(),
+            notice: Default::default(),
             progress,
             loading: Cell::new(None),
             stops: Cell::new(false),
@@ -344,16 +368,47 @@ pub fn layout(b: &mut Browser) {
     if let Some(t) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
         t.web.setFrame(cb);
     }
-    ui.scroll.setFrame(rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H));
+    let says = if ui.downloads.isHidden() && ui.update.isHidden() { 0.0 } else { 34.0 };
+    ui.scroll.setFrame(rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H - says));
     let fy = h - 38.0;
     ui.settings.hit.setFrame(rect(10.0, fy, 28.0, 28.0));
     ui.toggle.hit.setFrame(rect(SIDEBAR_W - 38.0, fy, 28.0, 28.0));
-    ui.downloads.setFrame(rect(42.0, fy, SIDEBAR_W - 84.0, 28.0));
-    ui.update.setFrame(rect(42.0, fy, SIDEBAR_W - 84.0, 28.0));
+    ui.downloads.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
+    ui.update.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
+    place_holder(b);
+    let ui = &b.ui;
     layout_rows(b);
     update_progress(b);
     super::command::layout(b);
     super::find::layout(b);
+}
+
+fn place_holder(b: &Browser) {
+    let (ui, shown) = (&b.ui, places::shown(b));
+    let mut x = 2.0;
+    for (p, on) in ui.places.iter().zip(shown) {
+        p.hit.setHidden(!on);
+        if on {
+            p.hit.setFrame(rect(x, 2.0, HOLDER_STEP - 2.0, 24.0));
+            x += HOLDER_STEP;
+        }
+    }
+    ui.holder.setHidden(!shown.contains(&true));
+    ui.holder.setFrame(rect(44.0, ui.root.frame().size.height - 38.0, x, 28.0));
+}
+
+/// The holder beside Settings: what's in it, which one is in front, and whether there's mail.
+pub fn update_bar(b: &Browser) {
+    place_holder(b);
+    let (t, front) = (theme::current(), places::front(b));
+    fill(&b.ui.holder, t.fill);
+    fill(&b.ui.news, t.accent);
+    for (i, p) in b.ui.places.iter().enumerate() {
+        views::tint(&p.img, if front == Some(i) { t.accent } else { t.text2 });
+        p.hit.setToolTip(Some(&ns(&places::tip(b, i))));
+        p.hit.restyle();
+    }
+    b.ui.news.setHidden(!places::has_news(b, 0));
 }
 
 fn layout_rows(b: &Browser) {
@@ -492,6 +547,33 @@ pub fn scroll_to_active(b: &Browser) {
     }
 }
 
+/// Says something for a moment, over the page.
+pub fn notice(b: &Browser, what: &str) {
+    let t = theme::current();
+    if let Some(old) = b.ui.notice.take() {
+        old.removeFromSuperview();
+    }
+    let words = label(what, 13.0, Weight::Medium, t.text, b.mtm);
+    let size = words.intrinsicContentSize();
+    let area = b.ui.content.bounds().size;
+    let w = (size.width.ceil() + 32.0).min(area.width - 40.0);
+    let plate = plate(rect(((area.width - w) / 2.0).round(), area.height - 58.0, w, 38.0), 12.0, b.mtm);
+    fill(&plate, t.side);
+    words.setFrame(rect(16.0, 10.0, w - 32.0, 18.0));
+    plate.addSubview(&words);
+    b.ui.content.addSubview(&plate);
+    anim::arrive(&plate, 8.0);
+    b.ui.notice.replace(Some(plate.clone()));
+    super::after(3.6, move || {
+        super::with(move |b| {
+            if b.ui.notice.borrow().as_ref() == Some(&plate) {
+                b.ui.notice.replace(None);
+                anim::fade_out(&plate, 0.2, |_| false, |v| v.removeFromSuperview());
+            }
+        })
+    });
+}
+
 /// The address pill says something for a moment.
 pub fn say(b: &mut Browser, what: &'static str) {
     b.says = Some(what);
@@ -570,6 +652,7 @@ pub fn update_chrome(b: &Browser) {
     set_text(&ui.new_tab_label, if private { "New Private Tab" } else { "New Tab" });
     ui.new_tab.setFrame(rect(10.0, NEW_TAB, SIDEBAR_W - 20.0 - if private { CLOSE_ALL + 4.0 } else { 0.0 }, 32.0));
     switcher::update(b);
+    update_bar(b);
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     if b.window.title().to_string() != title {
         b.window.setTitle(&ns(&title));
@@ -688,6 +771,11 @@ pub fn update_downloads(b: &Browser) {
         anim::arrive(&ui.update, -8.0);
     }
     ui.update.setHidden(!shown);
+    let room = ui.root.frame().size.height - LIST_TOP - FOOTER_H - if ui.downloads.isHidden() && !shown { 0.0 } else { 34.0 };
+    if ui.scroll.frame().size.height != room {
+        ui.scroll.setFrame(rect(0.0, LIST_TOP, SIDEBAR_W, room));
+        layout_rows(b);
+    }
     set_text(&ui.update_label, if b.update.installing { "Updating Volant…" } else { "Update available" });
 }
 

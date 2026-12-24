@@ -112,3 +112,26 @@ pub fn clear_website_data(b: &mut Browser) {
         }
     }
 }
+
+/// Moves a file to the Trash.
+pub fn trash(path: &std::path::Path) -> bool {
+    let url = NSURL::fileURLWithPath(&ns(&path.to_string_lossy()));
+    objc2_foundation::NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None).is_ok()
+}
+
+/// Has the person choose files, or folders of them.
+pub fn choose_files(b: &Browser, f: fn(&mut Browser, Vec<std::path::PathBuf>)) {
+    let mtm = b.mtm;
+    // (Its own loop runs until it's closed.)
+    super::later(move || {
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+        panel.setAllowsMultipleSelection(true);
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(true);
+        panel.setPrompt(Some(&ns("Add")));
+        if panel.runModal() == objc2_app_kit::NSModalResponseOK {
+            let paths = panel.URLs().iter().filter_map(|u| Some(u.path()?.to_string().into())).collect();
+            with(move |b| f(b, paths));
+        }
+    });
+}

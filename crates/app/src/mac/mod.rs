@@ -10,8 +10,10 @@ pub mod actions;
 pub mod anim;
 pub mod blocking;
 pub mod command;
+pub mod crypto;
 mod delegate;
 mod find;
+pub mod images;
 pub mod jet;
 pub mod switcher;
 pub mod lights;
@@ -39,7 +41,7 @@ use volant_core::history::History;
 use volant_core::store::{Settings, Spaces};
 use volant_core::tabs::{SpaceId, TabId, Tabs};
 
-use crate::shared::{instant, logins, sleep, weather};
+use crate::shared::{instant, locker, logins, mail, notes, sleep, stash, weather};
 pub use crate::{COMMIT, VERSION};
 
 pub struct Paths {
@@ -114,6 +116,10 @@ pub struct Browser {
     pub flights: crate::shared::flights::Flights,
     pub instant: instant::State,
     pub logins: logins::State,
+    pub locker: locker::State,
+    pub mail: mail::State,
+    pub notes: notes::State,
+    pub stash: stash::State,
     pub session_dirty: bool,
 }
 
@@ -267,6 +273,10 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         flights: Default::default(),
         instant: Default::default(),
         logins: Default::default(),
+        locker: Default::default(),
+        mail: Default::default(),
+        notes: Default::default(),
+        stash: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));

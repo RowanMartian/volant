@@ -4,6 +4,7 @@
 
 use crate::os::{actions, after, now, system, ui, web, with, Browser};
 use super::pages::{self, News};
+use super::places;
 use canard::budget::{self, Candidate, JUST_LEFT_SECS};
 use canard::sleep::{ready_js, Said, ASK_JS, PICTURE_SECS};
 use std::cell::Cell;
@@ -48,6 +49,10 @@ pub fn put(b: &mut Browser, id: TabId) {
     };
     if b.tabs.active == Some(id) || web::is_loading(w) || web::is_capturing(w) {
         return;
+    }
+    // Nothing is kept of what's private.
+    if b.tabs.get(id).is_some_and(|t| places::at(&t.url).is_some()) {
+        return close_eyes(b, id, Said::default(), None);
     }
     web::ask_beside(w, ASK_JS, move |answer| {
         // No answer: a page without scripts, or a picture or PDF by itself.

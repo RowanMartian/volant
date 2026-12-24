@@ -8,14 +8,19 @@ mod blocker;
 mod home;
 mod import;
 mod lists;
+mod mail;
 mod missing;
+mod notes;
+mod private;
 mod settings;
+mod vault;
 mod welcome;
 
 use super::ffi::*;
 use super::gtk::{add, class, clamp, column, words};
 use super::{theme, ui, web, Browser};
 pub use crate::shared::pages::News;
+pub use private::{is_dark, is_player};
 use crate::shared::pages::{asset, real_page, stand_in};
 use std::ffi::c_int;
 use std::rc::Rc;
@@ -40,6 +45,10 @@ pub trait Page {
     fn search(&self) -> bool {
         false
     }
+    /// A key that's this page's before it's anyone else's.
+    fn key(&self, _: &mut Browser, _mods: std::ffi::c_uint, _key: std::ffi::c_uint) -> bool {
+        false
+    }
     /// Shows the part of it with this name.
     fn go(&self, _place: &str) {}
 }
@@ -48,6 +57,13 @@ pub trait Page {
 pub struct Open {
     pub name: &'static str,
     page: Rc<dyn Page>,
+}
+
+impl Open {
+    /// The page, to go on with while the browser changes.
+    pub fn held(&self) -> Rc<dyn Page> {
+        self.page.clone()
+    }
 }
 
 impl std::ops::Deref for Open {
@@ -64,7 +80,7 @@ pub struct Failed {
 }
 
 /// The names of Volant's pages, and their titles.
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 12] = [
     ("newtab", "New Tab"),
     ("welcome", "Welcome to Volant"),
     ("settings", "Settings"),
@@ -73,6 +89,9 @@ const PAGES: [(&str, &str); 9] = [
     ("import", "Import"),
     ("passwords", "Passwords"),
     ("blocker", "Blocker"),
+    ("mail", "Mail"),
+    ("notes", "Notes"),
+    ("vault", "Vault"),
     ("error", "Can’t Open This Page"),
 ];
 
@@ -128,6 +147,9 @@ fn make(b: &mut Browser, id: TabId, name: &str) -> Rc<dyn Page> {
         "settings" => settings::make(b),
         "blocker" => blocker::make(b),
         "import" => import::make(b),
+        "mail" => private::make(b, mail::make),
+        "notes" => private::make(b, notes::make),
+        "vault" => private::make(b, vault::make),
         "error" => missing::make(b, id),
         _ => lists::make(b, name),
     }
@@ -215,6 +237,11 @@ pub fn failed(b: &mut Browser, id: TabId, why: Failed) {
 
 /// Tells the open pages about a change.
 pub fn tell(b: &Browser, news: News) {
+    match news {
+        News::Say(what) => return ui::notice(b, what),
+        News::Locker(what) if !what.is_empty() && !b.locker.is_locked() => ui::notice(b, what),
+        _ => {}
+    }
     for p in b.webs.values().filter_map(|w| w.page.as_ref()) {
         p.hear(b, &news);
     }

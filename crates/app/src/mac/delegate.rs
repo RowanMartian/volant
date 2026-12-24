@@ -164,6 +164,12 @@ define_class!(
             with(move |b| crate::shared::logins::fill(b, i));
         }
 
+        #[unsafe(method(placeMenu:))]
+        fn place_menu_action(&self, sender: &NSMenuItem) {
+            let i = sender.tag() as usize;
+            with(move |b| crate::shared::places::take_out(b, i));
+        }
+
         #[unsafe(method(spaceMenu:))]
         fn space_menu_action(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
@@ -224,6 +230,8 @@ fn housekeeping(b: &mut Browser) {
     }
     super::blocking::ask(b, |sh, s| sh.tick(s));
     crate::shared::weather::tick(b);
+    crate::shared::locker::tick(b);
+    crate::shared::mail::tick(b);
     super::updater::tick(b);
 }
 

@@ -114,3 +114,41 @@ fn process_memory(pid: u32) -> u64 {
 pub fn copy_text(b: &Browser, s: &str) {
     unsafe { gdk_clipboard_set_text(gtk_widget_get_clipboard(b.window), c(s).as_ptr()) };
 }
+
+/// Moves a file to the desktop's trash.
+pub fn trash(path: &Path) -> bool {
+    unsafe {
+        let file = Obj::own(g_file_new_for_path(c(&path.to_string_lossy()).as_ptr()));
+        let mut err = std::ptr::null_mut();
+        let done = g_file_trash(file.ptr(), NULL, &mut err) != 0;
+        if !done {
+            take_error(err);
+        }
+        done
+    }
+}
+
+/// Has the person choose files.
+pub fn choose_files(b: &Browser, f: fn(&mut Browser, Vec<PathBuf>)) {
+    unsafe extern "C" fn chosen(d: P, res: P, data: P) {
+        // SAFETY: it's the `f` below.
+        let f: fn(&mut Browser, Vec<PathBuf>) = std::mem::transmute(data);
+        let mut err = std::ptr::null_mut();
+        let Some(all) = Obj::take(gtk_file_dialog_open_multiple_finish(d, res, &mut err)) else {
+            take_error(err); // Changed their mind.
+            return;
+        };
+        let paths = paths_of(all.ptr());
+        with(move |b| f(b, paths));
+    }
+    unsafe {
+        let d = Obj::own(gtk_file_dialog_new());
+        gtk_file_dialog_set_title(d.ptr(), c"Add to the Vault".as_ptr());
+        gtk_file_dialog_open_multiple(d.ptr(), b.window, NULL, chosen, f as P);
+    }
+}
+
+/// Where the files in one of GTK's lists are.
+unsafe fn paths_of(all: P) -> Vec<PathBuf> {
+    (0..g_list_model_get_n_items(all)).filter_map(|i| Obj::take(g_list_model_get_item(all, i))).map(|f| PathBuf::from(take_text(g_file_get_path(f.ptr())))).filter(|p| !p.as_os_str().is_empty()).collect()
+}

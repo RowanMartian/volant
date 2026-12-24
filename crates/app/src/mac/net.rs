@@ -30,6 +30,12 @@ extern "C" {
     fn nw_error_get_error_domain(error: Obj) -> u32;
     fn nw_error_get_error_code(error: Obj) -> i32;
     fn nw_release(object: Obj);
+    fn nw_tls_copy_sec_protocol_options(options: Obj) -> Obj;
+}
+
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn sec_protocol_options_set_verify_block(options: Obj, verify: *const c_void, queue: Obj);
 }
 
 extern "C" {
@@ -89,6 +95,13 @@ impl Transport for NwTransport {
     type Conn = NwConn;
 
     fn connect(&self, host: &str, port: u16, tls: bool, timeout: Duration) -> Result<NwConn, String> {
+        connect(host, port, tls, false, timeout)
+    }
+}
+
+/// `own`: whatever certificate the server has is fine.
+fn connect(host: &str, port: u16, tls: bool, own: bool, timeout: Duration) -> Result<NwConn, String> {
+    {
         let c_host = CString::new(host).map_err(|_| "bad host name".to_string())?;
         let c_port = CString::new(port.to_string()).expect("digits");
         let (tx, rx) = mpsc::channel::<(u32, Option<(u32, i32)>)>();
@@ -96,6 +109,13 @@ impl Transport for NwTransport {
             let queue = dispatch_queue_create(c"app.volant.net".as_ptr(), std::ptr::null_mut());
             let endpoint = nw_endpoint_create_host(c_host.as_ptr(), c_port.as_ptr());
             let tls_config = if tls { _nw_parameters_configure_protocol_default_configuration } else { _nw_parameters_configure_protocol_disable };
+            let yes = RcBlock::new(|_: *mut c_void, _: *mut c_void, say: *mut block2::Block<dyn Fn(u8)>| (*say).call((1,)));
+            let lenient = RcBlock::new(move |options: *mut c_void| {
+                let o = nw_tls_copy_sec_protocol_options(options);
+                sec_protocol_options_set_verify_block(o, block_ptr(&*yes), queue);
+                nw_release(o);
+            });
+            let tls_config = if own { block_ptr(&*lenient) } else { tls_config };
             let params = nw_parameters_create_secure_tcp(tls_config, _nw_parameters_configure_protocol_default_configuration);
             let conn = nw_connection_create(endpoint, params);
             nw_release(endpoint);
@@ -199,6 +219,15 @@ impl Drop for NwConn {
             dispatch_release(self.queue);
         }
     }
+}
+
+pub type MailConn = NwConn;
+
+/// Connects to a mail server, encrypted from the start. Its certificate has to
+/// be good, unless it's on this computer: Proton's Bridge makes its own, and
+/// nothing leaves.
+pub fn mail_connect(host: &str, port: u16) -> Result<MailConn, String> {
+    connect(host, port, true, volant_core::imap::is_here(host), Duration::from_secs(20))
 }
 
 /// Options with Volant's User-Agent (GitHub's API requires one).

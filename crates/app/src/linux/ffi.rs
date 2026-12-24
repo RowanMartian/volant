@@ -87,6 +87,19 @@ extern "C" {
     pub fn g_app_info_get_id(info: P) -> Str;
     pub fn g_app_info_set_as_default_for_type(info: P, ty: Str, err: *mut *mut GError) -> c_int;
     pub fn g_desktop_app_info_new(id: Str) -> P;
+    pub fn g_file_new_for_path(path: Str) -> P;
+    pub fn g_file_trash(f: P, cancel: P, err: *mut *mut GError) -> c_int;
+    pub fn g_list_model_get_item(l: P, i: c_uint) -> P;
+    pub fn g_socket_client_new() -> P;
+    pub fn g_socket_client_set_tls(c: P, on: c_int);
+    pub fn g_socket_client_set_timeout(c: P, secs: c_uint);
+    pub fn g_socket_client_set_tls_validation_flags(c: P, flags: c_uint);
+    pub fn g_socket_client_connect_to_host(c: P, host: Str, port: u16, cancel: P, err: *mut *mut GError) -> P;
+    pub fn g_socket_connection_get_socket(c: P) -> P;
+    pub fn g_socket_set_timeout(s: P, secs: c_uint);
+    pub fn g_io_stream_get_input_stream(s: P) -> P;
+    pub fn g_io_stream_get_output_stream(s: P) -> P;
+    pub fn g_output_stream_write_all(s: P, data: *const u8, n: usize, done: *mut usize, cancel: P, err: *mut *mut GError) -> c_int;
     pub fn g_input_stream_read(s: P, buf: *mut u8, n: usize, cancel: P, err: *mut *mut GError) -> isize;
     pub fn g_memory_input_stream_new_from_bytes(b: P) -> P;
 }
@@ -229,6 +242,8 @@ extern "C" {
     pub fn gtk_file_dialog_set_title(d: P, title: Str);
     pub fn gtk_file_dialog_set_filters(d: P, filters: P);
     pub fn gtk_file_dialog_open(d: P, parent: P, cancel: P, done: Ready, data: P);
+    pub fn gtk_file_dialog_open_multiple(d: P, parent: P, cancel: P, done: Ready, data: P);
+    pub fn gtk_file_dialog_open_multiple_finish(d: P, res: P, err: *mut *mut GError) -> P;
     pub fn gtk_file_dialog_open_finish(d: P, res: P, err: *mut *mut GError) -> P;
     pub fn gtk_file_filter_new() -> P;
     pub fn gtk_file_filter_get_type() -> usize;
@@ -299,11 +314,46 @@ extern "C" {
     pub fn gtk_drag_source_set_content(d: P, content: P);
     pub fn gtk_drop_target_new(ty: usize, actions: c_uint) -> P;
     pub fn gdk_content_provider_new_typed(ty: usize, ...) -> P;
+    pub fn g_value_get_boxed(v: P) -> P;
+    pub fn g_slist_free(l: P);
+    pub fn gdk_file_list_get_type() -> usize;
+    pub fn gdk_file_list_get_files(l: P) -> P;
+    pub fn gdk_event_get_axis(e: P, axis: c_int, out: *mut c_double) -> c_int;
+    pub fn gdk_paintable_get_intrinsic_width(p: P) -> c_int;
+    pub fn gdk_paintable_get_intrinsic_height(p: P) -> c_int;
+    pub fn gtk_gesture_drag_new() -> P;
+    pub fn gtk_gesture_set_state(g: P, state: c_int) -> c_int;
+    pub fn gtk_event_controller_motion_new() -> P;
+    pub fn gtk_event_controller_get_current_event(c: P) -> P;
+    pub fn gtk_password_entry_new() -> P;
+    pub fn gtk_password_entry_set_show_peek_icon(e: P, on: c_int);
+    pub fn gtk_label_set_selectable(l: P, on: c_int);
+    pub fn gtk_button_get_child(b: P) -> P;
+    pub fn gtk_flow_box_remove(f: P, w: P);
+    pub fn gtk_list_box_set_activate_on_single_click(l: P, on: c_int);
+    pub fn gtk_list_item_get_child(i: P) -> P;
+    pub fn gtk_single_selection_new(model: P) -> P;
+    pub fn gtk_single_selection_set_autoselect(s: P, on: c_int);
+    pub fn gtk_single_selection_set_can_unselect(s: P, on: c_int);
+    pub fn gtk_single_selection_set_selected(s: P, at: c_uint);
+    pub fn gtk_single_selection_get_selected(s: P) -> c_uint;
+    pub fn gtk_picture_get_paintable(p: P) -> P;
+    pub fn gtk_scrolled_window_get_hadjustment(s: P) -> P;
+    pub fn gtk_adjustment_get_upper(a: P) -> c_double;
+    pub fn gtk_text_view_set_left_margin(t: P, px: c_int);
+    pub fn gtk_text_view_set_right_margin(t: P, px: c_int);
+    pub fn gtk_text_view_set_top_margin(t: P, px: c_int);
+    pub fn gtk_text_view_set_bottom_margin(t: P, px: c_int);
+    pub fn gtk_text_view_set_pixels_below_lines(t: P, px: c_int);
+    pub fn gtk_widget_get_visible(w: P) -> c_int;
+    pub fn gtk_widget_set_opacity(w: P, o: c_double);
+    pub fn gtk_widget_set_cursor_from_name(w: P, name: Str);
     pub fn g_value_get_int(v: P) -> c_int;
     pub fn gdk_display_get_default() -> P;
     pub fn gdk_keyval_to_lower(k: c_uint) -> c_uint;
     pub fn gdk_clipboard_set_text(c: P, text: Str);
     pub fn gdk_pixbuf_get_from_texture(t: P) -> P;
+    pub fn gdk_texture_new_for_pixbuf(p: P) -> P;
     pub fn gdk_texture_new_from_bytes(bytes: P, err: *mut *mut GError) -> P;
     pub fn gdk_texture_get_width(t: P) -> c_int;
     pub fn gdk_texture_get_height(t: P) -> c_int;
@@ -314,6 +364,7 @@ extern "C" {
     pub fn gtk_picture_set_can_shrink(p: P, on: c_int);
 
     pub fn gsk_path_parse(svg: Str) -> P;
+    pub fn gsk_path_unref(p: P);
     pub fn gsk_path_to_cairo(p: P, c: P);
     pub fn cairo_save(c: P);
     pub fn cairo_restore(c: P);
@@ -327,6 +378,12 @@ extern "C" {
     pub fn cairo_line_to(c: P, x: c_double, y: c_double);
     pub fn cairo_close_path(c: P);
     pub fn cairo_clip(c: P);
+    pub fn cairo_clip_extents(c: P, x1: *mut c_double, y1: *mut c_double, x2: *mut c_double, y2: *mut c_double);
+    pub fn cairo_curve_to(c: P, x1: c_double, y1: c_double, x2: c_double, y2: c_double, x3: c_double, y3: c_double);
+    pub fn cairo_set_line_width(c: P, w: c_double);
+    pub fn cairo_set_line_cap(c: P, how: c_int);
+    pub fn cairo_set_line_join(c: P, how: c_int);
+    pub fn cairo_stroke(c: P);
     pub fn cairo_fill(c: P);
 }
 
@@ -415,6 +472,8 @@ extern "C" {
     pub fn adw_alert_dialog_new(heading: Str, body: Str) -> P;
     pub fn adw_alert_dialog_add_response(d: P, id: Str, label: Str);
     pub fn adw_alert_dialog_set_response_appearance(d: P, id: Str, how: c_int);
+    pub fn adw_alert_dialog_set_extra_child(d: P, w: P);
+    pub fn adw_alert_dialog_set_response_enabled(d: P, id: Str, on: c_int);
     pub fn adw_alert_dialog_set_default_response(d: P, id: Str);
     pub fn adw_alert_dialog_set_close_response(d: P, id: Str);
     pub fn adw_dialog_present(d: P, parent: P);
@@ -546,6 +605,17 @@ extern "C" {
 
 #[link(name = "gdk_pixbuf-2.0")]
 extern "C" {
+    pub fn gdk_pixbuf_loader_new() -> P;
+    pub fn gdk_pixbuf_loader_set_size(l: P, w: c_int, h: c_int);
+    pub fn gdk_pixbuf_loader_write(l: P, data: *const u8, n: usize, err: *mut *mut GError) -> c_int;
+    pub fn gdk_pixbuf_loader_close(l: P, err: *mut *mut GError) -> c_int;
+    pub fn gdk_pixbuf_loader_get_pixbuf(l: P) -> P;
+    pub fn gdk_pixbuf_get_option(p: P, key: Str) -> Str;
+    pub fn gdk_pixbuf_apply_embedded_orientation(p: P) -> P;
+    pub fn gdk_pixbuf_get_has_alpha(p: P) -> c_int;
+    pub fn gdk_pixbuf_get_width(p: P) -> c_int;
+    pub fn gdk_pixbuf_get_height(p: P) -> c_int;
+    pub fn gdk_pixbuf_scale_simple(p: P, w: c_int, h: c_int, how: c_int) -> P;
     pub fn gdk_pixbuf_save_to_buffer(p: P, out: *mut *mut u8, len: *mut usize, kind: Str, err: *mut *mut GError, ...) -> c_int;
 }
 
