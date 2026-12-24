@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Volant for Mac and Linux</title>
-<meta name="description" content="Download Volant, the featherweight browser. Free and open source: 4.1 MB for macOS 12 or later on Apple Silicon and Intel, and 0.8 MB for Linux with WebKitGTK 6.">
+<meta name="description" content="Download Volant, the featherweight browser. Free and open source: 4.1 MB for macOS 12 or later on Apple Silicon and Intel, and 0.9 MB for GNOME and other Linux desktops.">
 <meta name="theme-color" content="#0d0c11">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Volant">
 <meta property="og:title" content="Download Volant for Mac and Linux">
-<meta property="og:description" content="Download Volant, the featherweight browser. Free and open source: 4.1 MB for macOS 12 or later on Apple Silicon and Intel, and 0.8 MB for Linux with WebKitGTK 6.">
+<meta property="og:description" content="Download Volant, the featherweight browser. Free and open source: 4.1 MB for macOS 12 or later on Apple Silicon and Intel, and 0.9 MB for GNOME and other Linux desktops.">
 <meta property="og:image" content="https://rowanmartian.github.io/volant/og.png">
 <meta property="og:url" content="https://rowanmartian.github.io/volant/download.html">
 <link rel="canonical" href="https://rowanmartian.github.io/volant/download.html">
@@ -58,7 +58,7 @@
 <section id="linux"><div class="wrap">
   <div class="kicker">On Linux</div>
   <h2>Unpack, install, open.</h2>
-  <p class="lead">The Linux version is new. It needs WebKitGTK 6.0, which Debian 13, Ubuntu 24.04, Fedora, Arch and anything newer have, on an x86-64 computer. The installer tells you if it's missing.</p>
+  <p class="lead">A GNOME app, made of GTK and libadwaita. It needs WebKitGTK 6.0 and libadwaita 1.5, which Debian 13, Ubuntu 24.04, Fedora, Arch and anything newer have, on an x86-64 computer. The installer tells you if they're missing.</p>
 <pre><code>tar xf Volant-linux-x86_64.tar.gz
 ./Volant-linux-x86_64/install.sh</code></pre>
   <p class="note">It installs for you alone, in <code>~/.local</code>, without a password. To update, install a newer download the same way. To take it away, run <code>install.sh --remove</code>.</p>
@@ -87,7 +87,7 @@
 cd volant
 bash scripts/bundle-macos.sh
 open dist/Volant.app</code></pre>
-  <p>On Linux, with WebKitGTK's development files (<code>libwebkitgtk-6.0-dev</code> on Debian and Ubuntu), run <code>bash scripts/bundle-linux.sh</code> instead.</p>
+  <p>On Linux, with the development files of WebKitGTK and libadwaita (<code>libwebkitgtk-6.0-dev libadwaita-1-dev</code> on Debian and Ubuntu), run <code>bash scripts/bundle-linux.sh</code> instead.</p>
 </div></section>
 
 <footer><div class="wrap">
