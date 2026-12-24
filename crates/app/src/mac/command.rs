@@ -12,8 +12,8 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEventModifierFlags, NSFocusRingType, NSImageView, NSTextField};
 use objc2_foundation::NSRange;
 use std::cell::Cell;
-use volant_core::tabs::TabId;
-use volant_core::{fuzzy, omnibox, search};
+use crate::shared::suggest::{self, Sugg, MAX_ROWS};
+use volant_core::{omnibox, search};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -21,14 +21,6 @@ pub enum Mode {
     Current,
     /// Open a new tab.
     NewTab,
-}
-
-#[derive(Clone, Debug)]
-enum Sugg {
-    Go(String),
-    Search(String),
-    Page { url: String, title: String },
-    Tab { id: TabId, url: String, title: String },
 }
 
 struct Row {
@@ -57,7 +49,6 @@ pub struct CommandBar {
     typed: String,
 }
 
-const MAX_ROWS: usize = 7;
 const ROW_H: f64 = 46.0;
 const HEAD_H: f64 = 58.0;
 
@@ -191,89 +182,22 @@ pub fn changed(b: &mut Browser) {
     b.command.typed = text.clone();
     let mut completed = false;
     if grew && !text.ends_with(' ') {
-        if let Some(full) = b.history.complete(&text, super::now()) {
-            completed = true;
+        if let Some(rest) = suggest::completion(b, &text) {
             // Keep exactly what was typed and select the rest, so typing on replaces it.
-            let low = text.to_ascii_lowercase();
-            let low = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://")).unwrap_or(&low);
-            let low = low.strip_prefix("www.").unwrap_or(low);
-            if full.len() > low.len() && full.is_char_boundary(low.len()) {
-                let rest = &full[low.len()..];
-                let shown = format!("{text}{rest}");
-                b.command.field.setStringValue(&ns(&shown));
-                if let Some(ed) = b.command.field.currentEditor() {
-                    let start = text.encode_utf16().count();
-                    ed.setSelectedRange(NSRange::new(start, rest.encode_utf16().count()));
-                }
+            completed = true;
+            b.command.field.setStringValue(&ns(&format!("{text}{rest}")));
+            if let Some(ed) = b.command.field.currentEditor() {
+                let start = text.encode_utf16().count();
+                ed.setSelectedRange(NSRange::new(start, rest.encode_utf16().count()));
             }
         }
     }
     b.command.selected = 0;
     rebuild(b);
     layout(b);
-    // The page at the top is probably where this is going: have its address found by then.
-    // Only for places in the history: an address that's just being typed stays here.
-    if b.settings.canard && !text.is_empty() {
-        match b.command.suggs.first() {
-            Some(Sugg::Page { url, .. }) => canard::ahead::look_up(url),
-            Some(Sugg::Go(url)) if completed || b.history.get(url).is_some() => canard::ahead::look_up(url),
-            _ => {}
-        }
+    if !text.is_empty() {
+        suggest::look_ahead(b, b.command.suggs.first(), completed);
     }
-}
-
-fn full_text(b: &Browser) -> String {
-    b.command.field.stringValue().to_string()
-}
-
-fn suggestions(b: &Browser) -> Vec<Sugg> {
-    let typed = b.command.typed.trim().to_string();
-    let full = full_text(b).trim().to_string();
-    let now = super::now();
-    let mut out: Vec<Sugg> = Vec::new();
-    if typed.is_empty() {
-        // Nothing typed: your most-visited places.
-        for (_, url, title) in b.history.top_sites(5, now) {
-            out.push(Sugg::Page { url, title });
-        }
-        return out;
-    }
-    let primary_url = omnibox::as_url(&full);
-    match &primary_url {
-        Some(u) => out.push(Sugg::Go(u.clone())),
-        None => out.push(Sugg::Search(typed.clone())),
-    }
-    let q = fuzzy::fold(&typed);
-    let words: Vec<&str> = q.split_whitespace().collect();
-    let mut tab_hits: Vec<(u32, &volant_core::tabs::Tab)> = b
-        .tabs
-        .list
-        .iter()
-        .filter(|t| Some(t.id) != b.tabs.active)
-        .filter_map(|t| fuzzy::score(&words, &fuzzy::fold(&omnibox::display(&t.url)), &fuzzy::fold(&t.title)).map(|s| (s, t)))
-        .collect();
-    tab_hits.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, t) in tab_hits.into_iter().take(2) {
-        out.push(Sugg::Tab { id: t.id, url: t.url.clone(), title: t.title.clone() });
-    }
-    let skip = |u: &str, out: &[Sugg]| {
-        out.iter().any(|s| match s {
-            Sugg::Go(x) | Sugg::Page { url: x, .. } | Sugg::Tab { url: x, .. } => x.trim_end_matches('/') == u.trim_end_matches('/'),
-            _ => false,
-        })
-    };
-    for p in b.history.query(&typed, 10, now) {
-        if out.len() >= MAX_ROWS - 1 {
-            break;
-        }
-        if !skip(&p.url, &out) {
-            out.push(Sugg::Page { url: p.url.clone(), title: p.title.clone() });
-        }
-    }
-    if primary_url.is_some() && out.len() < MAX_ROWS {
-        out.push(Sugg::Search(typed));
-    }
-    out
 }
 
 fn make_row(i: usize, mtm: MainThreadMarker) -> Row {
@@ -297,7 +221,7 @@ fn make_row(i: usize, mtm: MainThreadMarker) -> Row {
 /// Fills the (reused) rows with fresh suggestions. Rows are created once,
 /// so a keystroke only changes text and images, never the view tree.
 fn rebuild(b: &mut Browser) {
-    let suggs = suggestions(b);
+    let suggs = suggest::suggestions(b, &b.command.typed, &b.command.field.stringValue().to_string());
     let engine = search::engine(&b.settings.engine).name;
     for (i, row) in b.command.rows.iter().enumerate() {
         let Some(s) = suggs.get(i) else {
@@ -370,7 +294,7 @@ pub fn key(b: &mut Browser, selector: &str) -> bool {
                 .map(|e| e.modifierFlags().contains(NSEventModifierFlags::Command))
                 .unwrap_or(false);
             if n == 0 {
-                let text = full_text(b);
+                let text = b.command.field.stringValue().to_string();
                 if !text.trim().is_empty() {
                     go(b, &omnibox::resolve(&text, &b.settings.engine), cmd);
                 }

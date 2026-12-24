@@ -3,7 +3,8 @@
 //! `favicon`), and keeps it in `icons/` so the page draws it instantly and
 //! offline. Volant's pages ask for `volant://<page>/site-icon/<host>`.
 
-use super::{on_main, pages, with, Browser};
+use super::pages;
+use crate::os::{net, on_main, with, Browser};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -39,7 +40,7 @@ pub fn serve(b: &Browser, key: &str) -> Option<(&'static str, Vec<u8>)> {
 }
 
 fn get(url: &str, limit: usize) -> Option<Vec<u8>> {
-    super::net::fetch(url, limit).ok().filter(|b| !b.is_empty())
+    net::fetch(url, limit).ok().filter(|b| !b.is_empty())
 }
 
 /// Finds and saves a sharp icon for every favourite that doesn't have one yet.

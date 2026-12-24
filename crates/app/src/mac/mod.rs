@@ -6,21 +6,19 @@
 //! the run loop if the state is already in use (WebKit sometimes notifies
 //! synchronously while we're in the middle of changing a web view).
 
-mod actions;
-mod blocking;
+pub mod actions;
+pub mod blocking;
 mod command;
 mod delegate;
 mod find;
 mod menu;
-mod pages;
-mod theme;
-mod ui;
-mod updater;
+pub mod system;
+pub mod theme;
+pub mod ui;
+pub mod updater;
 mod views;
-mod favicons;
-mod net;
-mod weather;
-mod web;
+pub mod net;
+pub mod web;
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -34,8 +32,8 @@ use volant_core::history::History;
 use volant_core::store::Settings;
 use volant_core::tabs::{TabId, Tabs};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const COMMIT: Option<&str> = option_env!("VOLANT_COMMIT");
+use crate::shared::weather;
+pub use crate::{COMMIT, VERSION};
 
 pub struct Paths {
     #[allow(dead_code)]
@@ -158,6 +156,15 @@ pub fn mark_dirty(b: &mut Browser) {
     }
 }
 
+/// Ends Volant once what's running now is done.
+pub fn quit() {
+    later(|| {
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).terminate(None);
+        }
+    });
+}
+
 /// Runs `f` on the main thread from any thread.
 pub fn on_main(f: impl FnOnce() + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(f);
@@ -251,7 +258,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
                 delegate::smoke_test(b);
             }
             if std::env::args().any(|a| a == "--ublock-selftest") {
-                delegate::ublock_selftest(b);
+                crate::shared::selftest::start(b);
             }
             // CI: install the latest release over this copy, end to end, without asking.
             if std::env::args().any(|a| a == "--install-update") {

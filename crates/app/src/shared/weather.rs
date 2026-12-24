@@ -3,7 +3,8 @@
 //! while the widget is on. The forecast is refreshed every 30 minutes while a
 //! new tab page is open, and cached in between.
 
-use super::{on_main, pages, with, Browser};
+use super::pages;
+use crate::os::{actions, net, on_main, with, Browser};
 use volant_core::json;
 
 const FRESH: u64 = 30 * 60;
@@ -21,10 +22,10 @@ pub struct Cache {
 
 /// Called every minute: keeps the forecast on open new tab pages current.
 pub fn tick(b: &mut Browser) {
-    if !b.settings.weather || cached(b).is_some() || super::now().saturating_sub(b.weather.asked) < RETRY {
+    if !b.settings.weather || cached(b).is_some() || volant_core::now().saturating_sub(b.weather.asked) < RETRY {
         return;
     }
-    let showing = b.tabs.list.iter().any(|t| t.url.starts_with(super::actions::NEWTAB) && b.webs.contains_key(&t.id));
+    let showing = b.tabs.list.iter().any(|t| t.url.starts_with(actions::NEWTAB) && b.webs.contains_key(&t.id));
     if showing {
         refresh(b);
     }
@@ -38,13 +39,13 @@ fn key(b: &Browser) -> Option<String> {
 /// The last forecast, if it's still fresh, for drawing the page instantly.
 pub fn cached(b: &Browser) -> Option<&str> {
     let k = key(b)?;
-    (b.weather.key == k && super::now().saturating_sub(b.weather.at) < FRESH).then_some(b.weather.raw.as_str())
+    (b.weather.key == k && volant_core::now().saturating_sub(b.weather.at) < FRESH).then_some(b.weather.raw.as_str())
 }
 
 /// Fetches text over HTTPS on a background thread.
 fn get(url: String, done: impl FnOnce(Option<String>) + Send + 'static) {
     std::thread::spawn(move || {
-        let text = super::net::fetch_text(&url, 1 << 20).ok();
+        let text = net::fetch_text(&url, 1 << 20).ok();
         on_main(move || done(text));
     });
 }
@@ -60,7 +61,7 @@ pub fn refresh(b: &mut Browser) {
         return;
     }
     let (Some((lat, lon)), Some(k)) = (b.settings.weather_at, key(b)) else { return };
-    b.weather.asked = super::now();
+    b.weather.asked = volant_core::now();
     let unit = if b.settings.weather_unit == "f" { "&temperature_unit=fahrenheit" } else { "" };
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1{unit}"
@@ -69,7 +70,7 @@ pub fn refresh(b: &mut Browser) {
         with(move |b| {
             match text.filter(|t| t.contains("\"current\"")) {
                 Some(raw) => {
-                    b.weather = Cache { at: super::now(), key: k, raw: raw.clone(), asked: b.weather.asked };
+                    b.weather = Cache { at: volant_core::now(), key: k, raw: raw.clone(), asked: b.weather.asked };
                     pages::notify(b, &format!("window.volantWeather && volantWeather({})", json::string(&raw)));
                 }
                 None => pages::notify(b, "window.volantWeather && volantWeather('', 'Couldn’t get the weather right now.')"),

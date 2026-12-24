@@ -342,7 +342,7 @@ pub fn toggle_reader(b: &mut Browser) {
                     if b.tabs.active != Some(id) || b.tabs.get(id).map(|t| t.url != url).unwrap_or(true) {
                         return;
                     }
-                    let page = super::pages::reader_page(b, &a, &url);
+                    let page = crate::shared::pages::reader_page(b, &a, &url);
                     if let Some(w) = b.webs.get(&id) {
                         let base = NSURL::URLWithString(&ns("volant://reader"));
                         unsafe { w.web.loadHTMLString_baseURL(&ns(&page), base.as_deref()) };
@@ -455,8 +455,6 @@ pub fn save_session(b: &mut Browser) {
     }
 }
 
-const PLAYING_JS: &str = "[...document.querySelectorAll('audio,video')].some(m => !m.paused && !m.muted) || !!document.pictureInPictureElement || !!document.fullscreenElement";
-
 /// Puts tabs to sleep that have sat in the background past the limit. Tabs
 /// that are playing audio or video are left alone.
 pub fn sleep_idle(b: &mut Browser) {
@@ -489,6 +487,6 @@ pub fn sleep_idle(b: &mut Browser) {
                 });
             }
         });
-        unsafe { w.web.evaluateJavaScript_completionHandler(&ns(PLAYING_JS), Some(&block)) };
+        unsafe { w.web.evaluateJavaScript_completionHandler(&ns(crate::shared::pages::PLAYING_JS), Some(&block)) };
     }
 }

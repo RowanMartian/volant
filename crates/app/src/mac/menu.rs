@@ -2,7 +2,8 @@
 //! all show up in menus and work the way Mac shortcuts are expected to.
 
 use super::command::{self, Mode};
-use super::{actions, find, ns, pages, Browser};
+use crate::shared::pages;
+use super::{actions, find, ns, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{sel, MainThreadOnly};

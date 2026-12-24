@@ -13,6 +13,8 @@ use objc2_app_kit::{
     NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
+use crate::shared::palette::{tile, TILE_COLORS};
+use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
 use volant_core::tabs::TabId;
 
@@ -70,15 +72,9 @@ impl SiteIcon {
     }
 }
 
-const TILE_COLORS: [u32; 8] = [0x0088fe, 0x7b5cf5, 0xe0457b, 0xf26b3a, 0xe2a400, 0x23a559, 0x0fa5a5, 0x5b6b82];
-
-/// Same colour the internal pages pick for a host.
-pub fn tile_color(host: &str) -> Rgba {
-    let mut h: u32 = 0;
-    for c in host.encode_utf16() {
-        h = h.wrapping_mul(31).wrapping_add(c as u32);
-    }
-    let v = TILE_COLORS[(h % 8) as usize];
+/// The colour the internal pages pick for a host.
+fn tile_color(host: &str) -> Rgba {
+    let v = TILE_COLORS[tile(host)];
     Rgba(((v >> 16) & 255) as f64 / 255.0, ((v >> 8) & 255) as f64 / 255.0, (v & 255) as f64 / 255.0, 1.0)
 }
 
@@ -405,16 +401,6 @@ fn fill_row(b: &Browser, r: &Row) {
     r.hit.set_selected(b.tabs.active == Some(r.id));
 }
 
-pub fn tab_title(tab: &volant_core::tabs::Tab) -> String {
-    if !tab.title.trim().is_empty() {
-        return tab.title.trim().to_string();
-    }
-    match tab.url.as_str() {
-        "volant://newtab" | "" => "New Tab".into(),
-        u => omnibox::display(u),
-    }
-}
-
 /// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
 pub fn sync_tabs(b: &mut Browser) {
     let ids: Vec<TabId> = b.tabs.list.iter().map(|t| t.id).collect();
@@ -457,24 +443,18 @@ pub fn update_chrome(b: &Browser) {
     let tab = b.tabs.active_tab();
     let url = tab.map(|t| t.url.clone()).unwrap_or_default();
     let web = b.tabs.active.and_then(|id| b.webs.get(&id));
-    let (text, icon, dim) = if url.is_empty() || url == "volant://newtab" {
-        ("Search or enter an address".to_string(), "magnifyingglass", true)
-    } else if omnibox::is_internal(&url) {
-        (tab.map(tab_title).unwrap_or_default(), "magnifyingglass", false)
-    } else if let Some(q) = volant_core::search::query_of(&url) {
-        (q, "magnifyingglass", false)
-    } else if url.starts_with("https://") {
-        (omnibox::host(&url).to_string(), "lock.fill", false)
-    } else if url.starts_with("http://") {
-        (format!("Not Secure — {}", omnibox::host(&url)), "exclamationmark.triangle.fill", false)
-    } else {
-        (omnibox::display(&url), "doc", false)
+    let suggest::Address { text, mark, dim, web: on_web } = suggest::address(b);
+    let icon = match mark {
+        suggest::Mark::Search => "magnifyingglass",
+        suggest::Mark::Secure => "lock.fill",
+        suggest::Mark::NotSecure => "exclamationmark.triangle.fill",
+        suggest::Mark::Page => "doc",
     };
     let reading = b.tabs.active.map(|id| super::actions::in_reader(b, id)).unwrap_or(false);
-    let reader_shown = reading || url.starts_with("http");
+    let reader_shown = reading || on_web;
     ui.reader.hit.setHidden(!reader_shown);
     // The shield (Powered by uBlock): on, or off for this site.
-    let web_host = if url.starts_with("http") { omnibox::host(&url).to_string() } else { String::new() };
+    let web_host = if on_web { omnibox::host(&url).to_string() } else { String::new() };
     let shield_shown = !web_host.is_empty() && !reading;
     let protected = shield_shown && super::blocking::site_on(b, &web_host);
     ui.shield.hit.setHidden(!shield_shown);

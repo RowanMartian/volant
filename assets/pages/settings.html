@@ -156,6 +156,7 @@ const UPD = {
   available: ['A newer build is ready', 'Update and Restart', 'installUpdate'],
   installing: ['Downloading the update…', 'Updating…', ''],
   error: ['Couldn’t reach GitHub. Try again later.', 'Check Now', 'checkUpdates'],
+  system: ['Updates come from where you installed Volant', '', ''],
   dev: ['Development build: updates come with GitHub builds', 'Check Now', 'checkUpdates'],
 };
 function showUpdate(state) {
@@ -168,6 +169,8 @@ function showUpdate(state) {
 }
 window.volantUpdate = showUpdate;
 showUpdate(V.update || '');
+// On Linux, updates come with the rest of the system's.
+$('#upd-btn').hidden = V.update === 'system';
 $('#version').textContent = `Version ${V.version || ''}${V.commit ? ' (' + V.commit + ')' : ''}`;
 </script>
 </body>

@@ -1,6 +1,7 @@
 //! Web views and everything WebKit tells us about them.
 
-use super::{actions, ns, pages, rect, theme, ui, with, Browser, Download};
+use crate::shared::{files, pages};
+use super::{actions, ns, rect, theme, ui, with, Browser, Download};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -19,7 +20,7 @@ use objc2_web_kit::{
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use volant_core::tabs::TabId;
 
 /// Properties we watch on every web view.
@@ -184,10 +185,10 @@ define_class!(
     unsafe impl WKDownloadDelegate for WebDelegate {
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
         fn download_destination(&self, download: &WKDownload, _response: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {
-            let name = sanitize(&name.to_string());
+            let name = files::safe_name(&name.to_string());
             let ptr = download as *const WKDownload as usize;
             let path = super::try_with(|b| {
-                let path = unique_path(&b.paths.downloads, &name);
+                let path = files::unique_path(&b.paths.downloads, &name);
                 if let Some(d) = b.downloads.iter_mut().find(|d| Retained::as_ptr(&d.obj) as usize == ptr) {
                     d.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
                     d.path = path.clone();
@@ -276,8 +277,10 @@ define_class!(
             let request = unsafe { task.request() };
             let Some(url) = request.URL() else { return };
             let s = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
-            let (mime, body) = super::try_with(|b| pages::serve(b, &s))
-                .unwrap_or_else(|| ("text/html", b"<meta http-equiv=refresh content=0>".to_vec()));
+            // Volant's pages are for Volant: a website can't show or probe them.
+            let outsider = request.mainDocumentURL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() != "volant");
+            let (mime, body) = if outsider { None } else { super::try_with(|b| pages::serve(b, &s)) }
+                .unwrap_or_else(|| ("text/html", if outsider { Vec::new() } else { b"<meta http-equiv=refresh content=0>".to_vec() }));
             let response = {
                 NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(NSURLResponse::alloc(), &url, Some(&ns(mime)), body.len() as isize, Some(&ns("utf-8")))
             };
@@ -421,6 +424,27 @@ pub fn load(web: &WKWebView, url: &str) {
     };
     let req = objc2_foundation::NSURLRequest::requestWithURL(&u);
     unsafe { web.loadRequest(&req) };
+}
+
+/// Runs a script in a tab's page, for its effect.
+pub fn eval(w: &WebTab, js: &str) {
+    unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), None) };
+}
+
+/// Runs a script in a tab's page and hands on what it gave, as text.
+pub fn ask(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let done = std::cell::Cell::new(Some(done));
+    let block = RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
+        let text = unsafe { res.as_ref() }.and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string());
+        if let Some(done) = done.take() {
+            done(text);
+        }
+    });
+    unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+}
+
+pub fn reload(w: &WebTab) {
+    unsafe { w.web.reload() };
 }
 
 fn decide_navigation(web: &WKWebView, action: &WKNavigationAction) -> WKNavigationActionPolicy {
@@ -641,27 +665,4 @@ fn fetch_icon(b: &mut Browser, id: TabId) {
         });
     });
     unsafe { w.web.evaluateJavaScript_completionHandler(&ns(ICON_JS), Some(&block)) };
-}
-
-fn sanitize(name: &str) -> String {
-    let n: String = name.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
-    let n = n.trim().trim_start_matches('.').to_string();
-    if n.is_empty() {
-        "download".into()
-    } else {
-        n
-    }
-}
-
-/// `name.zip`, or `name 2.zip` if that's taken, like Safari.
-pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
-    }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    (2..10_000).map(|i| dir.join(format!("{stem} {i}{ext}"))).find(|p| !p.exists()).unwrap_or(p)
 }

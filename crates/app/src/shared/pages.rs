@@ -1,11 +1,8 @@
 //! Volant's own pages (volant://welcome, newtab, settings, history) and the
 //! messages they send back.
 
-use super::{actions, blocking, ns, theme, ui, Browser};
-use block2::RcBlock;
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSBundle, NSDate, NSError, NSURL};
-use objc2_web_kit::WKWebsiteDataStore;
+use super::{favicons, weather};
+use crate::os::{actions, blocking, system, theme, ui, updater, web, Browser};
 use volant_core::json::{self, Obj};
 use volant_core::search::{self, ENGINES};
 use volant_core::tabs::TabId;
@@ -37,15 +34,6 @@ fn settings_json(b: &Browser) -> String {
         .done()
 }
 
-/// Is Volant the app that opens web links?
-pub fn is_default() -> bool {
-    let ws = NSWorkspace::sharedWorkspace();
-    let Some(probe) = NSURL::URLWithString(&ns("https://example.com")) else { return false };
-    let Some(app) = ws.URLForApplicationToOpenURL(&probe) else { return false };
-    let me = NSBundle::mainBundle().bundleURL();
-    app.path().map(|p| p.to_string()) == me.path().map(|p| p.to_string())
-}
-
 fn binary_mb() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let len = std::fs::metadata(exe).ok()?.len() as f64 / 1_048_576.0;
@@ -55,7 +43,7 @@ fn binary_mb() -> Option<String> {
 fn page_data(b: &Browser, page: &str) -> String {
     match page {
         "welcome" => {
-            let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).bool("isDefault", is_default()).str("version", super::VERSION);
+            let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).bool("isDefault", system::is_default()).str("version", crate::VERSION);
             if let Some(mb) = binary_mb() {
                 o = o.str("binaryMB", &mb);
             }
@@ -67,7 +55,7 @@ fn page_data(b: &Browser, page: &str) -> String {
                 .bool("on", s.weather)
                 .str("place", &s.weather_place)
                 .str("unit", &s.weather_unit)
-                .str("data", super::weather::cached(b).unwrap_or(""))
+                .str("data", weather::cached(b).unwrap_or(""))
                 .done();
             Obj::new().raw("favorites", &favorites_json(b)).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
         }
@@ -75,11 +63,11 @@ fn page_data(b: &Browser, page: &str) -> String {
             .raw("engines", &engines_json())
             .raw("settings", &settings_json(b))
             .raw("blocker", &b.blocking.shield.status_json(&b.settings))
-            .bool("isDefault", is_default())
-            .str("version", super::VERSION)
-            .str("commit", super::COMMIT.map(|c| &c[..c.len().min(7)]).unwrap_or(""))
+            .bool("isDefault", system::is_default())
+            .str("version", crate::VERSION)
+            .str("commit", crate::COMMIT.map(|c| &c[..c.len().min(7)]).unwrap_or(""))
             .num("historyCount", b.history.len())
-            .str("update", super::updater::state_word(b))
+            .str("update", updater::state_word(b))
             .done(),
         "history" => {
             let items = b.history.recent(3000).into_iter().map(|p| json::array([json::string(&p.url), json::string(&p.title), p.last.to_string()]));
@@ -97,8 +85,10 @@ fn send_favorites(b: &Browser, err: &str) {
     notify(b, &format!("window.volantFavorites && volantFavorites({}, {})", favorites_json(b), json::string(err)));
 }
 
+/// A page with its data in, and its words fitted to the system it's on (⌘ or Ctrl).
 fn fill(template: &str, data: &str) -> Vec<u8> {
-    template.replacen("__VOLANT_DATA__", data, 1).into_bytes()
+    let page = system::WORDS.iter().fold(template.to_string(), |t, (mac, here)| t.replace(mac, here));
+    page.replacen("__VOLANT_DATA__", data, 1).into_bytes()
 }
 
 /// Answers a request for a volant:// URL.
@@ -107,7 +97,7 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
     let path = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
     // A favourite's icon, served from the page's own origin (volant://newtab/site-icon/host).
     if let Some((_, key)) = path.split_once("/site-icon/") {
-        return super::favicons::serve(b, key).unwrap_or(("image/png", Vec::new()));
+        return favicons::serve(b, key).unwrap_or(("image/png", Vec::new()));
     }
     match path {
         "app/style.css" => ("text/css", STYLE.as_bytes().to_vec()),
@@ -115,7 +105,7 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         "app/icon.svg" => ("image/svg+xml", ICON.as_bytes().to_vec()),
         "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome"))),
         "newtab" | "" => {
-            super::favicons::ensure(b);
+            favicons::ensure(b);
             ("text/html", fill(NEWTAB, &page_data(b, "newtab")))
         }
         "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
@@ -150,7 +140,7 @@ pub fn error_page(url: &str, message: &str, code: isize) -> String {
 pub fn notify(b: &Browser, js: &str) {
     for (id, w) in &b.webs {
         if b.tabs.get(*id).map(|t| t.url.starts_with("volant://")).unwrap_or(false) {
-            unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), None) };
+            web::eval(w, js);
         }
     }
 }
@@ -169,14 +159,13 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             b.settings.save(&b.paths.settings);
             match k {
                 "appearance" => {
-                    theme::apply_appearance(b.settings.appearance, b.mtm);
-                    theme::refresh(b);
+                    theme::apply(b, b.settings.appearance);
                 }
                 // Switches that change what's compiled.
                 "ublock" | "ublock_cosmetic" | "ublock_fonts" | "ublock_pings" => blocking::rebuild(b),
                 // These apply from the next page load.
                 "ublock_noscript" | "ublock_webrtc" => blocking::push_status(b),
-                "canard" => blocking::set_switches(&b.config, b.settings.canard),
+                "canard" => blocking::apply_switches(b),
                 "sidebar" => ui::layout(b),
                 _ => {}
             }
@@ -202,7 +191,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             if b.favorites.add(url, title) {
                 b.favorites.save(&b.paths.favorites);
                 send_favorites(b, "");
-                super::favicons::ensure(b);
+                favicons::ensure(b);
             } else if volant_core::omnibox::as_url(url).is_none() {
                 send_favorites(b, "That doesn’t look like a web address.");
             } else if b.favorites.list.len() >= volant_core::store::MAX_FAVORITES {
@@ -221,19 +210,19 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 b.favorites.save(&b.paths.favorites);
             }
         }
-        "weatherPlace" => super::weather::find_place(value),
-        "weatherFetch" => super::weather::refresh(b),
-        "checkUpdates" => super::updater::check(b, true),
-        "installUpdate" => super::updater::install(b),
+        "weatherPlace" => weather::find_place(value),
+        "weatherFetch" => weather::refresh(b),
+        "checkUpdates" => updater::check(b, true),
+        "installUpdate" => updater::install(b),
         "open" => {
             if !value.is_empty() {
                 actions::navigate(b, value);
             }
         }
-        "makeDefault" => make_default(),
+        "makeDefault" => system::make_default(),
         "removeHistory" => b.history.remove(value),
         "clearHistory" => b.history.clear(),
-        "clearData" => clear_website_data(b),
+        "clearData" => system::clear_website_data(b),
         "ublockUpdate" => blocking::ask(b, |sh, s| sh.refresh(s)),
         "ublockLists" => blocking::set_lists_selected(b, value),
         "ublockMyFilters" => blocking::set_my_filters(b, value),
@@ -243,27 +232,5 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
     }
 }
 
-fn make_default() {
-    let ws = NSWorkspace::sharedWorkspace();
-    let me = NSBundle::mainBundle().bundleURL();
-    for scheme in ["http", "https"] {
-        let done = RcBlock::new(move |_err: *mut NSError| {
-            super::on_main(|| {
-                super::with(|b| {
-                    let yes = is_default();
-                    notify(b, &format!("window.volantDefaultChanged && volantDefaultChanged({yes})"));
-                })
-            });
-        });
-        ws.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(&me, &ns(scheme), Some(&done));
-    }
-}
-
-fn clear_website_data(b: &Browser) {
-    unsafe {
-        let store = WKWebsiteDataStore::defaultDataStore(b.mtm);
-        let types = WKWebsiteDataStore::allWebsiteDataTypes(b.mtm);
-        let done = RcBlock::new(|| {});
-        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done);
-    }
-}
+/// Whether a page is playing something, so its tab shouldn't be put to sleep.
+pub const PLAYING_JS: &str = "[...document.querySelectorAll('audio,video')].some(m => !m.paused && !m.muted) || !!document.pictureInPictureElement || !!document.fullscreenElement";

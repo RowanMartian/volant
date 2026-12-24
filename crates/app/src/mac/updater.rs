@@ -9,7 +9,8 @@
 //! moment the old one quits and opens the new one. Your tabs, history and
 //! settings live outside the app and stay.
 
-use super::{later, on_main, pages, ui, web, with, Browser, COMMIT};
+use crate::shared::pages;
+use super::{later, on_main, ui, web, with, Browser, COMMIT};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSBundle, NSURL};

@@ -5,7 +5,8 @@
 //! (or none, on a trusted site) and the scripts for that one site. WebKit
 //! keeps compiled rule lists on disk, so at launch Volant only looks them up.
 
-use super::{ns, on_main, pages, with, Browser};
+use super::{ns, on_main, with, Browser};
+use crate::shared::pages;
 use block2::RcBlock;
 use canard::shield::{Shield, Step, NAME_PREFIX};
 use canard::{ubo, World};
@@ -38,6 +39,10 @@ pub fn ask(b: &mut Browser, what: impl FnOnce(&mut Shield, &mut Settings) -> Ste
         b.settings.save(&b.paths.settings);
     }
     push_status(b);
+    carry_out(b, step);
+}
+
+fn carry_out(b: &mut Browser, step: Step) {
     match step {
         Step::Rest => {}
         Step::Run(task) => {
@@ -192,6 +197,11 @@ pub fn prepare(b: &Browser, ucc: &WKUserContentController, host: &str) -> bool {
         unsafe { ucc.addUserScript(&script) };
     }
     page.javascript
+}
+
+/// The person switched Canard's speed-ups on or off. (Every tab shares these preferences.)
+pub fn apply_switches(b: &Browser) {
+    set_switches(&b.config, b.settings.canard);
 }
 
 /// Sets WebKit's own feature switches as Canard likes them. They're found by

@@ -1,0 +1,527 @@
+//! Web views, and what WebKitGTK tells us about them.
+
+use super::ffi::*;
+use super::{actions, blocking, find, later, system, theme, ui, with, Browser, Paths};
+use crate::shared::{files, pages};
+use std::ffi::{c_char, c_int};
+use std::path::PathBuf;
+use volant_core::omnibox;
+use volant_core::tabs::TabId;
+
+pub struct WebTab {
+    pub view: Obj,
+    /// Every tab has its own content manager, so its blocking can follow the site it's on.
+    pub ucm: Obj,
+    /// The site this tab is set up for (see [`blocking::prepare`]).
+    pub host: String,
+    /// The address it was last set up for, until that starts to load.
+    pub prepared: String,
+    /// The address the browser itself last sent this tab to.
+    sent: String,
+    /// The last address put in the history.
+    recorded: String,
+}
+
+pub struct Download {
+    pub obj: Obj,
+    pub name: String,
+    pub path: PathBuf,
+    pub done: bool,
+    pub failed: bool,
+    pub finished_at: u64,
+}
+
+/// What all tabs share.
+pub struct Engine {
+    pub session: Obj,
+    /// Settings for pages, and for pages with their scripts off.
+    pub settings: Obj,
+    pub no_js: Obj,
+}
+
+impl Engine {
+    pub fn new(paths: &Paths, canard: bool) -> Self {
+        unsafe {
+            let path = |p: PathBuf| c(&p.to_string_lossy());
+            let session = Obj(webkit_network_session_new(path(paths.data.join("web")).as_ptr(), path(paths.cache.join("web")).as_ptr()));
+            webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(session.0), path(paths.data.join("cookies.sqlite")).as_ptr(), 1);
+            webkit_network_session_set_itp_enabled(session.0, 1);
+            webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session.0), 1);
+            on(session.0, "download-started", download_started as *const (), 0);
+            webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), c"volant".as_ptr(), serve, NULL, NULL);
+            let settings = |markup: c_int| {
+                let s = Obj(webkit_settings_new());
+                g_object_set(s.0, c"enable-developer-extras".as_ptr(), 1 as c_int, c"enable-javascript-markup".as_ptr(), markup, NONE);
+                blocking::set_switches(s.0, canard);
+                s
+            };
+            let (with_js, no_js) = (settings(1), settings(0));
+            Self { session, settings: with_js, no_js }
+        }
+    }
+}
+
+/// Creates the web view for a tab. `opener`: the page that asked for this one (a popup).
+pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
+    unsafe {
+        let ucm = Obj(webkit_user_content_manager_new());
+        on(ucm.0, "script-message-received::volant", message as *const (), id);
+        on(ucm.0, "script-message-received::volantPicker", picked as *const (), id);
+        webkit_user_content_manager_register_script_message_handler(ucm.0, c"volantPicker".as_ptr(), NONE);
+        let ty = webkit_web_view_get_type();
+        let (content, settings) = (c"user-content-manager".as_ptr(), c"settings".as_ptr());
+        let view = match opener {
+            // A popup shares its opener's session (and process: they can talk).
+            Some(o) => g_object_new(ty, c"related-view".as_ptr(), o, content, ucm.0, settings, b.engine.settings.0, NONE),
+            None => g_object_new(ty, c"network-session".as_ptr(), b.engine.session.0, content, ucm.0, settings, b.engine.settings.0, NONE),
+        };
+        let view = Obj::keep(view);
+        for (signal, f) in [
+            ("decide-policy", decide as *const ()),
+            ("load-changed", load_changed as *const ()),
+            ("load-failed", load_failed as *const ()),
+            ("web-process-terminated", process_ended as *const ()),
+            ("create", create_popup as *const ()),
+            ("close", close as *const ()),
+            ("permission-request", permission as *const ()),
+            ("enter-fullscreen", enter_fullscreen as *const ()),
+            ("leave-fullscreen", leave_fullscreen as *const ()),
+            ("notify::uri", uri_changed as *const ()),
+            ("notify::title", title_changed as *const ()),
+            ("notify::favicon", icon_changed as *const ()),
+            ("notify::estimated-load-progress", progressed as *const ()),
+            ("notify::is-loading", progressed as *const ()),
+        ] {
+            on(view.0, signal, f, id);
+        }
+        let finder = webkit_web_view_get_find_controller(view.0);
+        on(finder, "found-text", find::found as *const (), 0);
+        on(finder, "failed-to-find-text", find::not_found as *const (), 0);
+        paint_background(view.0);
+        gtk_widget_set_hexpand(view.0, 1);
+        gtk_widget_set_vexpand(view.0, 1);
+        gtk_stack_add_child(b.ui.stack, view.0);
+        let p = view.0;
+        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new() });
+        p
+    }
+}
+
+/// Tears down a tab's web view, freeing its memory (closing or sleeping a tab).
+pub fn release(b: &mut Browser, id: TabId) {
+    if let Some(t) = b.webs.remove(&id) {
+        unsafe {
+            webkit_web_view_stop_loading(t.view.0);
+            gtk_stack_remove(b.ui.stack, t.view.0);
+        }
+    }
+}
+
+/// What's behind a page: Volant's own colour until there's a page and under
+/// its own ones, and white under the web's, which counts on that. (Pages that
+/// say they can be dark still get a dark one from WebKit.)
+pub fn paint_background(view: P) {
+    let url = unsafe { text(webkit_web_view_get_uri(view)) };
+    let c = theme::current().content;
+    let c = if url.is_empty() || omnibox::is_internal(&url) { [c.0, c.1, c.2] } else { [1.0; 3] };
+    unsafe { webkit_web_view_set_background_color(view, &Color { r: c[0] as f32, g: c[1] as f32, b: c[2] as f32, a: 1.0 }) };
+}
+
+pub fn load(b: &mut Browser, id: TabId, url: &str) {
+    if let Some(w) = b.webs.get_mut(&id) {
+        w.sent = url.to_string();
+        unsafe { webkit_web_view_load_uri(w.view.0, c(url).as_ptr()) };
+    }
+}
+
+/// Shows one of Volant's own pages made on the spot (Reader, an error).
+pub fn load_page(b: &mut Browser, id: TabId, html: &str, url: &str) {
+    if let Some(w) = b.webs.get_mut(&id) {
+        w.sent = url.to_string();
+        // What's still loading isn't wanted any more.
+        unsafe { webkit_web_view_stop_loading(w.view.0) };
+        unsafe { webkit_web_view_load_html(w.view.0, c(html).as_ptr(), c(url).as_ptr()) };
+    }
+}
+
+pub fn uri(w: &WebTab) -> String {
+    unsafe { text(webkit_web_view_get_uri(w.view.0)) }
+}
+
+/// Runs a script in a tab's page, for its effect.
+pub fn eval(w: &WebTab, js: &str) {
+    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, NONE, NONE, NULL, None, NULL) };
+}
+
+/// Runs a script in a tab's page and hands on what it gave, as text.
+pub fn ask(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    type Done = Box<dyn FnOnce(Option<String>)>;
+    unsafe extern "C" fn ready(view: P, res: P, data: P) {
+        let done = Box::from_raw(data as *mut Done);
+        let mut err = std::ptr::null_mut();
+        let value = Obj::take(webkit_web_view_evaluate_javascript_finish(view, res, &mut err));
+        if value.is_none() {
+            take_error(err);
+        }
+        done(value.map(|v| take_text(jsc_value_to_string(v.0))));
+    }
+    let done: Done = Box::new(done);
+    let data = Box::into_raw(Box::new(done)) as P;
+    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, NONE, NONE, NULL, Some(ready), data) };
+}
+
+pub fn reload(w: &WebTab) {
+    unsafe { webkit_web_view_reload(w.view.0) };
+}
+
+fn id_of(data: P) -> TabId {
+    data as usize as TabId
+}
+
+/// Runs `f` for the tab a signal is about, if it still has this view.
+fn for_tab(data: P, f: impl FnOnce(&mut Browser, TabId) + 'static) {
+    let id = id_of(data);
+    with(move |b| {
+        if b.webs.contains_key(&id) {
+            f(b, id);
+        }
+    });
+}
+
+// ---------------------------------------------------------------- Volant's own pages
+
+/// Answers a request for a volant:// address.
+unsafe extern "C" fn serve(req: P, _: P) {
+    let url = text(webkit_uri_scheme_request_get_uri(req));
+    let view = webkit_uri_scheme_request_get_web_view(req);
+    // Volant's pages are for Volant: a website can't show or probe them.
+    let ours = view.is_null() || text(webkit_web_view_get_uri(view)).starts_with("volant:");
+    let req = Obj(g_object_ref(req));
+    with(move |b| {
+        let (mime, body) = if ours { pages::serve(b, &url) } else { ("text/plain", Vec::new()) };
+        unsafe {
+            let bytes = g_bytes_new(body.as_ptr(), body.len());
+            let stream = Obj(g_memory_input_stream_new_from_bytes(bytes));
+            g_bytes_unref(bytes);
+            webkit_uri_scheme_request_finish(req.0, stream.0, body.len() as i64, c(mime).as_ptr());
+        }
+    });
+}
+
+/// A message from one of Volant's pages. Web pages have no such handler (it's
+/// only there while a tab is on a volant:// page), and aren't listened to.
+unsafe extern "C" fn message(_ucm: P, value: P, data: P) {
+    let said = take_text(jsc_value_to_string(value));
+    for_tab(data, move |b, id| {
+        if !uri(&b.webs[&id]).starts_with("volant:") {
+            return;
+        }
+        let (cmd, value) = said.split_once('\n').unwrap_or((&said, ""));
+        pages::handle(b, Some(id), cmd, value);
+    });
+}
+
+/// The element picker runs inside web pages; its messages carry a one-time token.
+unsafe extern "C" fn picked(_ucm: P, value: P, _: P) {
+    let said = take_text(jsc_value_to_string(value));
+    with(move |b| blocking::picked(b, &said));
+}
+
+// ---------------------------------------------------------------- where a tab may go
+
+unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_int {
+    let d = Obj(g_object_ref(decision));
+    match kind {
+        0 => {
+            let action = webkit_navigation_policy_decision_get_navigation_action(decision);
+            let url = text(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)));
+            let go = Go {
+                scheme: url.split(':').next().unwrap_or("").to_ascii_lowercase(),
+                url,
+                link: webkit_navigation_action_get_navigation_type(action) == 0,
+                back_or_reload: matches!(webkit_navigation_action_get_navigation_type(action), 2 | 3),
+                other: webkit_navigation_action_get_navigation_type(action) == 5,
+                middle: webkit_navigation_action_get_mouse_button(action) == 2,
+                mods: webkit_navigation_action_get_modifiers(action),
+                gesture: webkit_navigation_action_is_user_gesture(action) != 0,
+            };
+            let id = id_of(data);
+            with(move |b| unsafe {
+                if !navigate(b, id, &go) {
+                    return webkit_policy_decision_ignore(d.0);
+                }
+                // The filters have to be there before the page is asked for. WebKitGTK
+                // doesn't say if this is the page or a frame in it; these are the page.
+                // (Anything else is set up as it starts to load, a moment later.)
+                if !go.other || b.webs.get(&id).is_some_and(|w| w.sent == go.url) {
+                    blocking::prepare(b, id, &go.url);
+                }
+                webkit_policy_decision_use(d.0)
+            });
+        }
+        2 => {
+            let r = webkit_response_policy_decision_get_response(decision);
+            let headers = webkit_uri_response_get_http_headers(r);
+            let attachment = !headers.is_null() && text(soup_message_headers_get_one(headers, c"Content-Disposition".as_ptr())).trim_start().to_ascii_lowercase().starts_with("attachment");
+            let main = webkit_response_policy_decision_is_main_frame_main_resource(decision) != 0;
+            if webkit_response_policy_decision_is_mime_type_supported(decision) == 0 || (attachment && main) {
+                webkit_policy_decision_download(decision);
+                return 1;
+            }
+            let url = text(webkit_uri_response_get_uri(r));
+            let id = id_of(data);
+            with(move |b| unsafe {
+                // Where redirects ended up, if that's another site.
+                if main && b.webs.get(&id).is_some_and(|w| w.host != blocking::site_of(&url)) {
+                    blocking::prepare(b, id, &url);
+                }
+                webkit_policy_decision_use(d.0);
+            });
+        }
+        _ => return 0,
+    }
+    1
+}
+
+struct Go {
+    url: String,
+    scheme: String,
+    link: bool,
+    back_or_reload: bool,
+    other: bool,
+    middle: bool,
+    mods: u32,
+    gesture: bool,
+}
+
+/// Whether a tab goes where it's asked to.
+fn navigate(b: &mut Browser, id: TabId, go: &Go) -> bool {
+    let Some(w) = b.webs.get(&id) else { return false };
+    // Web pages can't show, frame or push you into Volant's own pages.
+    if go.scheme == "volant" {
+        return go.url == w.sent || go.back_or_reload || uri(w).starts_with("volant:");
+    }
+    // Ctrl-click or middle-click: open in a new tab.
+    let (shift, ctrl) = (go.mods & 1 != 0, go.mods & 4 != 0);
+    if go.link && (go.middle || ctrl) && matches!(go.scheme.as_str(), "http" | "https") {
+        actions::open_tab(b, &go.url, shift);
+        return false;
+    }
+    // mailto:, tel:, zoommtg:, and other app links go to the app that handles them.
+    if !matches!(go.scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "javascript" | "") {
+        if go.gesture {
+            system::open_with_desktop(&go.url);
+        }
+        return false;
+    }
+    true
+}
+
+unsafe extern "C" fn load_changed(view: P, event: c_int, data: P) {
+    // Started or redirected: give the tab what Canard says the page it's going to gets.
+    if event <= 1 {
+        let url = text(webkit_web_view_get_uri(view));
+        for_tab(data, move |b, id| {
+            if b.webs.get_mut(&id).map(|w| std::mem::take(&mut w.prepared)) != Some(url.clone()) {
+                blocking::prepare(b, id, &url);
+            }
+        });
+    } else if event == 2 {
+        paint_background(view);
+        // It's this page now: the buttons may mean something else.
+        for_tab(data, |b, id| {
+            if b.tabs.active == Some(id) {
+                ui::update_chrome(b);
+            }
+        });
+    }
+}
+
+unsafe extern "C" fn load_failed(_view: P, _event: c_int, failing: Str, err: *const GError, data: P) -> c_int {
+    let (domain, code) = (text(g_quark_to_string((*err).domain)).to_lowercase(), (*err).code);
+    let (failing, why) = (text(failing), text((*err).message));
+    // Stopped, or turned into a download or handled elsewhere.
+    if (domain.contains("network") && code == 302) || (domain.contains("policy") && code == 102) || code == 204 {
+        return 1;
+    }
+    let id = id_of(data);
+    later(move || {
+        with(move |b| {
+            if let Some(t) = b.tabs.get_mut(id) {
+                t.url = failing.clone();
+            }
+            load_page(b, id, &pages::error_page(&failing, &why, code as isize), "volant://error");
+            ui::update_row(b, id);
+            ui::update_chrome(b);
+        })
+    });
+    1
+}
+
+/// The page's process crashed or was ended for its memory: bring it back.
+unsafe extern "C" fn process_ended(view: P, _why: c_int, _: P) {
+    let view = Obj(g_object_ref(view));
+    later(move || unsafe { webkit_web_view_reload(view.0) });
+}
+
+/// target=_blank links and window.open(): a new tab, in front.
+unsafe extern "C" fn create_popup(view: P, action: P, _: P) -> P {
+    let url = text(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)));
+    let background = webkit_navigation_action_get_mouse_button(action) == 2;
+    super::try_with(|b| actions::adopt_popup(b, view, &url, !background)).unwrap_or(NULL)
+}
+
+unsafe extern "C" fn close(_view: P, data: P) {
+    for_tab(data, |b, id| actions::close_tab(b, id));
+}
+
+/// A page wants the camera, your location, and so on: ask.
+unsafe extern "C" fn permission(view: P, request: P, _: P) -> c_int {
+    let what = match text(g_type_name_from_instance(request)).as_str() {
+        "WebKitUserMediaPermissionRequest" => "use your camera or microphone",
+        "WebKitGeolocationPermissionRequest" => "know where you are",
+        "WebKitNotificationPermissionRequest" => "send you notifications",
+        "WebKitDeviceInfoPermissionRequest" => "see which cameras and microphones you have",
+        "WebKitPointerLockPermissionRequest" => "take over the pointer",
+        "WebKitClipboardPermissionRequest" => "read what you copied",
+        "WebKitWebsiteDataAccessPermissionRequest" => "use its cookies on this page",
+        "WebKitMediaKeySystemPermissionRequest" => "play protected media",
+        _ => return 0,
+    };
+    let host = omnibox::host(&text(webkit_web_view_get_uri(view))).to_string();
+    let request = Obj(g_object_ref(request));
+    with(move |b| ui::ask_permission(b, &format!("{host} wants to {what}"), request));
+    1
+}
+
+unsafe extern "C" fn enter_fullscreen(_view: P, _: P) -> c_int {
+    with(|b| ui::set_fullscreen_page(b, true));
+    0
+}
+
+unsafe extern "C" fn leave_fullscreen(_view: P, _: P) -> c_int {
+    with(|b| ui::set_fullscreen_page(b, false));
+    0
+}
+
+// ---------------------------------------------------------------- what a tab shows
+
+unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
+    for_tab(data, |b, id| {
+        let w = b.webs.get_mut(&id).expect("checked");
+        let url = uri(w);
+        if url.is_empty() || url == "about:blank" || url.starts_with("volant://error") || url.starts_with("volant://reader") {
+            // Error and Reader pages stand in for the real page; keep its address.
+            return ui::update_chrome(b);
+        }
+        let new = std::mem::replace(&mut w.recorded, url.clone()) != url;
+        let title = unsafe { text(webkit_web_view_get_title(w.view.0)) };
+        if let Some(tab) = b.tabs.get_mut(id).filter(|t| t.url != url) {
+            tab.url = url.clone();
+            super::mark_dirty(b);
+        }
+        if new {
+            b.history.visit(&url, &title, super::now());
+        }
+        ui::update_row(b, id);
+        if b.tabs.active == Some(id) {
+            ui::update_chrome(b);
+            find::close(b);
+        }
+    });
+}
+
+unsafe extern "C" fn title_changed(_view: P, _: P, data: P) {
+    for_tab(data, |b, id| {
+        let title = unsafe { text(webkit_web_view_get_title(b.webs[&id].view.0)) };
+        if let Some(tab) = b.tabs.get_mut(id) {
+            if !title.is_empty() {
+                tab.title = title.clone();
+            }
+            let url = tab.url.clone();
+            b.history.set_title(&url, &title);
+        }
+        ui::update_row(b, id);
+        super::mark_dirty(b);
+        if b.tabs.active == Some(id) {
+            ui::update_chrome(b);
+        }
+    });
+}
+
+unsafe extern "C" fn icon_changed(view: P, _: P, data: P) {
+    let icon = webkit_web_view_get_favicon(view);
+    let host = omnibox::host(&text(webkit_web_view_get_uri(view))).to_string();
+    if icon.is_null() || host.is_empty() {
+        return;
+    }
+    let icon = Obj(g_object_ref(icon));
+    for_tab(data, move |b, _| {
+        b.icons.insert(host.clone(), icon);
+        let same: Vec<TabId> = b.tabs.list.iter().filter(|t| omnibox::host(&t.url) == host).map(|t| t.id).collect();
+        for id in same {
+            ui::update_row(b, id);
+        }
+    });
+}
+
+unsafe extern "C" fn progressed(_view: P, _: P, data: P) {
+    for_tab(data, |b, id| {
+        if b.tabs.active == Some(id) {
+            ui::update_progress(b);
+            ui::update_chrome(b);
+        }
+    });
+}
+
+// ---------------------------------------------------------------- downloads
+
+unsafe extern "C" fn download_started(_session: P, download: P, _: P) {
+    on(download, "decide-destination", destination as *const (), 0);
+    on(download, "notify::estimated-progress", download_progressed as *const (), 0);
+    on(download, "finished", download_finished as *const (), 0);
+    on(download, "failed", download_failed as *const (), 0);
+    let obj = Obj(g_object_ref(download));
+    with(move |b| b.downloads.push(Download { obj, name: "file".into(), path: PathBuf::new(), done: false, failed: false, finished_at: 0 }));
+}
+
+unsafe extern "C" fn destination(download: P, suggested: *const c_char, _: P) -> c_int {
+    let name = files::safe_name(&text(suggested));
+    let d = Obj(g_object_ref(download));
+    with(move |b| {
+        let _ = std::fs::create_dir_all(&b.paths.downloads);
+        let path = files::unique_path(&b.paths.downloads, &name);
+        unsafe { webkit_download_set_destination(d.0, c(&path.to_string_lossy()).as_ptr()) };
+        if let Some(d) = b.downloads.iter_mut().find(|x| x.obj == d) {
+            d.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            d.path = path;
+        }
+        ui::update_downloads(b);
+    });
+    1
+}
+
+unsafe extern "C" fn download_progressed(_d: P, _: P, _: P) {
+    with(ui::update_downloads);
+}
+
+fn download_over(download: P, failed: bool) {
+    with(move |b| {
+        if let Some(d) = b.downloads.iter_mut().find(|d| d.obj.0 == download) {
+            // "finished" also follows "failed".
+            d.failed |= failed;
+            d.done = !d.failed;
+            d.finished_at = super::now();
+        }
+        ui::update_downloads(b);
+        super::after(8.5, || with(ui::update_downloads));
+    });
+}
+
+unsafe extern "C" fn download_finished(download: P, _: P) {
+    download_over(download, false);
+}
+
+unsafe extern "C" fn download_failed(download: P, _err: P, _: P) {
+    download_over(download, true);
+}

@@ -208,6 +208,8 @@ impl Shield {
         }
         match self.saved(s) {
             Some(names) => Step::LookUp(names),
+            // The very first time: uBlock Origin's release first, as it says where today's lists are.
+            None if self.ubo_version().is_empty() && self.downloads(s, false).len() == self.downloads(s, true).len() => self.refresh(s),
             None => self.rebuild(s),
         }
     }
@@ -681,7 +683,7 @@ mod tests {
         let dir = temp("round");
         let (mut s, mut sh) = (easylist(), Shield::open(dir.clone()));
         let first = sh.start(&s);
-        assert_eq!(drive(&mut sh, &mut s, first, &mut |_, _, _| ()), ["download", "build", "compile"]);
+        assert_eq!(drive(&mut sh, &mut s, first, &mut |_, _, _| ()), ["latest", "download", "build", "compile"]);
         assert!(!sh.busy() && sh.status.is_empty() && !sh.stale(&s));
         // Asked again, the server says nothing changed, so nothing is compiled.
         let again = sh.refresh(&s);
@@ -713,7 +715,7 @@ mod tests {
                 assert!(matches!(sh.rebuild(s), Step::Rest));
             }
         });
-        assert_eq!(did, ["download", "build", "compile", "build", "compile"]);
+        assert_eq!(did, ["latest", "download", "build", "compile", "build", "compile"]);
         // Switched off half way: it stops there.
         s.ublock_fonts = true;
         let step = sh.rebuild(&s);
