@@ -527,6 +527,7 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
 
 /// Tears down a tab's web view, freeing its memory (closing or sleeping a tab).
 pub fn release(b: &mut Browser, id: TabId) {
+    logins::gone(b, id);
     if let Some(t) = b.webs.remove(&id) {
         unsafe {
             for key in OBSERVED {

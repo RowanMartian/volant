@@ -287,6 +287,7 @@ unsafe fn jpeg(pixbuf: &Obj) -> Option<Vec<u8>> {
 
 /// Tears down a tab's web view, freeing its memory (closing or sleeping a tab).
 pub fn release(b: &mut Browser, id: TabId) {
+    logins::gone(b, id);
     if let Some(t) = b.webs.remove(&id) {
         unsafe {
             webkit_web_view_stop_loading(t.view.0);

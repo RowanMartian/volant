@@ -81,8 +81,9 @@ pub fn said(b: &mut Browser, id: TabId, text: &str) {
     }
 }
 
-/// The page went, or its form did.
+/// The page went, or its form did: what was filled in there needn't be known.
 pub fn gone(b: &mut Browser, id: TabId) {
+    b.logins.filled.remove(&id);
     if b.logins.forms.remove(&id).is_some() {
         ui::update_chrome(b);
     }
