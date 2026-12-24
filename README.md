@@ -9,14 +9,14 @@ start sooner and use less memory. Ad and tracker blocking is built in, powered b
 
 | | Volant | Safari | Chrome | Firefox |
 | --- | --- | --- | --- | --- |
-| Launch to window | **0.45 s** | 2.37 s | 0.89 s | 1.58 s |
-| App size | **5 MB** (3.7 MB download) | 29 MB | 756 MB | 530 MB |
-| Memory, 5 pages | 331 MB | **158 MB** | 341 MB | 803 MB |
-| Idle CPU, 30 s | 0.22 s | **0.10 s** | 0.12 s | 1.22 s |
+| Launch to window | **0.42 s** | 2.56 s | 0.78 s | 2.03 s |
+| App size | **6 MB** (4.1 MB download) | 29 MB | 756 MB | 530 MB |
+| Memory, 5 pages | 344 MB | **158 MB** | 333 MB | 825 MB |
+| Idle CPU, 30 s | 0.04 s | **0.02 s** | 0.41 s | 2.16 s |
 
 <sub>CI benchmark on GitHub's Apple Silicon runners (`scripts/bench/run.sh`): median of 3 launches after a warm-up, memory
 footprint summed over every process each browser starts. Shared runners vary; across runs Volant launched in 0.29–1.04 s.
-On Linux the program is 1.3 MB (0.6 MB download).</sub>
+On Linux the program is 1.7 MB (0.8 MB download).</sub>
 
 ## Architecture
 
