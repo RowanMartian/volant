@@ -10,7 +10,7 @@ start sooner and use less memory. Ad and tracker blocking is built in, powered b
 | | Volant | Safari | Chrome | Firefox |
 | --- | --- | --- | --- | --- |
 | Launch to window | **0.33 s** | 2.66 s | 0.87 s | 1.81 s |
-| App size | **6 MB** (4.1 MB download) | 29 MB | 756 MB | 530 MB |
+| App size | **6 MB** (4.2 MB download) | 29 MB | 756 MB | 530 MB |
 | Memory, 5 pages | 341 MB | **158 MB** | 334 MB | 804 MB |
 | Idle CPU, 30 s | 0.09 s | **0.04 s** | 0.12 s | 2.09 s |
 
