@@ -5,7 +5,7 @@ use crate::os::ffi::*;
 use crate::os::gtk::{self, add, clamp, class, column, icon, icon_button, label, on_press, row, set_text, show, tip, when, word_button, words, CENTER, END, START};
 use crate::os::{actions, after, ui, with, Browser};
 use crate::shared::pages::handle;
-use crate::shared::{favicons, weather};
+use crate::shared::{favicons, spaces, weather};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_uint};
 use std::rc::{Rc, Weak};
@@ -13,6 +13,7 @@ use std::time::Instant;
 use volant_core::json::{self, Value};
 use volant_core::omnibox;
 use volant_core::search;
+use volant_core::tabs::TabId;
 
 /// Favourites side by side.
 const ACROSS: usize = 5;
@@ -20,6 +21,8 @@ const TILE: c_int = 48;
 
 struct Home {
     root: P,
+    /// It shows less: nothing that says whose it is.
+    private: bool,
     field: P,
     sites: P,
     /// The favourites as the editor lists them.
@@ -165,7 +168,7 @@ impl Home {
 
     fn show_weather(&self, b: &Browser, raw: &str) {
         let s = &b.settings;
-        let sky = Sky::read(raw).filter(|_| s.weather && !s.weather_place.is_empty() && !b.tabs.is_private());
+        let sky = Sky::read(raw).filter(|_| s.weather && !s.weather_place.is_empty() && !self.private);
         show(self.weather, sky.is_some());
         let Some(sky) = sky else { return };
         gtk::set_icon(self.sky, sky.icon);
@@ -290,8 +293,8 @@ fn favorite(b: &Browser, url: &str, title: &str) -> P {
     w
 }
 
-pub fn make(b: &mut Browser) -> Rc<dyn Page> {
-    let private = b.tabs.is_private();
+pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
+    let private = spaces::is_private(b, id);
     unsafe {
         let root = gtk_overlay_new();
         class(root, "page home");
@@ -432,7 +435,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         show(edit, !private);
         show(sites, !private);
 
-        let home = Rc::new(Home { root, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
+        let home = Rc::new(Home { root, private, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
         *me.borrow_mut() = Rc::downgrade(&home);
         // It lives as long as its widgets.
         let kept = home.clone();

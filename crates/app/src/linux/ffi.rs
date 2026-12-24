@@ -265,6 +265,8 @@ extern "C" {
     pub fn gtk_widget_get_style_context(w: P) -> P;
     pub fn gtk_widget_get_color(w: P, color: *mut Color);
     pub fn gtk_widget_error_bell(w: P);
+    pub fn gtk_widget_get_first_child(w: P) -> P;
+    pub fn gtk_widget_get_next_sibling(w: P) -> P;
     pub fn gtk_widget_measure(w: P, way: c_int, size: c_int, min: *mut c_int, natural: *mut c_int, a: *mut c_int, b: *mut c_int);
     pub fn gtk_widget_size_allocate(w: P, at: *const [c_int; 4], baseline: c_int);
     pub fn gtk_style_context_lookup_color(c: P, name: Str, color: *mut Color) -> c_int;

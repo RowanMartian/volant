@@ -292,7 +292,7 @@ impl Ui {
             show(downloads, false);
             let middle = gtk::spring();
             add(middle, &[downloads]);
-            let settings = hook(icon_button(icon("emblem-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
+            let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
             add(footer, &[settings, menu, middle, hide]);
             adw_toolbar_view_add_bottom_bar(side, footer);

@@ -84,7 +84,7 @@ fn page_at(url: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Answers WebKit's request for a volant:// address.
-pub fn serve(b: &Browser, url: &str) -> (&'static str, String) {
+pub fn serve(url: &str, private: bool) -> (&'static str, String) {
     let path = url.strip_prefix("volant://").unwrap_or("").split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
     if let Some(found) = asset(path) {
         return found;
@@ -93,7 +93,7 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, String) {
         return ("text/html", String::from_utf8(real_page(url)).unwrap_or_default());
     }
     let title = match page_at(url) {
-        Some(("newtab", _)) if b.tabs.is_private() => "Private Tab",
+        Some(("newtab", _)) if private => "Private Tab",
         Some((_, title)) => title,
         None => "Not Found",
     };
@@ -123,7 +123,7 @@ pub fn look() -> String {
 
 fn make(b: &mut Browser, id: TabId, name: &str) -> Rc<dyn Page> {
     match name {
-        "newtab" => home::make(b),
+        "newtab" => home::make(b, id),
         "welcome" => welcome::make(b),
         "settings" => settings::make(b),
         "blocker" => blocker::make(b),

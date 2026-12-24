@@ -37,7 +37,7 @@ impl Page for Rc<Settings> {
             News::Memory { used, limit, tabs, asleep } => {
                 let size = |mb: u64| if mb >= 1000 { format!("{:.1} GB", mb as f64 / 1024.0).replace(".0 ", " ") } else { format!("{mb} MB") };
                 let mut say = format!("Pages take {} now", size(*used));
-                say += &if *limit > 0 { format!(" of {}. Over that, the tabs you’d miss least go to sleep.", size(*limit)) } else { ".".into() };
+                say += &if *limit > 0 { format!(" of {}. Over that, the least needed tabs sleep.", size(*limit)) } else { ".".into() };
                 if *asleep > 0 {
                     say += &format!(" {asleep} of {tabs} tabs asleep.");
                 }
@@ -163,7 +163,8 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     tag(memory, "Memory Limit", "Canard");
     add_rows(general, &[
         pick("Search Engine", "Used for anything that isn’t an address", "engine", &engines, volant_core::search::engine(&s.engine).id.into()),
-        action_row("Bookmarks", "Ctrl+Shift+D bookmarks a page. Yours can come over from another browser, with your history.", &[go_to("Import…", "volant://import"), go_to("Bookmarks…", "volant://bookmarks")]),
+        action_row("Bookmarks", "Ctrl+Shift+D bookmarks a page", &[go_to("Bookmarks…", "volant://bookmarks")]),
+        action_row("Import from Another Browser", "Your bookmarks and history", &[go_to("Import…", "volant://import")]),
         pick("Appearance", "", "appearance", &[("system", "Follow the desktop"), ("light", "Light"), ("dark", "Dark")], s.appearance.as_str().into()),
         toggle("Reopen Tabs at Launch", "Pick up where you left off", "restore_session", s.restore_session),
         pick(
@@ -235,16 +236,16 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
 
     let about = group("About");
     let version = format!("Version {}{}", crate::VERSION, crate::COMMIT.map(|c| format!(" ({})", &c[..c.len().min(7)])).unwrap_or_default());
-    let source = word_button("Source Code", "", |b| actions::navigate(b, LINKS));
+    let source = word_button("View", "", |b| actions::navigate(b, LINKS));
     let more = word_button("About…", "", help::about);
-    let volant = action_row("Volant", &version, &[source, more]);
+    let volant = action_row("Volant", &version, &[more]);
     unsafe {
         let logo = gtk_image_new_from_icon_name(c(crate::os::APP_ID).as_ptr());
         gtk_image_set_pixel_size(logo, 32);
         gtk_widget_set_valign(logo, CENTER);
         adw_action_row_add_prefix(volant, logo);
     }
-    add_rows(about, &[volant, action_row("Updates", "They come from where you installed Volant", &[])]);
+    add_rows(about, &[volant, action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", "They come from where you installed Volant", &[])]);
 
     add(page.column, &[general, privacy, spaces, system, about]);
     let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), default, make_default, setting: Cell::new(false) });

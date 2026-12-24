@@ -535,7 +535,10 @@ fn serialize(d: &Dom, info: &Info, id: NodeId, url: &str, title: &str, out: &mut
 /// Cuts reference lists, link lists and "see also" sections off the end.
 fn trim_back_matter(out: &mut String) {
     const BACK: &[&str] = &["references", "external links", "further reading", "see also", "notes", "bibliography", "citations", "sources", "footnotes", "related articles", "read more"];
-    let min = out.len() * 3 / 5;
+    let mut min = out.len() * 3 / 5;
+    while !out.is_char_boundary(min) {
+        min -= 1;
+    }
     let mut cut: Option<usize> = None;
     for tag in ["<h2>", "<h3>"] {
         let mut from = min;
@@ -572,6 +575,19 @@ fn has_image(d: &Dom, info: &Info, id: NodeId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_matter_in_any_script() {
+        // Each length puts the point to look from somewhere else in a letter.
+        for pad in 0..12 {
+            for letter in ["д", "字", "🦆"] {
+                let body = format!("<p>{}{}</p>", "a".repeat(pad), letter.repeat(40));
+                let mut out = format!("{body}<h2>References</h2><p>x</p>");
+                trim_back_matter(&mut out);
+                assert!(out.starts_with("<p>") && out.contains(letter));
+            }
+        }
+    }
 
     const PAGE: &str = r#"<!doctype html><html><head><title>How jets fly | Sky Weekly</title>
       <meta name="author" content="Ada Wright"><meta property="og:site_name" content="Sky Weekly"></head>

@@ -16,7 +16,7 @@ start sooner and use less memory. Ad and tracker blocking is built in, powered b
 
 <sub>CI benchmark on GitHub's Apple Silicon runners (`scripts/bench/run.sh`): median of 3 launches after a warm-up, memory
 footprint summed over every process each browser starts. Shared runners vary; across runs Volant launched in 0.29–1.04 s.
-On Linux the program is 1.7 MB (0.8 MB download).</sub>
+On Linux the program is 1.9 MB (0.9 MB download).</sub>
 
 ## Architecture
 

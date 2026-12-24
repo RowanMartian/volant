@@ -35,7 +35,7 @@ fn native(b: &Browser, name: &'static str) {
         unsafe { super::ffi::gtk_widget_measure(p.root(), 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
     }
     if least > room {
-        eprintln!("smoke: {name} needs {least} px");
+        eprintln!("smoke: {name} needs {least} px, for {}", widest(b));
     }
     if !shown || least > room {
         MISSING.with(|m| {
@@ -44,6 +44,32 @@ fn native(b: &Browser, name: &'static str) {
             m.set(all);
         });
     }
+}
+
+/// The widgets that ask for the most room, each inside the one before.
+fn widest(b: &Browser) -> String {
+    use super::ffi::*;
+    let Some(p) = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()) else { return String::new() };
+    let (mut at, mut found) = (p.root(), Vec::new());
+    unsafe {
+        while !at.is_null() {
+            let (mut most, mut inside) = (0, std::ptr::null_mut());
+            let mut child = gtk_widget_get_first_child(at);
+            while !child.is_null() {
+                let mut least = 0;
+                gtk_widget_measure(child, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                if least > most {
+                    (most, inside) = (least, child);
+                }
+                child = gtk_widget_get_next_sibling(child);
+            }
+            if !inside.is_null() {
+                found.push(format!("{} {most}", std::ffi::CStr::from_ptr(g_type_name_from_instance(inside)).to_string_lossy()));
+            }
+            at = inside;
+        }
+    }
+    found.join(" > ")
 }
 
 pub fn run() {

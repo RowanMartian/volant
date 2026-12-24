@@ -343,13 +343,16 @@ define_class!(
 
     unsafe impl WKURLSchemeHandler for WebDelegate {
         #[unsafe(method(webView:startURLSchemeTask:))]
-        fn start_task(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+        fn start_task(&self, web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
             let request = unsafe { task.request() };
             let Some(url) = request.URL() else { return };
             let s = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
             // Volant's pages are for Volant: a website can't show or probe them.
             let outsider = request.mainDocumentURL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() != "volant");
-            let (mime, body) = if outsider { None } else { super::try_with(|b| super::pages::serve(b, &s)) }
+            let (mime, body) = if outsider { None } else { super::try_with(|b| {
+                let private = tab_of(b, web as *const WKWebView as usize).is_some_and(|id| spaces::is_private(b, id));
+                super::pages::serve(b, &s, private)
+            }) }
                 .unwrap_or_else(|| ("text/html", if outsider { Vec::new() } else { b"<meta http-equiv=refresh content=0>".to_vec() }));
             let response = {
                 NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(NSURLResponse::alloc(), &url, Some(&ns(mime)), body.len() as isize, Some(&ns("utf-8")))

@@ -188,7 +188,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         gtk_widget_set_halign(set_default, CENTER);
         let is_default = row(8);
         gtk_widget_set_halign(is_default, CENTER);
-        add(is_default, &[icon("emblem-ok", 16), words("Volant is your default browser", "success heading")]);
+        add(is_default, &[icon("object-select", 16), words("Volant is your default browser", "success heading")]);
         let logo = gtk_image_new_from_icon_name(c(crate::os::APP_ID).as_ptr());
         gtk_image_set_pixel_size(logo, 96);
         let after_default = word_button("Not Now", "", go(1.0));

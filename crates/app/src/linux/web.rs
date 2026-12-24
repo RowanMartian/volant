@@ -425,10 +425,14 @@ unsafe extern "C" fn serve(req: P, _: P) {
     let url = text(webkit_uri_scheme_request_get_uri(req));
     let view = webkit_uri_scheme_request_get_web_view(req);
     // Volant's pages are for Volant: a website can't show or probe them.
+    let from = view as usize;
     let ours = view.is_null() || text(webkit_web_view_get_uri(view)).starts_with("volant:");
     let req = Obj::own(g_object_ref(req));
     with(move |b| {
-        let (mime, body) = if ours { pages::serve(b, &url) } else { ("text/plain", String::new()) };
+        let (mime, body) = if ours {
+            let private = b.webs.iter().any(|(id, w)| w.view.ptr() as usize == from && spaces::is_private(b, *id));
+            pages::serve(&url, private)
+        } else { ("text/plain", String::new()) };
         unsafe {
             let bytes = g_bytes_new(body.as_ptr(), body.len());
             let stream = Obj::own(g_memory_input_stream_new_from_bytes(bytes));

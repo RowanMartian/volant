@@ -43,7 +43,7 @@ fn binary_mb() -> Option<String> {
     Some(if len < 10.0 { format!("{len:.1} MB") } else { format!("{len:.0} MB") })
 }
 
-fn page_data(b: &Browser, page: &str) -> String {
+fn page_data(b: &Browser, page: &str, private: bool) -> String {
     match page {
         "welcome" => {
             let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).raw("sources", &sources_json()).bool("isDefault", system::is_default()).str("version", crate::VERSION);
@@ -60,7 +60,7 @@ fn page_data(b: &Browser, page: &str) -> String {
                 .str("unit", &s.weather_unit)
                 .str("data", weather::cached(b).unwrap_or(""))
                 .done();
-            Obj::new().raw("favorites", &favorites_json(b)).bool("private", b.tabs.is_private()).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
+            Obj::new().raw("favorites", &favorites_json(b)).bool("private", private).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
         }
         "settings" => Obj::new()
             .raw("engines", &engines_json())
@@ -103,7 +103,8 @@ fn fill(template: &str, data: &str) -> Vec<u8> {
 }
 
 /// Answers a request for a volant:// URL.
-pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
+/// `private`: it's for a private tab.
+pub fn serve(b: &Browser, url: &str, private: bool) -> (&'static str, Vec<u8>) {
     let rest = url.strip_prefix("volant://").unwrap_or("");
     let path = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
     // A favourite's icon, served from the page's own origin (volant://newtab/site-icon/host).
@@ -114,13 +115,13 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         return (kind, text.into_bytes());
     }
     match path {
-        "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome"))),
+        "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome", private))),
         "newtab" | "" => {
             favicons::ensure(b);
-            ("text/html", fill(NEWTAB, &page_data(b, "newtab")))
+            ("text/html", fill(NEWTAB, &page_data(b, "newtab", private)))
         }
-        "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
-        "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
+        "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings", private))),
+        "history" => ("text/html", fill(HISTORY, &page_data(b, "history", private))),
         "bookmarks" => ("text/html", fill(BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
         "import" => ("text/html", fill(IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
         "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),

@@ -321,7 +321,7 @@ pub fn make(b: &mut Browser, name: &str) -> Rc<dyn Page> {
         let search = gtk_search_entry_new();
         gtk_search_entry_set_placeholder_text(search, c(hint).as_ptr());
         gtk_widget_set_valign(search, CENTER);
-        gtk_widget_set_size_request(search, 200, -1);
+        gtk_widget_set_size_request(search, 160, -1);
         let line = row(12);
         add(line, &[words(title, "title-1"), spring(), search]);
         match kind {

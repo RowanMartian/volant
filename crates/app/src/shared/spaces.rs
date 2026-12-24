@@ -48,7 +48,7 @@ fn close_all(b: &mut Browser, space: SpaceId) {
     }
 }
 
-fn is_private(b: &Browser, id: TabId) -> bool {
+pub fn is_private(b: &Browser, id: TabId) -> bool {
     b.tabs.get(id).is_some_and(|t| t.space == PRIVATE)
 }
 
