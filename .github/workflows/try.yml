@@ -10,9 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, part: private }
-          - { os: macos-15, part: private }
-          - { os: macos-26, part: "" }
+          - { os: macos-26, part: mail }
+          - { os: macos-15, part: mail }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +41,19 @@ jobs:
             "$RUNNER_TEMP/v/bin/python" .github/try/serve.py > smoke/server.txt 2>&1 &
             for i in $(seq 1 40); do grep -q ready smoke/server.txt && break; sleep 0.5; done
             export VOLANT_SMOKE_IMAP="127.0.0.1:1994 ada@test.local letmein-letmein"
+            cat > "$RUNNER_TEMP/c.py" <<'P'
+          import imaplib, ssl, time, sys
+          print(sys.version)
+          for pw in ('not this one', 'letmein-letmein'):
+              t = time.time()
+              c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+              i = imaplib.IMAP4_SSL('127.0.0.1', 1994, ssl_context=c, timeout=20); a = time.time() - t
+              try: r = i.login('ada@test.local', pw)
+              except Exception as e: r = repr(e)
+              print('control', pw, 'hello after %.2f' % a, 'answer after %.2f' % (time.time() - t), r, flush=True)
+          P
+            timeout=60; python3 "$RUNNER_TEMP/c.py" 2>&1 | tee smoke/control.txt
+            ( sleep 8; sample volant 2 -file smoke/s1.txt; sleep 4; lsof -nP -iTCP:1994 > smoke/lsof.txt; sleep 14; sample volant 2 -file smoke/s2.txt ) >/dev/null 2>&1 &
           fi
           ( target/release/volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
           PID=$!

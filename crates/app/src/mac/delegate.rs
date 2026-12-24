@@ -292,8 +292,8 @@ pub fn smoke_test(b: &Browser) {
         }
     };
     let tale = super::smoke::Tale { report: report.clone(), shot: std::sync::Arc::new(shot.clone()) };
-    // Only Mail, Notes and the Vault, when that's what is asked for.
-    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") {
+    // Only Mail, Notes and the Vault, or only a mail server, when that's what is asked for.
+    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private" || p == "mail") {
         let took = super::smoke::private(3.0, tale);
         return step(took + 5.0, Box::new(finish));
     }

@@ -244,6 +244,9 @@ fn steps() -> Vec<Step> {
             }
         })),
     ];
+    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "mail") {
+        all.clear();
+    }
     if let Ok(server) = std::env::var("VOLANT_SMOKE_IMAP") {
         all.extend(posted(&server));
     }
