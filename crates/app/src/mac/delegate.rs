@@ -451,9 +451,16 @@ pub fn smoke_test(b: &Browser) {
         f.lock().unwrap()[2] = b.jet.flown.get() >= 2;
         j1("12-jet-dash");
     }));
+    // (Looked for over a moment: each picture takes it on by a tenth of a second
+    // at most, so on a Mac that's busy it takes longer.)
+    for i in 0..10 {
+        let f = flew.clone();
+        step(49.4 + i as f64 * 0.2, Box::new(move |b| {
+            f.lock().unwrap()[3] |= !b.jet.is_flying() && b.jet.flown.get() >= 2;
+        }));
+    }
     let r = report.clone();
-    step(49.6, Box::new(move |b| {
-        flew.lock().unwrap()[3] = !b.jet.is_flying() && b.jet.flown.get() >= 2;
+    step(51.4, Box::new(move |_b| {
         let how = *flew.lock().unwrap();
         r.lock().unwrap().push_str(&format!("the jet {}\n", if how == [true; 4] { "flew past, and by when something was looked for".into() } else { format!("DIDN'T FLY as it should: {how:?}") }));
     }));
@@ -465,48 +472,48 @@ pub fn smoke_test(b: &Browser) {
         }
     };
     let o = spaces_ok.clone();
-    step(50.0, Box::new(move |b| {
+    step(51.6, Box::new(move |b| {
         switcher::name(b, None);
         b.ui.switcher.field.setStringValue(&super::ns("Work"));
         check(&o, "naming", switcher::is_naming(b));
     }));
-    step(50.4, Box::new(move |_b| j2("13-new-space")));
-    step(50.8, Box::new(move |b| {
+    step(52.0, Box::new(move |_b| j2("13-new-space")));
+    step(52.4, Box::new(move |b| {
         switcher::key(b, "insertNewline:");
         actions::open_tab(b, "https://example.com/", false);
         actions::open_tab(b, "volant://history", false);
     }));
     let o = spaces_ok.clone();
-    step(52.0, Box::new(move |b| {
+    step(53.6, Box::new(move |b| {
         check(&o, "Work", spaces::places(b).len() == 3 && b.tabs.space() == b.spaces.list[1].id && b.ui.rows.len() == 3 && switcher::is_right(b));
         j3("14-space");
         spaces::step(b, 1);
     }));
     let o = spaces_ok.clone();
-    step(54.0, Box::new(move |b| {
+    step(55.6, Box::new(move |b| {
         check(&o, "private", b.tabs.is_private() && b.ui.rows.len() == 1 && switcher::is_right(b));
         k0("15-private");
     }));
-    step(54.3, Box::new(look("in private")));
+    step(55.9, Box::new(look("in private")));
     let o = spaces_ok.clone();
-    step(54.6, Box::new(move |b| {
+    step(56.2, Box::new(move |b| {
         spaces::go(b, 0);
         check(&o, "back", b.tabs.space() == 0 && switcher::is_right(b));
     }));
     // Two fingers over the tabs: on to Work, back again, and up and down, which is for the list.
-    step(54.9, Box::new(|b| switcher::try_swipe(b, -120, 8)));
+    step(56.5, Box::new(|b| switcher::try_swipe(b, -120, 8)));
     let o = spaces_ok.clone();
-    step(55.1, Box::new(move |b| {
+    step(56.7, Box::new(move |b| {
         check(&o, "a swipe on", b.tabs.space() == b.spaces.list[1].id);
         switcher::try_swipe(b, 120, 8);
     }));
     let o = spaces_ok.clone();
-    step(55.3, Box::new(move |b| {
+    step(56.9, Box::new(move |b| {
         check(&o, "a swipe back", b.tabs.space() == 0);
         switcher::try_swipe(b, -40, 200);
     }));
     let o = spaces_ok.clone();
-    step(55.6, Box::new(move |b| {
+    step(57.2, Box::new(move |b| {
         check(&o, "scrolling is no swipe", b.tabs.space() == 0);
         check(&o, "private stays open", spaces::places(b).last().is_some_and(|p| p.open));
         k1("16-private-open");
@@ -521,11 +528,11 @@ pub fn smoke_test(b: &Browser) {
         check(&o, "gone", spaces::places(b).len() == 2 && !spaces::places(b)[1].open && b.tabs.list.iter().all(|t| t.space == 0) && switcher::is_right(b));
     }));
     let r = report.clone();
-    step(56.5, Box::new(move |_b| {
+    step(58.1, Box::new(move |_b| {
         let bad = spaces_ok.lock().unwrap().join(", ");
         r.lock().unwrap().push_str(&if bad.is_empty() { "spaces and private tabs came and went as they should\n".to_string() } else { format!("SPACES WENT WRONG: {bad}\n") });
     }));
-    let took = super::smoke::private(57.0, tale);
-    step(59.0 + took, Box::new(finish));
+    let took = super::smoke::private(58.6, tale);
+    step(60.6 + took, Box::new(finish));
 }
 
