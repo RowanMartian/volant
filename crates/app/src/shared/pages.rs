@@ -115,6 +115,11 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             }
             actions::navigate(b, actions::NEWTAB);
         }
+        // Where the jet's place is on that page, and that someone's there.
+        #[cfg(target_os = "macos")]
+        "perch" => jet::perch(b, tab, value),
+        #[cfg(target_os = "macos")]
+        "stir" => jet::stir(b),
         // The new tab page's search field.
         "go" => {
             let text = value.trim();

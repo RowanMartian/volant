@@ -7,10 +7,12 @@
 //! synchronously while we're in the middle of changing a web view).
 
 pub mod actions;
+pub mod anim;
 pub mod blocking;
 pub mod command;
 mod delegate;
 mod find;
+pub mod jet;
 pub mod lights;
 mod menu;
 pub mod system;
@@ -104,6 +106,7 @@ pub struct Browser {
     pub icon_requests: std::collections::HashSet<String>,
     pub command: command::CommandBar,
     pub find: find::FindBar,
+    pub jet: jet::State,
     pub downloads: Vec<Download>,
     pub blocking: blocking::State,
     pub sleep: sleep::State,
@@ -255,6 +258,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         icon_requests: Default::default(),
         command: command::CommandBar::new(mtm),
         find: find::FindBar::new(mtm),
+        jet: jet::State::new(mtm),
         downloads: Vec::new(),
         blocking: Default::default(),
         sleep: Default::default(),
@@ -270,6 +274,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         command::attach(b);
         find::attach(b);
         menu::install(b);
+        anim::refresh(b);
         theme::refresh(b);
         lights::hold(&b.window, &b.delegate);
         ui::layout(b);

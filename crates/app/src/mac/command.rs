@@ -320,6 +320,7 @@ fn go(b: &mut Browser, url: &str, new_tab: bool) {
     if new_tab || mode == Mode::NewTab {
         actions::open_tab(b, url, true);
     } else {
+        super::jet::fly(b);
         actions::navigate(b, url);
     }
 }

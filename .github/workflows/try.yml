@@ -1,0 +1,39 @@
+name: Try on Macs
+
+on:
+  push:
+    branches: [claude/life]
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p volant
+      - name: Smoke test
+        run: |
+          sw_vers
+          export VOLANT_DATA_DIR="$RUNNER_TEMP/volant-data" VOLANT_SMOKE_DIR="$PWD/smoke"
+          mkdir -p smoke
+          ( target/release/volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
+          PID=$!
+          for i in $(seq 1 100); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { sample volant 2 > smoke/sample.txt 2>&1; pkill -f "volant --smoke-test"; }
+          cat smoke/log.txt smoke/report.txt
+          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -3
+          tail -n 1 smoke/report.txt | grep -qx PASS
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-${{ matrix.os }}
+          path: smoke

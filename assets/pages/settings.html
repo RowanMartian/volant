@@ -68,6 +68,16 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <label class="switch"><input type="checkbox" id="canard"><i></i></label></div>
   </div>
 
+  <h2>MOTION</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><b>Jet on the new tab page</b><small>It hangs above the search field, and comes to rest when you're away</small></div>
+      <label class="switch"><input type="checkbox" id="jet"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet takes off over the page while your results load</small></div>
+      <label class="switch"><input type="checkbox" id="flyby"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, all of this keeps still.</small></div>
+      <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
+  </div>
+
   <h2>PRIVACY</h2>
   <div class="group">
     <div class="row"><div class="tx"><b>Block ads and trackers <span class="powered">Powered by uBlock</span></b><div class="status" id="block-status"></div></div>
@@ -137,7 +147,7 @@ $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.targe
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
 
-for (const id of ['passwords', 'embeds', 'clean_links']) {
+for (const id of ['passwords', 'embeds', 'clean_links', 'jet', 'flyby', 'motion']) {
   $('#' + id).checked = S[id] !== false;
   $('#' + id).onchange = (e) => volant.send('set', id + '=' + (e.target.checked ? 1 : 0));
 }
@@ -235,6 +245,7 @@ window.volantUpdate = showUpdate;
 showUpdate(V.update || '');
 // On Linux, updates come with the rest of the system's.
 $('#upd-btn').hidden = V.update === 'system';
+arrive($$('.top, h2, .group').slice(0, 8));
 $('#version').textContent = `Version ${V.version || ''}${V.commit ? ' (' + V.commit + ')' : ''}`;
 </script>
 </body>

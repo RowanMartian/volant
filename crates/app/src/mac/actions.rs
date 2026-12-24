@@ -3,7 +3,7 @@
 
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
-use super::{find, ns, theme, ui, web, with, Browser};
+use super::{find, jet, ns, theme, ui, web, with, Browser};
 use crate::shared::{instant, logins, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -250,6 +250,7 @@ pub fn select(b: &mut Browser, id: TabId) {
         if let Some(w) = b.webs.get(&prev) {
             w.web.removeFromSuperview();
         }
+        jet::front_changed(b);
     }
     let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
     let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return };
@@ -277,6 +278,7 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
     let was_front = b.tabs.active == Some(id);
     sleep::closing(b, id);
     web::release(b, id);
+    jet::closed(b, id);
     let next = b.tabs.close(id);
     match next {
         // Closing a background tab leaves the front one exactly as it is.

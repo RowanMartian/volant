@@ -1,7 +1,7 @@
 //! The application delegate: launch, quit, links from other apps, window
 //! events, text fields, menus and the housekeeping timer.
 
-use super::{actions, command, find, lights, menu, ui, with, Browser};
+use super::{actions, command, find, jet, lights, menu, ui, with, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
@@ -82,6 +82,16 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
             lights::moved();
+            with(|b| {
+                super::anim::refresh(b);
+                jet::settle(b);
+                jet::stir(b);
+            });
+        }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn did_change_occlusion(&self, _n: &NSNotification) {
+            with(|b| jet::settle(b));
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -159,6 +169,12 @@ define_class!(
             lights::moved();
         }
 
+        /// The next frame of the jet.
+        #[unsafe(method(jetTick:))]
+        fn jet_tick(&self, _from: &NSObject) {
+            super::try_with(jet::tick);
+        }
+
         #[unsafe(method(tick:))]
         fn tick(&self, _t: &NSTimer) {
             with(housekeeping);
@@ -198,6 +214,20 @@ fn housekeeping(b: &mut Browser) {
     super::updater::tick(b);
 }
 
+/// The window's buttons must be level with Volant's own whenever anyone can
+/// look (and stay clear of the corner). Says so in the report, once per `when`.
+fn check_lights(b: &Browser, when: &str, report: &std::sync::Arc<std::sync::Mutex<String>>) {
+    let all = lights::middles(&b.window);
+    let own = b.ui.reload.hit.convertRect_toView(b.ui.reload.hit.bounds(), None);
+    let level = b.window.frame().size.height - own.origin.y - own.size.height / 2.0;
+    let level = if b.settings.sidebar { level } else { lights::CENTER_Y };
+    let good = all.len() == 3 && all.iter().all(|(x, y)| (y - level).abs() <= 1.0 && *x > 20.0);
+    let said: Vec<String> = all.iter().map(|(x, y)| format!("({x:.1}, {y:.1})")).collect();
+    let line = format!("window buttons {when}: {} at {}, Volant's own at {level:.1}; macOS moved them {} times so far\n", if good { "level" } else { "NOT LEVEL" }, said.join(" "), lights::times_moved());
+    eprint!("{line}");
+    report.lock().unwrap().push_str(&line);
+}
+
 /// `--smoke-test`: drives the real app through its main screens, saves
 /// screenshots and a short report to $VOLANT_SMOKE_DIR, then quits. CI runs this.
 pub fn smoke_test(b: &Browser) {
@@ -231,7 +261,35 @@ pub fn smoke_test(b: &Browser) {
     let since_exec = super::SHOWN.with(|t| t.get()).unwrap_or_default();
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
     let (s1, s2, s3, s4, s5, s6, s7, s8) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
-    let (s9, s10) = (shot.clone(), shot);
+    let (s9, s10) = (shot.clone(), shot.clone());
+    let (j1, j2, j3) = (shot.clone(), shot.clone(), shot);
+    let look = |when: &'static str| {
+        let r = report.clone();
+        move |b: &mut Browser| check_lights(b, when, &r)
+    };
+    // What used to leave them in the corner: the title changing, on every page.
+    step(4.0, Box::new(look("at the start")));
+    let r = report.clone();
+    step(4.2, Box::new(move |b| {
+        let before = lights::times_moved();
+        for i in 0..20 {
+            b.window.setTitle(&super::ns(&format!("Another title {i}")));
+        }
+        b.window.displayIfNeeded();
+        r.lock().unwrap().push_str(&format!("20 titles set: macOS moved the buttons {} times at once\n", lights::times_moved() - before));
+        check_lights(b, "right after 20 titles", &r);
+    }));
+    step(4.6, Box::new(look("after 20 titles")));
+    step(13.8, Box::new(look("on a page")));
+    step(24.8, Box::new(look("in dark")));
+    step(38.8, Box::new(look("without the sidebar")));
+    step(41.0, Box::new(|b| {
+        let mut f = b.window.frame();
+        f.size.width -= 120.0;
+        f.size.height -= 60.0;
+        b.window.setFrame_display(f, true);
+    }));
+    step(41.5, Box::new(look("after the window was resized")));
     let (m1, m2) = (mem.clone(), mem);
     let rep = report.clone();
     let dir2 = dir.clone();
@@ -298,8 +356,31 @@ pub fn smoke_test(b: &Browser) {
         actions::open_or_switch(b, "volant://blocker");
     }));
     step(42.5, Box::new(move |_b| s10("10-blocker")));
-    step(43.0, Box::new(move |_b| {
-        let _ = std::fs::write(format!("{dir2}/report.txt"), rep.lock().unwrap().as_str());
+    // The jet: hanging over a new tab, and off over the page that's asked for.
+    step(43.5, Box::new(|b| {
+        super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
+        super::theme::refresh(b);
+        actions::open_tab(b, actions::NEWTAB, true);
+    }));
+    let r = report.clone();
+    step(46.0, Box::new(move |b| {
+        r.lock().unwrap().push_str(&format!("the jet {}\n", if b.jet.is_hanging() { "hangs over the new tab" } else { "IS MISSING from the new tab" }));
+        crate::shared::pages::handle(b, None, "go", "example.com");
+    }));
+    step(46.35, Box::new(move |_b| j1("11-jet-off")));
+    step(46.8, Box::new(move |_b| j2("12-jet-away")));
+    let r = report.clone();
+    step(49.0, Box::new(move |b| {
+        let gone = b.jet.flown.get() == 1 && !b.jet.is_flying() && !b.jet.is_hanging();
+        r.lock().unwrap().push_str(&format!("the jet {}\n", if gone { "flew by, and was gone after" } else { "DIDN'T FLY as it should" }));
+        j3("13-jet-gone");
+    }));
+    step(50.0, Box::new(move |_b| {
+        let mut all = rep.lock().unwrap();
+        let bad = ["NOT LEVEL", "IS MISSING", "DIDN'T FLY"].iter().any(|w| all.contains(w));
+        all.push_str(if bad { "FAIL\n" } else { "PASS\n" });
+        let _ = std::fs::write(format!("{dir2}/report.txt"), all.as_str());
+        drop(all);
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         app.terminate(None);
     }));

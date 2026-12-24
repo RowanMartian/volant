@@ -60,9 +60,16 @@ pub fn follow(b: &mut Browser) {
     refresh(b);
 }
 
+/// Things move into place, or are just there.
+pub fn apply_motion(b: &Browser) {
+    super::anim::refresh(b);
+    super::jet::settle(b);
+}
+
 /// Recomputes the theme from the current appearance and repaints everything.
 pub fn refresh(b: &mut Browser) {
     let t = if b.tabs.is_private() { PRIVATE } else if is_dark(b.mtm) { DARK } else { LIGHT };
     CURRENT.with(|c| c.set(t));
     ui::repaint(b);
+    super::jet::settle(b);
 }

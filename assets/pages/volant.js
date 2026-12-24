@@ -64,6 +64,18 @@ const volant = {
   },
 };
 
+/* Settings' "Animate the window" was switched. */
+window.volantMotion = (on) => document.documentElement.classList.toggle('still', !on);
+
+/* What's at the top of a page comes into place, one thing after another. */
+function arrive(els, from = 0) {
+  els.forEach((el, i) => {
+    if (i > 14) return;
+    el.style.setProperty('--n', from + i);
+    el.classList.add('arrive');
+  });
+}
+
 /* Letter tile used where a site has no icon. Colour comes from the host name. */
 const TILE_COLORS = ['#0088fe', '#7b5cf5', '#e0457b', '#f26b3a', '#e2a400', '#23a559', '#0fa5a5', '#5b6b82'];
 function tileColor(host) {

@@ -497,6 +497,7 @@ pub fn update_chrome(b: &Browser) {
     if b.window.title().to_string() != title {
         b.window.setTitle(&ns(&title));
     }
+    super::jet::settle(b);
 }
 
 /// Asks the person something. `then` gets the number of the word that was

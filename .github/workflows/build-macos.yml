@@ -62,7 +62,9 @@ jobs:
           echo "ran for $(( $(date +%s) - START ))s" >> smoke/log.txt
           cat smoke/log.txt smoke/report.txt 2>/dev/null || true
           ls -la smoke
+          { echo '### Smoke test on the Mac'; echo '```'; cat smoke/report.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -q "exit 0" smoke/log.txt
+          tail -n 1 smoke/report.txt | grep -qx PASS
 
       - name: uBlock self-test (default lists, compiled into WebKit, checked on a real page)
         run: |

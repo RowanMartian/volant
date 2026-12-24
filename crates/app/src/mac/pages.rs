@@ -34,6 +34,9 @@ fn settings_json(b: &Browser) -> String {
         .bool("embeds", s.embeds)
         .bool("clean_links", s.clean_links)
         .bool("canard", s.canard)
+        .bool("jet", s.jet)
+        .bool("flyby", s.flyby)
+        .bool("motion", s.motion)
         .done()
 }
 
@@ -98,8 +101,10 @@ fn spaces_json(b: &Browser) -> String {
 }
 
 /// A page with its data in.
-fn fill(template: &str, data: &str) -> Vec<u8> {
-    template.replacen("__VOLANT_DATA__", data, 1).into_bytes()
+fn fill(b: &Browser, template: &str, data: &str) -> Vec<u8> {
+    let page = template.replacen("__VOLANT_DATA__", data, 1);
+    // (See "still" in style.css.)
+    if b.settings.motion { page } else { page.replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"still\">", 1) }.into_bytes()
 }
 
 /// Answers a request for a volant:// URL.
@@ -115,19 +120,19 @@ pub fn serve(b: &Browser, url: &str, private: bool) -> (&'static str, Vec<u8>) {
         return (kind, text.into_bytes());
     }
     match path {
-        "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome", private))),
+        "welcome" => ("text/html", fill(b, WELCOME, &page_data(b, "welcome", private))),
         "newtab" | "" => {
             favicons::ensure(b);
-            ("text/html", fill(NEWTAB, &page_data(b, "newtab", private)))
+            ("text/html", fill(b, NEWTAB, &page_data(b, "newtab", private)))
         }
-        "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings", private))),
-        "history" => ("text/html", fill(HISTORY, &page_data(b, "history", private))),
-        "bookmarks" => ("text/html", fill(BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
-        "import" => ("text/html", fill(IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
-        "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
-        "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
+        "settings" => ("text/html", fill(b, SETTINGS, &page_data(b, "settings", private))),
+        "history" => ("text/html", fill(b, HISTORY, &page_data(b, "history", private))),
+        "bookmarks" => ("text/html", fill(b, BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
+        "import" => ("text/html", fill(b, IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
+        "passwords" => ("text/html", fill(b, PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
+        "blocker" => ("text/html", fill(b, BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         "error" | "reader" => ("text/html", real_page(url)),
-        _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
+        _ => ("text/html", fill(b, ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
     }
 }
 
@@ -162,6 +167,7 @@ pub fn tell(b: &Browser, news: News) {
         News::Favorites(err) => format!("window.volantFavorites && volantFavorites({}, {})", favorites_json(b), json::string(err)),
         News::Update(state) => format!("window.volantUpdate && volantUpdate({})", json::string(state)),
         News::DefaultBrowser(yes) => format!("window.volantDefaultChanged && volantDefaultChanged({yes})"),
+        News::Motion => format!("window.volantMotion && volantMotion({})", b.settings.motion),
         News::Blocker => format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)),
     };
     notify(b, &js);

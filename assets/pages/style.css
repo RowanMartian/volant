@@ -56,9 +56,11 @@ select.field{appearance:none;-webkit-appearance:none;padding-right:30px;backgrou
 .switch{position:relative;width:38px;height:22px;flex:none}
 .switch input{position:absolute;opacity:0;inset:0;margin:0}
 .switch i{position:absolute;inset:0;border-radius:11px;background:var(--fill-hover);transition:background .15s}
-.switch i::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch i::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;transition:transform .22s cubic-bezier(.3,1.3,.5,1),width .14s}
 .switch input:checked + i{background:var(--accent)}
 .switch input:checked + i::after{transform:translateX(16px)}
+.switch input:active + i::after{width:21px}
+.switch input:active:checked + i::after{transform:translateX(13px)}
 
 .logo{width:72px;height:72px;display:grid;place-items:center}
 
@@ -73,7 +75,19 @@ select.field{appearance:none;-webkit-appearance:none;padding-right:30px;backgrou
   40%{opacity:var(--o);transform:translate(var(--dx),0) scale(var(--s))}
   65%{opacity:calc(var(--o) * .55);transform:translate(calc(var(--dx) * 1.5),-2px) scale(calc(var(--s) * .8))}
   100%{opacity:0;transform:translate(calc(var(--dx) * 2),-4px) scale(calc(var(--s) * .3))}}
-@media (prefers-reduced-motion: reduce){.glitter{display:none}}
+
+/* Things that move: into place once, then they're still. `still` on <html> is
+   Settings' "Animate the window" turned off; the system can ask for it too. */
+.still *,.still *::before,.still *::after{animation:none!important;transition:none!important}
+.still .glitter{display:none}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .glitter{display:none}
+}
+@keyframes arrive{from{opacity:0;transform:translateY(8px)}}
+.arrive{animation:arrive .34s cubic-bezier(.2,.7,.2,1) backwards;animation-delay:calc(var(--n,0) * 28ms)}
+.btn,.choice,.field,.seg button{transition:background .14s,color .14s,transform .14s}
+.btn:active:not(:disabled){transform:scale(.97)}
 .logo svg{width:100%;height:100%;display:block}
 .muted{color:var(--text2)}
 .spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite;flex:none;display:inline-block}
