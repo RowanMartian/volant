@@ -1,15 +1,18 @@
-//! Canard: an upgrade for the web engine the operating system ships.
+//! Canard: Volant's engine, built on the one the operating system ships.
 //!
-//! Volant doesn't carry an engine. macOS has WebKit and Linux has WebKitGTK:
-//! fast, complete, kept secure by the system, and able to use its video
-//! decoders. Canard rides on top of whichever is there and makes it better:
+//! Drawing pages and running their scripts is left to WebKit on macOS and
+//! WebKitGTK on Linux: fast, complete, kept secure by the system, and able to
+//! use its video decoders. Canard is what makes that engine better:
 //!
 //! * **Less to load.** [`shield`] turns uBlock Origin's filters into the
 //!   engine's own content rules, written so that matching them costs each
 //!   request as little as possible, and picks what each site needs besides.
 //! * **Sooner to start.** [`ahead`] looks up the address you're about to open
 //!   while you're still typing, and pages connect to the link you're pointing
-//!   at before you click it.
+//!   at before you click it. When it's all but certain where you're going, the
+//!   page itself loads out of sight, and Return just shows it ([`instant`]).
+//! * **Lighter with many tabs.** Pages stay within a memory limit ([`budget`]):
+//!   the tabs you'd miss least go to sleep, and wake as you left them ([`sleep`]).
 //! * **Smoother pages.** Standard scheduling calls the engine has but keeps
 //!   switched off are switched on ([`SWITCHES`]), and ones it lacks are added.
 //!
@@ -22,7 +25,10 @@
 //! get in the way of a site's own checks.
 
 pub mod ahead;
+pub mod budget;
+pub mod instant;
 pub mod shield;
+pub mod sleep;
 pub mod ubo;
 
 use volant_core::store::Settings;
@@ -75,6 +81,7 @@ pub fn page(s: &Settings, shield: &shield::Shield, host: &str) -> Page {
     if host.is_empty() {
         return p;
     }
+    p.scripts.push(Script { source: sleep::WATCH_JS.into(), world: World::Own, frames: false });
     if s.canard {
         p.scripts.push(Script { source: UPGRADE_JS.into(), world: World::Page, frames: false });
         p.scripts.push(Script { source: CONNECT_JS.into(), world: World::Own, frames: false });
@@ -109,12 +116,13 @@ mod tests {
         let sh = shield::Shield::default();
         let mut s = Settings { ublock: true, canard: true, ..Settings::default() };
         let p = page(&s, &sh, "example.com");
-        assert!(p.rules && p.javascript && p.scripts.len() == 2);
+        assert!(p.rules && p.javascript && p.scripts.len() == 3);
         s.canard = false;
-        assert!(page(&s, &sh, "example.com").scripts.is_empty());
+        assert_eq!(page(&s, &sh, "example.com").scripts.len(), 1);
         s.ublock_noscript = true;
         assert!(!page(&s, &sh, "example.com").javascript);
         s.ublock = false;
-        assert_eq!(page(&s, &sh, "example.com"), Page { javascript: true, ..Page::default() });
+        let p = page(&s, &sh, "example.com");
+        assert!(!p.rules && p.javascript && p.scripts.len() == 1);
     }
 }

@@ -30,6 +30,8 @@ fn settings_json(b: &Browser) -> String {
         .str("appearance", s.appearance.as_str())
         .bool("restore_session", s.restore_session)
         .num("suspend_minutes", s.suspend_minutes)
+        .str("memory_limit", &if s.memory_limit == volant_core::store::AUTO { "auto".into() } else { s.memory_limit.to_string() })
+        .bool("instant", s.instant)
         .bool("canard", s.canard)
         .done()
 }
@@ -180,6 +182,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 // These apply from the next page load.
                 "ublock_noscript" | "ublock_webrtc" => blocking::push_status(b),
                 "canard" => blocking::apply_switches(b),
+                "memory_limit" => super::sleep::look(b),
                 "sidebar" => ui::layout(b),
                 _ => {}
             }
@@ -200,6 +203,8 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 actions::navigate(b, &url);
             }
         }
+        // What's in it so far.
+        "typing" => super::instant::consider(b, value, value),
         "favAdd" => {
             let (url, title) = value.split_once('\t').unwrap_or((value, ""));
             if b.favorites.add(url, title) {
@@ -225,6 +230,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             }
         }
         "weatherPlace" => weather::find_place(value),
+        "memory" => super::sleep::look(b),
         "weatherFetch" => weather::refresh(b),
         "checkUpdates" => updater::check(b, true),
         "installUpdate" => updater::install(b),
@@ -245,9 +251,6 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         _ => {}
     }
 }
-
-/// Whether a page is playing something, so its tab shouldn't be put to sleep.
-pub const PLAYING_JS: &str = "[...document.querySelectorAll('audio,video')].some(m => !m.paused && !m.muted) || !!document.pictureInPictureElement || !!document.fullscreenElement";
 
 #[cfg(test)]
 mod tests {

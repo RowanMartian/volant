@@ -132,6 +132,8 @@ pub struct Ui {
     pub update_label: Retained<NSTextField>,
     pub update_dot: Retained<Flipped>,
     pub content: Retained<Flipped>,
+    /// A waking tab's picture, over its page until that's back.
+    cover: std::cell::RefCell<Option<Retained<Hit>>>,
     pub progress: Retained<Flipped>,
     pub show_sidebar: IconButton,
 }
@@ -266,6 +268,7 @@ impl Ui {
             update_label,
             update_dot,
             content,
+            cover: Default::default(),
             progress,
             show_sidebar,
         }
@@ -487,6 +490,31 @@ pub fn update_chrome(b: &Browser) {
     ui.reload.hit.setToolTip(Some(&ns(if loading { "Stop (⌘.)" } else { "Reload (⌘R)" })));
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     b.window.setTitle(&ns(&title));
+}
+
+/// Shows a tab's picture over the page, if the page is still that size.
+pub fn cover(b: &Browser, kept: &volant_core::tabs::Kept) -> bool {
+    uncover(b);
+    let area = b.ui.content.bounds();
+    if (area.size.width as u32, area.size.height as u32) != kept.size {
+        return false;
+    }
+    let data = objc2_foundation::NSData::with_bytes(&kept.picture);
+    let Some(image) = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data) else { return false };
+    let hit = Hit::new(Kind::Cover, 0, area, false, b.mtm);
+    let view = objc2_app_kit::NSImageView::imageViewWithImage(&image, b.mtm);
+    view.setImageScaling(objc2_app_kit::NSImageScaling::ScaleAxesIndependently);
+    view.setFrame(area);
+    hit.addSubview(&view);
+    b.ui.content.addSubview(&hit);
+    b.ui.cover.replace(Some(hit));
+    true
+}
+
+pub fn uncover(b: &Browser) {
+    if let Some(cover) = b.ui.cover.take() {
+        cover.removeFromSuperview();
+    }
 }
 
 /// The thin loading line along the top of the page.

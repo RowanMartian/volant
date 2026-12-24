@@ -1,18 +1,20 @@
 //! Web views and everything WebKit tells us about them.
 
-use crate::shared::{files, pages};
+use crate::shared::{files, instant, pages, sleep};
 use super::{actions, ns, rect, theme, ui, with, Browser, Download};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::NSCopying;
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageCompressionFactor};
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSEventModifierFlags, NSModalResponseOK, NSOpenPanel, NSWorkspace};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObjectNSKeyValueObserverRegistration, NSDistributedNotificationCenter, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
-    NSString, NSURL, NSURLResponse,
+    NSNumber, NSString, NSURL, NSURLResponse,
 };
 use objc2_web_kit::{
+    WKContentWorld, WKMediaCaptureState, WKSnapshotConfiguration,
     WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler,
     WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
@@ -21,7 +23,7 @@ use objc2_web_kit::{
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::path::PathBuf;
-use volant_core::tabs::TabId;
+use volant_core::tabs::{Kept, TabId};
 
 /// Properties we watch on every web view.
 const OBSERVED: &[&str] = &["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward"];
@@ -35,6 +37,18 @@ pub struct WebTab {
     pub ucc: Retained<WKUserContentController>,
     /// Last URL written to history for this tab.
     pub recorded: String,
+    /// Session storage to put back when its page starts: whose, and what.
+    pub storage: Option<(String, String)>,
+    /// It was given a tab's earlier pages to put behind a new one: WebKit sets
+    /// off for the last of them, which isn't wanted.
+    stay: bool,
+}
+
+/// What a page looked like.
+pub struct Picture {
+    pub jpeg: Vec<u8>,
+    /// How big the page was then, in points.
+    pub size: (u32, u32),
 }
 
 define_class!(
@@ -64,7 +78,9 @@ define_class!(
             prefs: &WKWebpagePreferences,
             handler: &DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
         ) {
-            let policy = decide_navigation(web, action);
+            let (ptr, back) = (ptr_of(web), unsafe { action.navigationType() } == WKNavigationType::BackForward);
+            let stay = back && super::try_with(|b| tab_of(b, ptr).and_then(|id| b.webs.get_mut(&id)).is_some_and(|w| std::mem::take(&mut w.stay))).unwrap_or(false);
+            let policy = if stay { WKNavigationActionPolicy::Cancel } else { decide_navigation(web, action) };
             if policy == WKNavigationActionPolicy::Allow {
                 prepare_page(web, action, prefs);
             }
@@ -72,8 +88,25 @@ define_class!(
         }
 
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
-        fn decide_response(&self, _web: &WKWebView, response: &WKNavigationResponse, handler: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
-            handler.call((decide_response(response),));
+        fn decide_response(&self, web: &WKWebView, response: &WKNavigationResponse, handler: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
+            let mut policy = decide_response(response);
+            let main = unsafe { response.isForMainFrame() };
+            let failed = unsafe { response.response() }.downcast_ref::<NSHTTPURLResponse>().is_some_and(|r| r.statusCode() >= 400);
+            // A page made ahead that turns out to be a file or an error: left for a real tab.
+            if main && (failed || policy != WKNavigationResponsePolicy::Allow) && spoil(web) {
+                policy = WKNavigationResponsePolicy::Cancel;
+            }
+            handler.call((policy,));
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
+            let ptr = ptr_of(web);
+            with(move |b| {
+                if let Some(w) = tab_of(b, ptr).and_then(|id| b.webs.get_mut(&id)) {
+                    (w.storage, w.stay) = (None, false);
+                }
+            });
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -84,6 +117,7 @@ define_class!(
                     fetch_icon(b, id);
                     ui::update_row(b, id);
                     ui::update_chrome(b);
+                    sleep::look_soon(b);
                 }
             });
         }
@@ -117,10 +151,10 @@ define_class!(
 
     unsafe impl WKUIDelegate for WebDelegate {
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn create_web_view(&self, _web: &WKWebView, config: &WKWebViewConfiguration, action: &WKNavigationAction, _f: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
+        fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, action: &WKNavigationAction, _f: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
             // target=_blank links and window.open(): a new tab, in front.
             let url = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-            super::try_with(|b| actions::adopt_popup(b, config, &url))
+            if spoil(web) { None } else { super::try_with(|b| actions::adopt_popup(b, config, &url)) }
         }
 
         #[unsafe(method(webViewDidClose:))]
@@ -128,25 +162,33 @@ define_class!(
             let ptr = ptr_of(web);
             with(move |b| {
                 if let Some(id) = tab_of(b, ptr) {
-                    actions::close_tab(b, id);
+                    if !instant::spoil(b, id) {
+                        actions::close_tab(b, id);
+                    }
                 }
             });
         }
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
-        fn js_alert(&self, _web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+        fn js_alert(&self, web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            if spoil(web) {
+                return done.call(());
+            }
             alert(&frame_host(frame), &message.to_string(), &["OK"]);
             done.call(());
         }
 
         #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
-        fn js_confirm(&self, _web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(objc2::runtime::Bool)>) {
-            let ok = alert(&frame_host(frame), &message.to_string(), &["OK", "Cancel"]) == 0;
+        fn js_confirm(&self, web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(objc2::runtime::Bool)>) {
+            let ok = !spoil(web) && alert(&frame_host(frame), &message.to_string(), &["OK", "Cancel"]) == 0;
             done.call((objc2::runtime::Bool::new(ok),));
         }
 
         #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
-        fn js_prompt(&self, _web: &WKWebView, prompt: &NSString, default: Option<&NSString>, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSString)>) {
+        fn js_prompt(&self, web: &WKWebView, prompt: &NSString, default: Option<&NSString>, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSString)>) {
+            if spoil(web) {
+                return done.call((std::ptr::null_mut(),));
+            }
             let mtm = self.mtm();
             let a = NSAlert::new(mtm);
             a.setMessageText(&ns(&frame_host(frame)));
@@ -312,6 +354,12 @@ impl WebDelegate {
     }
 }
 
+/// Whether this is a page made ahead, which then isn't used (see [`instant::spoil`]).
+fn spoil(web: &WKWebView) -> bool {
+    let ptr = ptr_of(web);
+    super::try_with(|b| tab_of(b, ptr).is_some_and(|id| instant::spoil(b, id))).unwrap_or(false)
+}
+
 fn ptr_of(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
 }
@@ -392,7 +440,7 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
     for key in OBSERVED {
         unsafe { web.addObserver_forKeyPath_options_context(&b.web_delegate, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut()) };
     }
-    b.webs.insert(id, WebTab { web: web.clone(), ucc, recorded: String::new() });
+    b.webs.insert(id, WebTab { web: web.clone(), ucc, recorded: String::new(), storage: None, stay: false });
     web
 }
 
@@ -411,7 +459,92 @@ pub fn release(b: &mut Browser, id: TabId) {
     }
 }
 
-pub fn load(web: &WKWebView, url: &str) {
+/// Loads an address in a view that isn't in front. `state`: the pages to put
+/// behind it (see [`state`]).
+pub fn open_behind(b: &mut Browser, id: TabId, url: &str, state: &[u8]) {
+    let web = create(b, id, None);
+    if instant::is_spare(b, id) {
+        unsafe { web.setAllMediaPlaybackSuspended_completionHandler(true, None) };
+    }
+    restore(b, id, state, true);
+    load(b, id, url);
+}
+
+/// A page made ahead became a tab: it can play, and it's been visited.
+pub fn shown(b: &mut Browser, id: TabId) {
+    let Some(w) = b.webs.get_mut(&id) else { return };
+    unsafe { w.web.setAllMediaPlaybackSuspended_completionHandler(false, None) };
+    let (url, title) = (uri(w), title(w));
+    if url.starts_with("http") {
+        w.recorded = url.clone();
+        b.history.visit(&url, &title, super::now());
+    }
+    if b.webs.get(&id).is_some_and(|w| !is_loading(w)) {
+        fetch_icon(b, id);
+    }
+}
+
+// ---------------------------------------------------------------- sleeping and waking
+
+/// WebKit's record of a view's pages: where each was, and what was typed in it.
+pub fn state(w: &WebTab) -> Vec<u8> {
+    unsafe { w.web.interactionState() }.and_then(|s| s.downcast::<NSData>().ok()).map(|d| d.to_vec()).unwrap_or_default()
+}
+
+/// Gives a new view the pages in `state`. WebKit loads the last of them, unless
+/// it's to `stay` for another.
+fn restore(b: &mut Browser, id: TabId, state: &[u8], stay: bool) {
+    let Some(w) = b.webs.get_mut(&id).filter(|_| !state.is_empty()) else { return };
+    w.stay = stay;
+    let web = w.web.clone();
+    unsafe { web.setInteractionState(Some(&NSData::with_bytes(state))) };
+}
+
+/// Brings a sleeping tab's page back in its new view, or goes on to `instead`.
+pub fn wake(b: &mut Browser, id: TabId, kept: &Kept, instead: Option<&str>) {
+    let Some(w) = b.webs.get_mut(&id) else { return };
+    // Coming back to it isn't another visit.
+    w.recorded = kept.url.clone();
+    w.storage = (!kept.storage.is_empty()).then(|| (kept.origin.clone(), kept.storage.clone()));
+    restore(b, id, &kept.state, instead.is_some());
+    if let Some(url) = instead {
+        load(b, id, url);
+    }
+}
+
+/// Takes a picture of a view as it looks now.
+pub fn picture(b: &Browser, id: TabId, done: impl FnOnce(Option<Picture>) + 'static) {
+    let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return done(None) };
+    let area = web.bounds().size;
+    let done = std::cell::Cell::new(Some(done));
+    let taken = RcBlock::new(move |image: *mut NSImage, _e: *mut NSError| {
+        let picture = unsafe { image.as_ref() }.and_then(jpeg).map(|jpeg| Picture { jpeg, size: (area.width as u32, area.height as u32) });
+        if let Some(done) = done.take() {
+            done(picture);
+        }
+    });
+    unsafe {
+        // As it was drawn last: it isn't in the window to be drawn again.
+        let how = WKSnapshotConfiguration::new(b.mtm);
+        how.setAfterScreenUpdates(false);
+        web.takeSnapshotWithConfiguration_completionHandler(Some(&how), &taken);
+    }
+}
+
+fn jpeg(image: &NSImage) -> Option<Vec<u8>> {
+    let bitmap = NSBitmapImageRep::imageRepWithData(&*image.TIFFRepresentation()?)?;
+    let quality = NSNumber::new_f64(0.8);
+    let how = NSDictionary::from_slices(&[unsafe { NSImageCompressionFactor }], &[&*quality as &AnyObject]);
+    unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &how) }.map(|d| d.to_vec())
+}
+
+pub fn load(b: &Browser, id: TabId, url: &str) {
+    if let Some(w) = b.webs.get(&id) {
+        load_in(&w.web, url);
+    }
+}
+
+fn load_in(web: &WKWebView, url: &str) {
     let Some(u) = NSURL::URLWithString(&ns(url)).or_else(|| {
         // Percent-encode anything NSURL won't take as-is (spaces, non-ASCII paths).
         let enc: String = url
@@ -431,16 +564,44 @@ pub fn eval(w: &WebTab, js: &str) {
     unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), None) };
 }
 
+pub fn is_loading(w: &WebTab) -> bool {
+    unsafe { w.web.isLoading() }
+}
+
+/// Whether it's using the camera or the microphone.
+pub fn is_capturing(w: &WebTab) -> bool {
+    unsafe { w.web.cameraCaptureState() != WKMediaCaptureState::None || w.web.microphoneCaptureState() != WKMediaCaptureState::None }
+}
+
+pub fn title(w: &WebTab) -> String {
+    unsafe { w.web.title() }.map(|t| t.to_string()).unwrap_or_default()
+}
+
+pub fn uri(w: &WebTab) -> String {
+    unsafe { w.web.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// [`ask`], beside the page: in Canard's own world, out of the page's reach.
+pub fn ask_beside(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let block = answer(done);
+    unsafe { w.web.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&ns(js), None, &WKContentWorld::defaultClientWorld(mtm), Some(&block)) };
+}
+
 /// Runs a script in a tab's page and hands on what it gave, as text.
 pub fn ask(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let block = answer(done);
+    unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+}
+
+fn answer(done: impl FnOnce(Option<String>) + 'static) -> RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> {
     let done = std::cell::Cell::new(Some(done));
-    let block = RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
+    RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
         let text = unsafe { res.as_ref() }.and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string());
         if let Some(done) = done.take() {
             done(text);
         }
-    });
-    unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+    })
 }
 
 pub fn reload(w: &WebTab) {
@@ -473,7 +634,7 @@ fn decide_navigation(web: &WKWebView, action: &WKNavigationAction) -> WKNavigati
     }
     // mailto:, tel:, zoommtg:, and other app links go to the app that handles them.
     if !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "volant" | "javascript" | "") {
-        if let Some(u) = req.URL() {
+        if let Some(u) = req.URL().filter(|_| !spoil(web)) {
             NSWorkspace::sharedWorkspace().openURL(&u);
         }
         return WKNavigationActionPolicy::Cancel;
@@ -496,7 +657,7 @@ fn prepare_page(web: &WKWebView, action: &WKNavigationAction, prefs: &WKWebpageP
             return;
         }
         if let Some(w) = tab_of(b, ptr).and_then(|id| b.webs.get(&id)) {
-            let javascript = super::blocking::prepare(b, &w.ucc, if http { &host } else { "" });
+            let javascript = super::blocking::prepare(b, w, if http { &host } else { "" });
             unsafe { prefs.setAllowsContentJavaScript(javascript) };
         }
     });
@@ -543,6 +704,9 @@ fn load_failed(web: &WKWebView, error: &NSError) {
     let ptr = ptr_of(web);
     with(move |b| {
         let Some(id) = tab_of(b, ptr) else { return };
+        if instant::spoil(b, id) {
+            return;
+        }
         let html = pages::error_page(&failing, &message, code);
         if let Some(t) = b.webs.get(&id) {
             let base = NSURL::URLWithString(&ns(&pages::stand_in("error", &failing)));
@@ -561,6 +725,10 @@ fn load_failed(web: &WKWebView, error: &NSError) {
 /// A watched property changed on one of our web views.
 fn changed(b: &mut Browser, ptr: usize, key: &str) {
     let Some(id) = tab_of(b, ptr) else { return };
+    // Not a tab (yet): nothing to show, and it's not been visited.
+    if instant::is_spare(b, id) {
+        return;
+    }
     let active = b.tabs.active == Some(id);
     let web = b.webs[&id].web.clone();
     match key {

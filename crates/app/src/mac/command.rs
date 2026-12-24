@@ -126,6 +126,7 @@ pub fn close(b: &mut Browser) {
     }
     b.command.open = false;
     b.command.overlay.setHidden(true);
+    crate::shared::instant::field_closed(b);
     // Give the index's memory back until next time.
     b.history.cool();
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
@@ -197,6 +198,8 @@ pub fn changed(b: &mut Browser) {
     layout(b);
     if !text.is_empty() {
         suggest::look_ahead(b, b.command.suggs.first(), completed);
+        let shown = b.command.field.stringValue().to_string();
+        crate::shared::instant::consider(b, &text, &shown);
     }
 }
 

@@ -1,0 +1,258 @@
+//! `--canard-selftest`: checks on real pages, from a small server in here, that
+//! tabs sleep and wake as they were, that pages keep to the memory limit, and
+//! that a page made ahead is there on Return. Writes canard.txt to
+//! $VOLANT_SMOKE_DIR and quits; CI fails unless its last line is PASS.
+
+use super::{instant, sleep};
+use crate::os::{actions, after, quit, web, with, Browser};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use volant_core::tabs::TabId;
+
+const PAGE: &str = r#"<!doctype html><title>TITLE</title><body style="font:20px sans-serif">
+<input id=a name=a><input type=password id=p><textarea id=t></textarea><input type=checkbox id=c><div id=e contenteditable>
+</div><div style="height:4000px;background:linear-gradient(#cde,#345)">PATH</div>"#;
+
+type Asked = Arc<Mutex<HashMap<String, u32>>>;
+
+fn serve() -> Option<(u16, Asked)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let asked: Asked = Default::default();
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let count = count.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // As far away as a typical site.
+                if path == "/" || path == "/plain" {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                *count.lock().unwrap().entry(path.clone()).or_default() += 1;
+                let (status, body) = if path.contains("icon") { ("404 Not Found", String::new()) } else { ("200 OK", PAGE.replace("TITLE", &format!("Page {path}")).replace("PATH", &path)) };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    Some((port, asked))
+}
+
+/// What the steps pass on to each other.
+struct Run {
+    site: String,
+    asked: Asked,
+    report: String,
+    a: TabId,
+    b: TabId,
+    writing: TabId,
+}
+
+impl Run {
+    fn check(&mut self, what: &str, ok: bool, detail: &str) {
+        self.report.push_str(&format!("{} {what}{}{detail}\n", if ok { "ok  " } else { "FAIL" }, if detail.is_empty() { "" } else { ": " }));
+    }
+    fn times(&self, path: &str) -> u32 {
+        self.asked.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+}
+
+type R = Rc<RefCell<Run>>;
+type Step = (f64, Box<dyn FnOnce(&mut Browser, &R)>);
+
+const FILL: &str = "a.value='hello';p.value='secret';t.value='a draft';c.checked=true;sessionStorage.setItem('cart','3 \"things\"');scrollTo(0,1500);''";
+const LOOK: &str = "[location.pathname,Math.round(scrollY),a.value,p.value,t.value,c.checked,sessionStorage.getItem('cart'),history.length,document.visibilityState].join('|')";
+const WRITE: &str = "e.textContent='some words';e.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true}));''";
+
+/// Asks the page in a tab for `js` and hands the answer on with the run.
+fn ask(b: &Browser, id: TabId, r: &R, js: &str, then: impl FnOnce(&mut Run, String) + 'static) {
+    let r = r.clone();
+    match b.webs.get(&id) {
+        Some(w) => web::ask(w, js, move |t| then(&mut r.borrow_mut(), t.unwrap_or_else(|| "no answer".into()))),
+        None => then(&mut r.borrow_mut(), "no view".into()),
+    }
+}
+
+/// Times how long the page asked for just now takes to be on the screen.
+fn time(r: &R, what: &'static str, path: &'static str, since: Instant) {
+    let r = r.clone();
+    after(0.004, move || {
+        with(move |b| {
+            let late = since.elapsed().as_secs() >= 3;
+            let js = "location.pathname+' '+document.visibilityState+' '+performance.getEntriesByName('first-contentful-paint').length";
+            let Some(id) = b.tabs.active.filter(|_| !late) else { return };
+            let again = r.clone();
+            ask(b, id, &r, js, move |run, got| {
+                if got == format!("{path} visible 1") {
+                    run.report.push_str(&format!("     {what}: {} ms from Return to painted\n", since.elapsed().as_millis()));
+                } else {
+                    time(&again, what, path, since);
+                }
+            });
+        })
+    });
+}
+
+pub fn start(b: &mut Browser) {
+    b.settings.onboarded = true;
+    b.settings.ublock = false;
+    b.settings.canard = true;
+    b.settings.instant = true;
+    b.settings.memory_limit = 0;
+    let Some((port, asked)) = serve() else { return finish("FAIL no server\n") };
+    let run = Run { site: format!("http://127.0.0.1:{port}"), asked, report: String::new(), a: 0, b: 0, writing: 0 };
+    let steps: Vec<Step> = vec![
+        // A tab with a page behind it, half filled in and scrolled down.
+        (2.0, Box::new(|b, r| {
+            let url = format!("{}/one", r.borrow().site);
+            r.borrow_mut().a = actions::open_tab(b, &url, true);
+        })),
+        (2.5, Box::new(|b, r| ask(b, r.borrow().a, r, "location.href='/two';''", |_, _| {}))),
+        (2.0, Box::new(|b, r| ask(b, r.borrow().a, r, FILL, |_, _| {}))),
+        (0.7, Box::new(|b, r| {
+            let url = format!("{}/b", r.borrow().site);
+            r.borrow_mut().b = actions::open_tab(b, &url, true);
+        })),
+        (2.0, Box::new(|b, r| sleep::put(b, r.borrow().a))),
+        (1.5, Box::new(|b, r| {
+            let id = r.borrow().a;
+            let asleep = !b.webs.contains_key(&id) && b.tabs.get(id).is_some_and(|t| t.asleep);
+            let kept = b.tabs.get(id).and_then(|t| t.kept.as_ref()).map(|k| (k.state.len(), k.picture.len(), k.size, k.scroll, k.storage.len()));
+            r.borrow_mut().check("it sleeps", asleep, &format!("{kept:?}"));
+            r.borrow_mut().check("with a picture", kept.is_some_and(|k| k.1 > 1000), "");
+            actions::select(b, id);
+            let covered = sleep::is_covered(b);
+            r.borrow_mut().check("the picture shows at once", covered, "");
+        })),
+        (2.0, Box::new(|b, r| {
+            let covered = sleep::is_covered(b);
+            r.borrow_mut().check("and goes when the page is back", !covered, "");
+            let id = r.borrow().a;
+            ask(b, id, r, LOOK, |r, got| {
+                r.check("it wakes as it was, without the password", got == "/two|1500|hello||a draft|true|3 \"things\"|2|visible", &got);
+            });
+            let visits = b.history.get(&format!("{}/two", r.borrow().site)).map_or(0, |p| p.visits);
+            r.borrow_mut().check("waking isn't a visit", visits == 1, &visits.to_string());
+            actions::back(b);
+        })),
+        (1.5, Box::new(|b, r| {
+            let id = r.borrow().a;
+            ask(b, id, r, "location.pathname", |r, got| r.check("Back still works", got == "/one", &got));
+            // Closed and reopened, it has the same pages.
+            actions::forward(b);
+        })),
+        (1.5, Box::new(|b, r| {
+            actions::close_tab(b, r.borrow().a);
+            actions::reopen_closed(b);
+            r.borrow_mut().a = b.tabs.active.unwrap_or(0);
+        })),
+        (2.0, Box::new(|b, r| {
+            let id = r.borrow().a;
+            ask(b, id, r, "location.pathname+'|'+history.length", |r, got| r.check("a reopened tab has its pages", got == "/two|2", &got));
+            let url = format!("{}/write", r.borrow().site);
+            r.borrow_mut().writing = actions::open_tab(b, &url, true);
+        })),
+        (2.0, Box::new(|b, r| {
+            ask(b, r.borrow().writing, r, WRITE, |_, _| {});
+            let url = format!("{}/front", r.borrow().site);
+            actions::open_tab(b, &url, true);
+        })),
+        // The memory limit.
+        (2.0, Box::new(|b, _| {
+            b.tabs.list.iter_mut().for_each(|t| t.last_active = t.last_active.saturating_sub(1000));
+            b.settings.memory_limit = 1;
+            sleep::look(b);
+        })),
+        (14.0, Box::new(|b, r| {
+            let (mut r, used) = (r.borrow_mut(), b.sleep.used >> 20);
+            r.check("pages are measured", used > 20, &format!("{used} MB in use before the last look"));
+            let (a, c, w) = (b.webs.contains_key(&r.a), b.webs.contains_key(&r.b), b.webs.contains_key(&r.writing));
+            r.check("over the limit, tabs sleep", !a && !c, &format!("{} of {} awake", b.webs.len(), b.tabs.len()));
+            r.check("but not one that's being written in", w, "");
+            r.check("nor the one in front", b.tabs.active.is_some_and(|id| b.webs.contains_key(&id)), "");
+            b.settings.memory_limit = 0;
+        })),
+        (0.3, Box::new(|b, r| {
+            let url = format!("{}/plain", r.borrow().site);
+            time(r, "a page the usual way", "/plain", Instant::now());
+            actions::navigate(b, &url);
+        })),
+        (2.0, Box::new(|b, _| actions::back(b))),
+        // A page made ahead. (localhost, not 127.0.0.1: another site than the one in front.)
+        (1.5, Box::new(|b, r| {
+            let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
+            for _ in 0..6 {
+                b.history.visit(&url, "Often", crate::os::now());
+            }
+            let typed = volant_core::omnibox::display(&url);
+            instant::consider(b, &typed, &typed);
+        })),
+        (2.5, Box::new(|b, r| {
+            let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
+            let (n, visits) = (r.borrow().times("/"), b.history.get(&url).map_or(0, |p| p.visits));
+            r.borrow_mut().check("the page loads ahead", n == 1, &format!("asked for {n} times"));
+            r.borrow_mut().check("out of sight of the history", visits == 6 && b.tabs.list.iter().all(|t| t.url != url), &visits.to_string());
+            let typed = volant_core::omnibox::resolve(&volant_core::omnibox::display(&url), &b.settings.engine);
+            time(r, "a page made ahead", "/", Instant::now());
+            actions::navigate(b, &typed);
+        })),
+        (0.7, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
+            let (n, visits) = (r.borrow().times("/"), b.history.get(&url).map_or(0, |p| p.visits));
+            r.borrow_mut().check("Return shows it, without asking again", n == 1, &format!("asked for {n} times"));
+            r.borrow_mut().check("and it's been visited", visits == 7 && b.tabs.get(id).is_some_and(|t| t.url == url && t.title == "Page /"), &visits.to_string());
+            ask(b, id, r, "location.pathname+'|'+document.visibilityState+'|'+innerWidth+'|'+history.length", |r, got| {
+                let wide = got.split('|').nth(2).and_then(|w| w.parse::<u32>().ok()).is_some_and(|w| w > 300);
+                r.check("in sight, with the earlier page behind it", got.starts_with("/|visible|") && got.ends_with("|2") && wide, &got);
+            });
+        })),
+        (0.7, Box::new(|b, _| actions::back(b))),
+        (2.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, "location.pathname", |r, got| r.check("which Back returns to", got == "/front", &got));
+            // A wrong guess goes away.
+            let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
+            let typed = volant_core::omnibox::display(&url);
+            instant::consider(b, &typed, &typed);
+        })),
+        (1.0, Box::new(|b, r| {
+            let before = b.webs.len();
+            instant::field_closed(b);
+            let r = r.clone();
+            after(0.5, move || {
+                with(move |b| {
+                    r.borrow_mut().check("a wrong guess is let go", b.webs.len() == before - 1, &format!("{before} views, then {}", b.webs.len()));
+                    let report = std::mem::take(&mut r.borrow_mut().report);
+                    finish(&report);
+                })
+            });
+        })),
+    ];
+    next(steps.into_iter(), Rc::new(RefCell::new(run)));
+}
+
+fn next(mut steps: std::vec::IntoIter<Step>, run: R) {
+    let Some((secs, f)) = steps.next() else { return };
+    after(secs, move || {
+        let r = run.clone();
+        with(move |b| f(b, &r));
+        next(steps, run);
+    });
+}
+
+fn finish(report: &str) {
+    let text = format!("{report}{}\n", if report.contains("FAIL") { "FAIL" } else { "PASS" });
+    eprint!("{text}");
+    let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_else(|_| "/tmp/volant-smoke".into());
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(format!("{dir}/canard.txt"), text);
+    quit();
+}

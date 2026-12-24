@@ -26,6 +26,9 @@ impl Appearance {
     }
 }
 
+/// `Settings::memory_limit`: a share of what the computer has.
+pub const AUTO: u32 = u32::MAX;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub engine: String,
@@ -46,6 +49,11 @@ pub struct Settings {
     pub sidebar: bool,
     /// Background tabs untouched for this long are put to sleep to free memory. 0 = never.
     pub suspend_minutes: u32,
+    /// The most memory pages may take together, in MB, before Canard puts tabs
+    /// to sleep. 0 = no limit.
+    pub memory_limit: u32,
+    /// Whether Canard loads a page you're nearly sure to open while you type.
+    pub instant: bool,
     /// When the strict lists were last downloaded.
     pub lists_updated: u64,
     /// The weather widget on the new tab page, and where it's for.
@@ -77,6 +85,8 @@ impl Default for Settings {
             restore_session: true,
             sidebar: true,
             suspend_minutes: 20,
+            memory_limit: AUTO,
+            instant: true,
             lists_updated: 0,
             weather: false,
             weather_place: String::new(),
@@ -120,6 +130,8 @@ impl Settings {
                 "restore_session" => s.restore_session = v == "1",
                 "sidebar" => s.sidebar = v == "1",
                 "suspend_minutes" => s.suspend_minutes = v.parse().unwrap_or(s.suspend_minutes),
+                "memory_limit" => s.memory_limit = if v == "auto" { AUTO } else { v.parse().unwrap_or(s.memory_limit) },
+                "instant" => s.instant = v == "1",
                 "lists_updated" => s.lists_updated = v.parse().unwrap_or(0),
                 "reader_size" => s.reader_size = v.parse::<u32>().map(|n| n.clamp(14, 30)).unwrap_or(s.reader_size),
                 "canard" => s.canard = v == "1",
@@ -139,7 +151,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -153,6 +165,8 @@ impl Settings {
             b(self.restore_session),
             b(self.sidebar),
             self.suspend_minutes,
+            if self.memory_limit == AUTO { "auto".into() } else { self.memory_limit.to_string() },
+            b(self.instant),
             self.lists_updated,
             self.reader_size,
             self.reader_font,
@@ -178,7 +192,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "reader_size" | "reader_font" | "canard" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "reader_size" | "reader_font" | "canard" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

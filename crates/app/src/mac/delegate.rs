@@ -182,7 +182,10 @@ pub fn start_timers(b: &Browser) {
 
 fn housekeeping(b: &mut Browser) {
     actions::save_session(b);
-    actions::sleep_idle(b);
+    crate::shared::sleep::idle(b);
+    if crate::shared::sleep::limit(b).is_some() {
+        crate::shared::sleep::look(b);
+    }
     super::blocking::ask(b, |sh, s| sh.tick(s));
     crate::shared::weather::tick(b);
     super::updater::tick(b);

@@ -32,7 +32,7 @@ use volant_core::history::History;
 use volant_core::store::Settings;
 use volant_core::tabs::{TabId, Tabs};
 
-use crate::shared::weather;
+use crate::shared::{instant, sleep, weather};
 pub use crate::{COMMIT, VERSION};
 
 pub struct Paths {
@@ -92,6 +92,8 @@ pub struct Browser {
     pub find: find::FindBar,
     pub downloads: Vec<Download>,
     pub blocking: blocking::State,
+    pub sleep: sleep::State,
+    pub instant: instant::State,
     pub session_dirty: bool,
 }
 
@@ -232,6 +234,8 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         find: find::FindBar::new(mtm),
         downloads: Vec::new(),
         blocking: Default::default(),
+        sleep: Default::default(),
+        instant: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));
@@ -259,6 +263,9 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
             }
             if std::env::args().any(|a| a == "--ublock-selftest") {
                 crate::shared::selftest::start(b);
+            }
+            if std::env::args().any(|a| a == "--canard-selftest") {
+                crate::shared::enginetest::start(b);
             }
             // CI: install the latest release over this copy, end to end, without asking.
             if std::env::args().any(|a| a == "--install-update") {

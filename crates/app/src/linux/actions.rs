@@ -3,7 +3,7 @@
 
 use super::ffi::*;
 use super::{command, find, system, ui, web, with, Browser};
-use crate::shared::pages;
+use crate::shared::{instant, pages, sleep};
 use volant_core::store::Session;
 use volant_core::tabs::TabId;
 
@@ -41,8 +41,7 @@ pub fn open_tab(b: &mut Browser, url: &str, front: bool) -> TabId {
     if front || b.tabs.active.is_none() {
         select(b, id);
     } else {
-        web::create(b, id, None);
-        web::load(b, id, url);
+        web::open_behind(b, id, url, &[]);
         ui::sync_tabs(b);
     }
     ui::scroll_to_active(b);
@@ -74,19 +73,19 @@ pub fn open_or_switch(b: &mut Browser, url: &str) {
 
 /// Brings a tab to the front, waking it if it was asleep.
 pub fn select(b: &mut Browser, id: TabId) {
-    let Some(url) = b.tabs.get(id).map(|t| t.url.clone()) else { return };
-    if !b.webs.contains_key(&id) {
-        web::create(b, id, None);
-        web::load(b, id, &url);
+    if b.tabs.get(id).is_none() {
+        return;
     }
-    if let Some(t) = b.tabs.get_mut(id) {
-        t.asleep = false;
-    }
+    let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
     if b.tabs.active != Some(id) {
         find::close(b);
     }
     b.tabs.select(id, super::now());
     unsafe { gtk_stack_set_visible_child(b.ui.stack, b.webs[&id].view.0) };
+    sleep::front_changed(b);
+    if let Some(kept) = woken {
+        sleep::cover(b, id, &kept);
+    }
     if !command::is_open(b) {
         ui::focus_page(b);
     }
@@ -100,6 +99,7 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
         return;
     }
     let was_front = b.tabs.active == Some(id);
+    sleep::closing(b, id);
     let next = b.tabs.close(id);
     match next {
         // Closing a background tab leaves the front one exactly as it is.
@@ -139,6 +139,9 @@ pub fn navigate(b: &mut Browser, url: &str) {
         open_tab(b, url, true);
         return;
     };
+    if instant::take(b, url) {
+        return;
+    }
     if let Some(t) = b.tabs.get_mut(id) {
         t.url = url.to_string();
     }
@@ -280,31 +283,5 @@ pub fn save_session(b: &mut Browser) {
     if b.session_dirty {
         b.tabs.to_session().save(&b.paths.session);
         b.session_dirty = false;
-    }
-}
-
-/// Puts tabs to sleep that have sat in the background past the limit. Tabs
-/// that are playing audio or video are left alone.
-pub fn sleep_idle(b: &mut Browser) {
-    let mins = b.settings.suspend_minutes as u64;
-    for id in b.tabs.sleepy(super::now(), mins * 60) {
-        let Some(w) = b.webs.get(&id) else { continue };
-        if unsafe { webkit_web_view_is_loading(w.view.0) } != 0 {
-            continue;
-        }
-        web::ask(w, pages::PLAYING_JS, move |playing| {
-            if playing.as_deref() == Some("true") {
-                return;
-            }
-            with(move |b| {
-                if b.tabs.active != Some(id) {
-                    web::release(b, id);
-                    if let Some(t) = b.tabs.get_mut(id) {
-                        t.asleep = true;
-                    }
-                    ui::update_row(b, id);
-                }
-            });
-        });
     }
 }

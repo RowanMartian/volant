@@ -4,6 +4,7 @@
 use super::ffi::*;
 use super::icons::{self, Icon};
 use super::{actions, keys, ui, Browser};
+use crate::shared::instant;
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
 use std::ffi::{c_double, c_int};
 use volant_core::{omnibox, search};
@@ -134,6 +135,7 @@ pub fn close(b: &mut Browser) {
         gtk_widget_set_visible(b.command.scrim, 0);
         gtk_widget_set_visible(b.command.panel, 0);
     }
+    instant::field_closed(b);
     ui::focus_page(b);
 }
 
@@ -165,6 +167,8 @@ fn changed(b: &mut Browser) {
     rebuild(b);
     if !b.command.typed.is_empty() {
         suggest::look_ahead(b, b.command.suggs.first(), completed);
+        let (typed, shown) = (b.command.typed.clone(), b.command.shown.clone());
+        instant::consider(b, &typed, &shown);
     }
 }
 

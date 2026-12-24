@@ -112,6 +112,7 @@ $('#search').onsubmit = (e) => {
   const q = $('#q').value.trim();
   if (q) volant.send('go', q);
 };
+$('#q').oninput = () => volant.send('typing', $('#q').value.trim());
 // ⌘T on an existing new tab focuses the field.
 window.volantFocus = () => { $('#q').focus(); $('#q').select(); };
 

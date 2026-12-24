@@ -20,7 +20,7 @@ pub mod ui;
 pub mod updater;
 pub mod web;
 
-use crate::shared::weather;
+use crate::shared::{instant, sleep, weather};
 use ffi::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -83,6 +83,8 @@ pub struct Browser {
     pub find: find::FindBar,
     pub downloads: Vec<web::Download>,
     pub blocking: blocking::State,
+    pub sleep: sleep::State,
+    pub instant: instant::State,
     pub session_dirty: bool,
 }
 
@@ -171,7 +173,7 @@ pub fn run() {
         g_set_prgname(c(APP_ID).as_ptr());
         g_set_application_name(c("Volant").as_ptr());
         // Handles opening links (4). A test run is its own instance (32).
-        let testing = flag("--smoke-test") || flag("--ublock-selftest");
+        let testing = flag("--smoke-test") || flag("--ublock-selftest") || flag("--canard-selftest");
         let app = gtk_application_new(c(APP_ID).as_ptr(), 4 | if testing { 32 } else { 0 });
         on(app, "activate", activate as *const (), 0);
         on(app, "open", open as *const (), 0);
@@ -233,6 +235,8 @@ fn start(app: P) {
         downloads: Vec::new(),
         blocking: blocking::State::new(&paths),
         paths,
+        sleep: Default::default(),
+        instant: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));
@@ -251,6 +255,9 @@ fn start(app: P) {
             if flag("--smoke-test") {
                 smoke::run();
             }
+            if flag("--canard-selftest") {
+                crate::shared::enginetest::start(b);
+            }
             if flag("--ublock-selftest") {
                 crate::shared::selftest::start(b);
             }
@@ -262,7 +269,10 @@ fn start(app: P) {
 fn every_minute() {
     after(60.0, || {
         with(|b| {
-            actions::sleep_idle(b);
+            sleep::idle(b);
+            if sleep::limit(b).is_some() {
+                sleep::look(b);
+            }
             blocking::ask(b, |sh, s| sh.tick(s));
             weather::tick(b);
         });

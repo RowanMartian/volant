@@ -40,12 +40,14 @@ pub enum Kind {
     Update,
     ShowSidebar,
     Shield,
+    /// A waking tab's picture.
+    Cover,
 }
 
 impl Kind {
     fn from(v: u32) -> Self {
         use Kind::*;
-        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield]
+        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover]
             .get(v as usize)
             .copied()
             .unwrap_or(None)
@@ -109,6 +111,14 @@ define_class!(
                 return;
             }
             actions::hit(k, d, Click::Primary);
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            if Kind::from(self.ivars().kind.get()) == Kind::Cover {
+                return actions::hit(Kind::Cover, 0, Click::Primary);
+            }
+            unsafe { msg_send![super(self), scrollWheel: e] }
         }
 
         #[unsafe(method(otherMouseUp:))]

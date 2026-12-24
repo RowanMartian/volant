@@ -1,9 +1,12 @@
 //! What Volant is on any system: its pages, weather, icons, suggestions and colours.
 
+pub mod enginetest;
 pub mod favicons;
 pub mod files;
+pub mod instant;
 pub mod pages;
 pub mod palette;
 pub mod selftest;
+pub mod sleep;
 pub mod suggest;
 pub mod weather;

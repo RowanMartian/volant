@@ -37,7 +37,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 </head>
 <body>
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
-<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832 };</script>
+<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832 };</script>
 <script src="volant://app/volant.js"></script>
 
 <div class="wrap">
@@ -51,10 +51,16 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <div class="seg" data-key="appearance"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
     <div class="row"><div class="tx"><b>Reopen tabs at launch</b><small>Pick up where you left off</small></div>
       <label class="switch"><input type="checkbox" id="restore"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Sleep background tabs</b><small>Frees memory from tabs you haven't looked at in a while. They reload when you return.</small></div>
+    <div class="row"><div class="tx"><b>Sleep background tabs</b><small>Frees memory from tabs you haven't looked at in a while. They come back as you left them.</small></div>
       <label class="select" style="min-width:150px"><select class="field" id="suspend">
         <option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="20">After 20 minutes</option>
         <option value="60">After 1 hour</option><option value="0">Never</option></select></label></div>
+    <div class="row"><div class="tx"><b>Memory limit <span class="powered">Canard</span></b><small id="mem">When pages go over it, the tabs you'd miss least go to sleep.</small></div>
+      <label class="select" style="min-width:150px"><select class="field" id="memory">
+        <option value="auto">Automatic</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="3072">3 GB</option>
+        <option value="4096">4 GB</option><option value="8192">8 GB</option><option value="0">No limit</option></select></label></div>
+    <div class="row"><div class="tx"><b>Instant pages <span class="powered">Canard</span></b><small>Loads a site you open often while you're still typing its address, so it's there when you press Return.</small></div>
+      <label class="switch"><input type="checkbox" id="instant"><i></i></label></div>
     <div class="row"><div class="tx"><b>Speed up pages <span class="powered">Canard</span></b><small>Connects to a link's site as you point at it, and lets pages use scheduling features that keep scrolling smooth.</small></div>
       <label class="switch"><input type="checkbox" id="canard"><i></i></label></div>
   </div>
@@ -111,6 +117,18 @@ $('#canard').onchange = (e) => volant.send('set', 'canard=' + (e.target.checked 
 $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.target.checked ? 1 : 0));
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
+
+$('#instant').checked = S.instant !== false;
+$('#instant').onchange = (e) => volant.send('set', 'instant=' + (e.target.checked ? 1 : 0));
+// Any limit set by hand in the settings file is kept, and shown.
+if (![...$('#memory').options].some((o) => o.value === S.memory_limit)) $('#memory').add(new Option(S.memory_limit + ' MB', S.memory_limit));
+$('#memory').value = S.memory_limit || 'auto';
+$('#memory').onchange = (e) => volant.send('set', 'memory_limit=' + e.target.value);
+const size = (mb) => (mb >= 1000 ? (mb / 1024).toFixed(1).replace('.0', '') + ' GB' : mb + ' MB');
+window.volantMemory = (used, limit, tabs, asleep) => {
+  $('#mem').textContent = `Pages take ${size(used)} now` + (limit ? ` of ${size(limit)}. Over that, the tabs you'd miss least go to sleep.` : '.') + (asleep ? ` ${asleep} of ${tabs} tabs asleep.` : '');
+};
+volant.send('memory');
 
 const BL = V.blocker || {};
 function blockStatus(st) {

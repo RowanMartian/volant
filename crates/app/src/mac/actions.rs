@@ -4,6 +4,7 @@
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
 use super::{find, ns, ui, web, with, Browser};
+use crate::shared::{instant, sleep};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -48,6 +49,7 @@ pub fn hit(kind: Kind, data: u64, click: Click) {
                 open_or_switch(b, "volant://blocker");
             }
         }
+        (Kind::Cover, _) => sleep::uncover(b),
         (Kind::FindPrev, _) => find::step(b, true),
         (Kind::FindNext, _) => find::step(b, false),
         (Kind::FindClose, _) => find::close(b),
@@ -110,11 +112,7 @@ pub fn tab_menu_action(b: &mut Browser, tag: isize) {
     let (id, op) = ((tag as u64) / 8, (tag as u64) % 8);
     match op {
         0 => toggle_pin(b, id),
-        1 => {
-            if let Some(url) = b.tabs.get(id).map(|t| t.url.clone()) {
-                open_tab(b, &url, true);
-            }
-        }
+        1 => sleep::duplicate(b, id),
         2 => close_tab(b, id),
         3 => {
             let others: Vec<TabId> = b.tabs.list.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
@@ -169,8 +167,7 @@ pub fn open_tab(b: &mut Browser, url: &str, front: bool) -> TabId {
     if front || b.tabs.active.is_none() {
         select(b, id);
     } else {
-        let web = web::create(b, id, None);
-        web::load(&web, url);
+        web::open_behind(b, id, url, &[]);
     }
     ui::sync_tabs(b);
     ui::scroll_to_active(b);
@@ -209,27 +206,23 @@ pub fn open_external(b: &mut Browser, url: &str) {
 
 /// Brings a tab to the front, waking it if it was asleep.
 pub fn select(b: &mut Browser, id: TabId) {
-    let Some(tab) = b.tabs.get(id) else { return };
-    let url = tab.url.clone();
+    if b.tabs.get(id).is_none() {
+        return;
+    }
     if let Some(prev) = b.tabs.active.filter(|&p| p != id) {
         if let Some(w) = b.webs.get(&prev) {
             w.web.removeFromSuperview();
         }
     }
-    let web = match b.webs.get(&id) {
-        Some(w) => w.web.clone(),
-        None => {
-            let w = web::create(b, id, None);
-            web::load(&w, &url);
-            w
-        }
-    };
-    if let Some(t) = b.tabs.get_mut(id) {
-        t.asleep = false;
-    }
+    let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
+    let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return };
     b.tabs.select(id, super::now());
     web.setFrame(b.ui.content.bounds());
     b.ui.content.addSubview(&web);
+    sleep::front_changed(b);
+    if let Some(kept) = woken {
+        sleep::cover(b, id, &kept);
+    }
     find::page_changed(b);
     if !command::is_open(b) {
         b.window.makeFirstResponder(Some(&web));
@@ -244,6 +237,7 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
         return;
     }
     let was_front = b.tabs.active == Some(id);
+    sleep::closing(b, id);
     web::release(b, id);
     let next = b.tabs.close(id);
     match next {
@@ -269,9 +263,6 @@ pub fn close_current(b: &mut Browser) {
 
 pub fn reopen_closed(b: &mut Browser) {
     if let Some(id) = b.tabs.reopen(super::now()) {
-        if let Some(t) = b.tabs.get_mut(id) {
-            t.asleep = true;
-        }
         select(b, id);
     }
 }
@@ -291,6 +282,9 @@ pub fn navigate(b: &mut Browser, url: &str) {
         open_tab(b, url, true);
         return;
     };
+    if instant::take(b, url) {
+        return;
+    }
     if let Some(t) = b.tabs.get_mut(id) {
         t.url = url.to_string();
     }
@@ -299,7 +293,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
         select(b, id);
         return;
     };
-    web::load(&web, url);
+    web::load(b, id, url);
     b.window.makeFirstResponder(Some(&web));
     ui::update_row(b, id);
     ui::update_chrome(b);
@@ -452,41 +446,5 @@ pub fn save_session(b: &mut Browser) {
     if b.session_dirty {
         b.tabs.to_session().save(&b.paths.session);
         b.session_dirty = false;
-    }
-}
-
-/// Puts tabs to sleep that have sat in the background past the limit. Tabs
-/// that are playing audio or video are left alone.
-pub fn sleep_idle(b: &mut Browser) {
-    let mins = b.settings.suspend_minutes as u64;
-    for id in b.tabs.sleepy(super::now(), mins * 60) {
-        let Some(w) = b.webs.get(&id) else {
-            if let Some(t) = b.tabs.get_mut(id) {
-                t.asleep = true;
-            }
-            continue;
-        };
-        if unsafe { w.web.isLoading() } {
-            continue;
-        }
-        let block = RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
-            let playing = unsafe { res.as_ref() }
-                .and_then(|o| o.downcast_ref::<objc2_foundation::NSNumber>())
-                .map(|n| n.as_bool())
-                .unwrap_or(false);
-            if !playing {
-                with(move |b| {
-                    if b.tabs.active == Some(id) {
-                        return;
-                    }
-                    web::release(b, id);
-                    if let Some(t) = b.tabs.get_mut(id) {
-                        t.asleep = true;
-                    }
-                    ui::update_row(b, id);
-                });
-            }
-        });
-        unsafe { w.web.evaluateJavaScript_completionHandler(&ns(crate::shared::pages::PLAYING_JS), Some(&block)) };
     }
 }

@@ -2,11 +2,11 @@
 
 use super::ffi::*;
 use super::{actions, blocking, find, later, system, theme, ui, with, Browser, Paths};
-use crate::shared::{files, pages};
+use crate::shared::{files, instant, pages, sleep};
 use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
 use volant_core::omnibox;
-use volant_core::tabs::TabId;
+use volant_core::tabs::{Kept, TabId};
 
 pub struct WebTab {
     pub view: Obj,
@@ -20,6 +20,15 @@ pub struct WebTab {
     sent: String,
     /// The last address put in the history.
     recorded: String,
+    /// Session storage to put back when its page starts: whose, and what.
+    pub storage: Option<(String, String)>,
+}
+
+/// What a page looked like.
+pub struct Picture {
+    pub jpeg: Vec<u8>,
+    /// How big the page was then, in the window's measure.
+    pub size: (u32, u32),
 }
 
 pub struct Download {
@@ -102,9 +111,121 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
         gtk_widget_set_vexpand(view.0, 1);
         gtk_stack_add_child(b.ui.stack, view.0);
         let p = view.0;
-        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new() });
+        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None });
         p
     }
+}
+
+/// Loads an address in a view that isn't in front, laid out as if it were.
+/// `state`: the pages to put behind it (see [`state`]).
+pub fn open_behind(b: &mut Browser, id: TabId, url: &str, state: &[u8]) {
+    let view = create(b, id, None);
+    unsafe {
+        if instant::is_spare(b, id) {
+            webkit_web_view_set_is_muted(view, 1);
+        }
+        // GTK only gives a size to what it shows.
+        let (w, h) = (gtk_widget_get_width(b.ui.stage), gtk_widget_get_height(b.ui.stage));
+        if w > 0 && h > 0 {
+            let mut least = 0;
+            gtk_widget_measure(view, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            gtk_widget_size_allocate(view, &[0, 0, w, h], -1);
+        }
+    }
+    restore(view, state);
+    load(b, id, url);
+}
+
+/// A page made ahead became a tab: it can be heard, and it's been visited.
+pub fn shown(b: &mut Browser, id: TabId) {
+    let Some(w) = b.webs.get_mut(&id) else { return };
+    unsafe { webkit_web_view_set_is_muted(w.view.0, 0) };
+    let url = uri(w);
+    if url.starts_with("http") {
+        w.recorded = url.clone();
+        let title = title(w);
+        b.history.visit(&url, &title, super::now());
+    }
+}
+
+// ---------------------------------------------------------------- sleeping and waking
+
+/// The engine's record of a view's pages: where each was, and what was typed in it.
+pub fn state(w: &WebTab) -> Vec<u8> {
+    unsafe {
+        let state = webkit_web_view_get_session_state(w.view.0);
+        if state.is_null() {
+            return Vec::new();
+        }
+        let bytes = webkit_web_view_session_state_serialize(state);
+        webkit_web_view_session_state_unref(state);
+        let mut len = 0;
+        let data = g_bytes_get_data(bytes, &mut len);
+        let out = if data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data, len).to_vec() };
+        g_bytes_unref(bytes);
+        out
+    }
+}
+
+/// Gives a new view the pages in `state`. (It doesn't load any.)
+fn restore(view: P, state: &[u8]) {
+    if state.is_empty() {
+        return;
+    }
+    unsafe {
+        let bytes = g_bytes_new(state.as_ptr(), state.len());
+        let state = webkit_web_view_session_state_new(bytes);
+        g_bytes_unref(bytes);
+        if !state.is_null() {
+            webkit_web_view_restore_session_state(view, state);
+            webkit_web_view_session_state_unref(state);
+        }
+    }
+}
+
+/// Brings a sleeping tab's page back in its new view, or goes on to `instead`.
+pub fn wake(b: &mut Browser, id: TabId, kept: &Kept, instead: Option<&str>) {
+    let Some(w) = b.webs.get_mut(&id) else { return };
+    // Coming back to it isn't another visit.
+    w.recorded = kept.url.clone();
+    w.storage = (!kept.storage.is_empty()).then(|| (kept.origin.clone(), kept.storage.clone()));
+    let view = w.view.0;
+    restore(view, &kept.state);
+    let item = unsafe { webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view)) };
+    match instead {
+        None if !item.is_null() => unsafe { webkit_web_view_go_to_back_forward_list_item(view, item) },
+        _ => load(b, id, instead.unwrap_or(&kept.url)),
+    }
+}
+
+/// Takes a picture of a view as it looks now.
+pub fn picture(b: &Browser, id: TabId, done: impl FnOnce(Option<Picture>) + 'static) {
+    type Done = Box<dyn FnOnce(Option<Picture>)>;
+    unsafe extern "C" fn taken(view: P, res: P, data: P) {
+        let done = Box::from_raw(data as *mut Done);
+        let mut err = std::ptr::null_mut();
+        let Some(texture) = Obj::take(webkit_web_view_get_snapshot_finish(view, res, &mut err)) else {
+            take_error(err);
+            return done(None);
+        };
+        let size = (gtk_widget_get_width(view).max(0) as u32, gtk_widget_get_height(view).max(0) as u32);
+        let jpeg = Obj::take(gdk_pixbuf_get_from_texture(texture.0)).and_then(|p| jpeg(&p));
+        done(jpeg.map(|jpeg| Picture { jpeg, size }));
+    }
+    let Some(w) = b.webs.get(&id) else { return done(None) };
+    let done: Done = Box::new(done);
+    unsafe { webkit_web_view_get_snapshot(w.view.0, 0, 0, NULL, taken, Box::into_raw(Box::new(done)) as P) };
+}
+
+unsafe fn jpeg(pixbuf: &Obj) -> Option<Vec<u8>> {
+    let (mut data, mut len, mut err) = (std::ptr::null_mut(), 0, std::ptr::null_mut());
+    if gdk_pixbuf_save_to_buffer(pixbuf.0, &mut data, &mut len, c"jpeg".as_ptr(), &mut err, c"quality".as_ptr(), c"80".as_ptr(), NONE) == 0 {
+        take_error(err);
+        return None;
+    }
+    let out = std::slice::from_raw_parts(data, len).to_vec();
+    g_free(data as P);
+    Some(out)
 }
 
 /// Tears down a tab's web view, freeing its memory (closing or sleeping a tab).
@@ -144,6 +265,25 @@ pub fn load_page(b: &mut Browser, id: TabId, html: &str, url: &str) {
     }
 }
 
+pub fn is_loading(w: &WebTab) -> bool {
+    unsafe { webkit_web_view_is_loading(w.view.0) != 0 }
+}
+
+/// Whether it's using the camera, microphone or screen, or can be heard.
+pub fn is_capturing(w: &WebTab) -> bool {
+    let v = w.view.0;
+    unsafe {
+        webkit_web_view_get_camera_capture_state(v) != 0
+            || webkit_web_view_get_microphone_capture_state(v) != 0
+            || webkit_web_view_get_display_capture_state(v) != 0
+            || (webkit_web_view_is_playing_audio(v) != 0 && webkit_web_view_get_is_muted(v) == 0)
+    }
+}
+
+pub fn title(w: &WebTab) -> String {
+    unsafe { text(webkit_web_view_get_title(w.view.0)) }
+}
+
 pub fn uri(w: &WebTab) -> String {
     unsafe { text(webkit_web_view_get_uri(w.view.0)) }
 }
@@ -155,6 +295,15 @@ pub fn eval(w: &WebTab, js: &str) {
 
 /// Runs a script in a tab's page and hands on what it gave, as text.
 pub fn ask(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    ask_in(w, js, NONE, done);
+}
+
+/// [`ask`], beside the page: in Canard's own world, out of the page's reach.
+pub fn ask_beside(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    ask_in(w, js, c"canard".as_ptr(), done);
+}
+
+fn ask_in(w: &WebTab, js: &str, world: Str, done: impl FnOnce(Option<String>) + 'static) {
     type Done = Box<dyn FnOnce(Option<String>)>;
     unsafe extern "C" fn ready(view: P, res: P, data: P) {
         let done = Box::from_raw(data as *mut Done);
@@ -167,7 +316,7 @@ pub fn ask(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
     }
     let done: Done = Box::new(done);
     let data = Box::into_raw(Box::new(done)) as P;
-    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, NONE, NONE, NULL, Some(ready), data) };
+    unsafe { webkit_web_view_evaluate_javascript(w.view.0, c(js).as_ptr(), -1, world, NONE, NULL, Some(ready), data) };
 }
 
 pub fn reload(w: &WebTab) {
@@ -264,6 +413,11 @@ unsafe extern "C" fn decide(_view: P, decision: P, kind: c_int, data: P) -> c_in
             let headers = webkit_uri_response_get_http_headers(r);
             let attachment = !headers.is_null() && text(soup_message_headers_get_one(headers, c"Content-Disposition".as_ptr())).trim_start().to_ascii_lowercase().starts_with("attachment");
             let main = webkit_response_policy_decision_is_main_frame_main_resource(decision) != 0;
+            // A page made ahead that turns out to be a file or an error: left for a real tab.
+            if main && (attachment || webkit_uri_response_get_status_code(r) >= 400) && super::try_with(|b| instant::spoil(b, id_of(data))).unwrap_or(false) {
+                webkit_policy_decision_ignore(decision);
+                return 1;
+            }
             if webkit_response_policy_decision_is_mime_type_supported(decision) == 0 || (attachment && main) {
                 webkit_policy_decision_download(decision);
                 return 1;
@@ -309,7 +463,7 @@ fn navigate(b: &mut Browser, id: TabId, go: &Go) -> bool {
     }
     // mailto:, tel:, zoommtg:, and other app links go to the app that handles them.
     if !matches!(go.scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "javascript" | "") {
-        if go.gesture {
+        if go.gesture && !instant::is_spare(b, id) {
             system::open_with_desktop(&go.url);
         }
         return false;
@@ -326,8 +480,15 @@ unsafe extern "C" fn load_changed(view: P, event: c_int, data: P) {
                 blocking::prepare(b, id, &url);
             }
         });
+    } else if event == 3 {
+        for_tab(data, |b, _| sleep::look_soon(b));
     } else if event == 2 {
         paint_background(view);
+        for_tab(data, |b, id| {
+            if let Some(w) = b.webs.get_mut(&id) {
+                w.storage = None;
+            }
+        });
         // It's this page now: the buttons may mean something else.
         for_tab(data, |b, id| {
             if b.tabs.active == Some(id) {
@@ -345,6 +506,9 @@ unsafe extern "C" fn load_failed(_view: P, _event: c_int, failing: Str, err: *co
         return 1;
     }
     let id = id_of(data);
+    if super::try_with(|b| instant::spoil(b, id)).unwrap_or(false) {
+        return 1;
+    }
     later(move || {
         with(move |b| {
             if let Some(t) = b.tabs.get_mut(id) {
@@ -365,18 +529,25 @@ unsafe extern "C" fn process_ended(view: P, _why: c_int, _: P) {
 }
 
 /// target=_blank links and window.open(): a new tab, in front.
-unsafe extern "C" fn create_popup(view: P, action: P, _: P) -> P {
+unsafe extern "C" fn create_popup(view: P, action: P, data: P) -> P {
+    if super::try_with(|b| instant::spoil(b, id_of(data))).unwrap_or(true) {
+        return NULL;
+    }
     let url = text(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)));
     let background = webkit_navigation_action_get_mouse_button(action) == 2;
     super::try_with(|b| actions::adopt_popup(b, view, &url, !background)).unwrap_or(NULL)
 }
 
 unsafe extern "C" fn close(_view: P, data: P) {
-    for_tab(data, |b, id| actions::close_tab(b, id));
+    for_tab(data, |b, id| if !instant::spoil(b, id) { actions::close_tab(b, id) });
 }
 
 /// A page wants the camera, your location, and so on: ask.
-unsafe extern "C" fn permission(view: P, request: P, _: P) -> c_int {
+unsafe extern "C" fn permission(view: P, request: P, data: P) -> c_int {
+    if super::try_with(|b| instant::spoil(b, id_of(data))).unwrap_or(false) {
+        webkit_permission_request_deny(request);
+        return 1;
+    }
     let what = match text(g_type_name_from_instance(request)).as_str() {
         "WebKitUserMediaPermissionRequest" => "use your camera or microphone",
         "WebKitGeolocationPermissionRequest" => "know where you are",
@@ -408,6 +579,10 @@ unsafe extern "C" fn leave_fullscreen(_view: P, _: P) -> c_int {
 
 unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
     for_tab(data, |b, id| {
+        // Not a tab (yet): nothing to show, and it's not been visited.
+        if instant::is_spare(b, id) {
+            return;
+        }
         let w = b.webs.get_mut(&id).expect("checked");
         let url = uri(w);
         if url.is_empty() || url == "about:blank" || url.starts_with("volant://error") || url.starts_with("volant://reader") {
@@ -433,7 +608,10 @@ unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
 
 unsafe extern "C" fn title_changed(_view: P, _: P, data: P) {
     for_tab(data, |b, id| {
-        let title = unsafe { text(webkit_web_view_get_title(b.webs[&id].view.0)) };
+        if instant::is_spare(b, id) {
+            return;
+        }
+        let title = title(&b.webs[&id]);
         if let Some(tab) = b.tabs.get_mut(id) {
             if !title.is_empty() {
                 tab.title = title.clone();

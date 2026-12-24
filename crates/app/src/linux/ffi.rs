@@ -43,6 +43,7 @@ extern "C" {
     pub fn g_timeout_add_full(priority: c_int, ms: c_uint, f: unsafe extern "C" fn(P) -> c_int, data: P, destroy: Option<unsafe extern "C" fn(P)>) -> c_uint;
     pub fn g_bytes_new(data: *const u8, len: usize) -> P;
     pub fn g_bytes_unref(b: P);
+    pub fn g_bytes_get_data(b: P, len: *mut usize) -> *const u8;
     pub fn g_variant_new_string(s: Str) -> P;
     pub fn g_variant_new_tuple(children: *const P, n: usize) -> P;
     pub fn g_variant_get_child_value(v: P, i: usize) -> P;
@@ -182,6 +183,15 @@ extern "C" {
     pub fn gdk_display_get_default() -> P;
     pub fn gdk_keyval_to_lower(k: c_uint) -> c_uint;
     pub fn gdk_clipboard_set_text(c: P, text: Str);
+    pub fn gdk_pixbuf_get_from_texture(t: P) -> P;
+    pub fn gtk_picture_new() -> P;
+    pub fn gtk_picture_set_paintable(p: P, paintable: P);
+    pub fn gtk_picture_set_content_fit(p: P, fit: c_int);
+    pub fn gtk_picture_set_can_shrink(p: P, on: c_int);
+    pub fn gtk_widget_get_height(w: P) -> c_int;
+    pub fn gtk_widget_measure(w: P, way: c_int, size: c_int, min: *mut c_int, natural: *mut c_int, a: *mut c_int, b: *mut c_int);
+    pub fn gtk_widget_size_allocate(w: P, at: *const [c_int; 4], baseline: c_int);
+    pub fn gtk_event_controller_scroll_new(flags: c_uint) -> P;
     pub fn gdk_texture_new_from_bytes(bytes: P, err: *mut *mut GError) -> P;
 
     pub fn cairo_scale(c: P, x: c_double, y: c_double);
@@ -223,6 +233,22 @@ extern "C" {
     pub fn webkit_web_view_set_settings(v: P, s: P);
     pub fn webkit_web_view_set_background_color(v: P, c: *const Color);
     pub fn webkit_web_view_get_find_controller(v: P) -> P;
+    pub fn webkit_web_view_get_session_state(v: P) -> P;
+    pub fn webkit_web_view_restore_session_state(v: P, s: P);
+    pub fn webkit_web_view_session_state_new(bytes: P) -> P;
+    pub fn webkit_web_view_session_state_serialize(s: P) -> P;
+    pub fn webkit_web_view_session_state_unref(s: P);
+    pub fn webkit_web_view_get_back_forward_list(v: P) -> P;
+    pub fn webkit_back_forward_list_get_current_item(l: P) -> P;
+    pub fn webkit_web_view_go_to_back_forward_list_item(v: P, item: P);
+    pub fn webkit_web_view_get_snapshot(v: P, region: c_int, options: c_int, cancel: P, done: Ready, data: P);
+    pub fn webkit_web_view_get_snapshot_finish(v: P, res: P, err: *mut *mut GError) -> P;
+    pub fn webkit_web_view_set_is_muted(v: P, muted: c_int);
+    pub fn webkit_web_view_is_playing_audio(v: P) -> c_int;
+    pub fn webkit_web_view_get_is_muted(v: P) -> c_int;
+    pub fn webkit_web_view_get_camera_capture_state(v: P) -> c_int;
+    pub fn webkit_web_view_get_microphone_capture_state(v: P) -> c_int;
+    pub fn webkit_web_view_get_display_capture_state(v: P) -> c_int;
     pub fn webkit_web_view_get_inspector(v: P) -> P;
     pub fn webkit_web_view_evaluate_javascript(v: P, js: Str, len: isize, world: Str, source: Str, cancel: P, done: Option<Ready>, data: P);
     pub fn webkit_web_view_evaluate_javascript_finish(v: P, res: P, err: *mut *mut GError) -> P;
@@ -293,12 +319,18 @@ extern "C" {
     pub fn webkit_response_policy_decision_is_mime_type_supported(d: P) -> c_int;
     pub fn webkit_response_policy_decision_is_main_frame_main_resource(d: P) -> c_int;
     pub fn webkit_uri_response_get_uri(r: P) -> Str;
+    pub fn webkit_uri_response_get_status_code(r: P) -> c_uint;
     pub fn webkit_uri_response_get_http_headers(r: P) -> P;
     pub fn webkit_permission_request_allow(r: P);
     pub fn webkit_permission_request_deny(r: P);
 
     pub fn webkit_download_set_destination(d: P, path: Str);
     pub fn webkit_download_get_estimated_progress(d: P) -> c_double;
+}
+
+#[link(name = "gdk_pixbuf-2.0")]
+extern "C" {
+    pub fn gdk_pixbuf_save_to_buffer(p: P, out: *mut *mut u8, len: *mut usize, kind: Str, err: *mut *mut GError, ...) -> c_int;
 }
 
 // libsoup: the system's HTTP client

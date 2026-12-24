@@ -226,6 +226,11 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
     w.host = host;
     w.prepared = url.to_string();
     let (view, ucm) = (w.view.0, w.ucm.0);
+    let storage = w.storage.as_ref().filter(|(origin, _)| site_of(&format!("{origin}/")) == w.host).map(|(origin, kept)| canard::Script {
+        source: canard::sleep::storage_js(origin, kept),
+        world: World::Own,
+        frames: false,
+    });
     set_lists(b, ucm, page.rules);
     unsafe {
         // Volant's own pages can talk to it; nothing else has anything to talk to.
@@ -234,7 +239,7 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
             webkit_user_content_manager_register_script_message_handler(ucm, c"volant".as_ptr(), NONE);
         }
         webkit_user_content_manager_remove_all_scripts(ucm);
-        for s in &page.scripts {
+        for s in page.scripts.iter().chain(&storage) {
             let (src, frames) = (c(&s.source), !s.frames as c_int);
             let script = match s.world {
                 World::Page => webkit_user_script_new(src.as_ptr(), frames, 0, NULL, NULL),

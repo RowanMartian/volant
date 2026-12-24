@@ -176,11 +176,19 @@ pub fn site_on(b: &Browser, host: &str) -> bool {
 
 /// Called just before a page loads in a tab: gives it what Canard says pages at
 /// `host` get. Returns whether the page's scripts may run.
-pub fn prepare(b: &Browser, ucc: &WKUserContentController, host: &str) -> bool {
+pub fn prepare(b: &Browser, w: &super::web::WebTab, host: &str) -> bool {
+    let ucc = &w.ucc;
     let page = canard::page(&b.settings, &b.blocking.shield, host);
     set_lists(b, ucc, page.rules);
     unsafe { ucc.removeAllUserScripts() };
-    for s in &page.scripts {
+    // What a waking tab's page had in its session storage goes back first.
+    let theirs = |origin: &str| volant_core::http::Url::parse(&format!("{origin}/")).is_some_and(|u| u.host.eq_ignore_ascii_case(host));
+    let storage = w.storage.as_ref().filter(|(origin, _)| theirs(origin)).map(|(origin, kept)| canard::Script {
+        source: canard::sleep::storage_js(origin, kept),
+        world: World::Own,
+        frames: false,
+    });
+    for s in page.scripts.iter().chain(&storage) {
         let world = match s.world {
             World::Page => unsafe { WKContentWorld::pageWorld(b.mtm) },
             World::Own => unsafe { WKContentWorld::defaultClientWorld(b.mtm) },

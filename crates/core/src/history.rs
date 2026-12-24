@@ -454,6 +454,38 @@ impl History {
         out.into_iter().map(|(_, j)| &self.pages[ix.page[j as usize] as usize]).collect()
     }
 
+    /// The page an address being typed is all but certain to end up at: one
+    /// that's been opened often and lately, with nothing close to rival it.
+    pub fn sure(&self, typed: &str, now: u64) -> Option<&Page> {
+        let t = fuzzy::fold(typed.trim());
+        let t = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(&t);
+        let t = t.strip_prefix("www.").unwrap_or(t);
+        if t.len() < 2 || t.contains(' ') {
+            return None;
+        }
+        self.warm(now);
+        let guard = self.index.borrow();
+        let ix = guard.as_ref().expect("index");
+        let mut best: Option<&Page> = None;
+        let (mut best_score, mut all) = (0, 0);
+        let mut rival: HashMap<&str, u32> = HashMap::new();
+        for j in (0..ix.span.len()).filter(|&j| !ix.search[j] && ix.addr_len[j] as usize >= t.len() && ix.hay(j).starts_with(t)) {
+            let p = &self.pages[ix.page[j] as usize];
+            let score = p.frecency(now);
+            all += score;
+            let site = rival.entry(omnibox::host(&p.url)).or_default();
+            *site = (*site).max(score);
+            if score > best_score {
+                (best, best_score) = (Some(p), score);
+            }
+        }
+        let best = best?;
+        let host = omnibox::host(&best.url);
+        let other = rival.iter().filter(|(h, _)| **h != host).map(|(_, s)| *s).max().unwrap_or(0);
+        let lately = now.saturating_sub(best.last) < 14 * 86_400;
+        (best.visits >= 4 && lately && best_score >= other * 2 && best_score * 5 >= all * 2).then_some(best)
+    }
+
     /// Inline completion: typing `git` offers `github.com`.
     pub fn complete(&self, typed: &str, now: u64) -> Option<String> {
         let t = fuzzy::fold(typed.trim());
@@ -586,5 +618,29 @@ mod tests {
         assert_eq!(h.complete("alp", now).as_deref(), Some("alpine.org"));
         h.cool();
         assert_eq!(h.query("alpine", 5, now)[0].url, "https://alpine.org/");
+    }
+
+    #[test]
+    fn sure_only_of_a_clear_favourite() {
+        let now = 1_000_000_000;
+        let mut h = History::ephemeral();
+        for _ in 0..8 {
+            h.visit("https://www.github.com/", "GitHub", now);
+        }
+        h.visit("https://github.com/me/repo", "repo", now);
+        h.visit("https://gitlab.com/", "GitLab", now);
+        let sure = |h: &History, t: &str, now: u64| h.sure(t, now).map(|p| p.url.clone());
+        assert_eq!(sure(&h, "gi", now).as_deref(), Some("https://www.github.com/"));
+        assert_eq!(sure(&h, "https://www.git", now).as_deref(), Some("https://www.github.com/"));
+        assert_eq!(sure(&h, "g", now), None, "one letter says too little");
+        assert_eq!(sure(&h, "gitl", now), None, "been there once");
+        assert_eq!(sure(&h, "git hub", now), None, "a search");
+        assert_eq!(sure(&h, "gi", now + 40 * 86_400), None, "a while ago");
+        for _ in 0..8 {
+            h.visit("https://gitlab.com/", "GitLab", now);
+        }
+        h.cool();
+        assert_eq!(sure(&h, "git", now), None, "could be either");
+        assert_eq!(sure(&h, "gith", now).as_deref(), Some("https://www.github.com/"));
     }
 }

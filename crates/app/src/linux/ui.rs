@@ -6,10 +6,11 @@ use super::ffi::*;
 use super::icons::{self, Icon};
 use super::{actions, blocking, later, system, web, with, Browser};
 use crate::shared::palette::{tile, TILE_COLORS};
+use crate::shared::sleep;
 use crate::shared::suggest::{self, tab_title, Mark};
 use std::ffi::{c_double, c_int};
 use volant_core::omnibox;
-use volant_core::tabs::TabId;
+use volant_core::tabs::{Kept, TabId};
 
 const SIDEBAR_W: i32 = 252;
 const START: c_int = 1;
@@ -32,6 +33,8 @@ pub struct Ui {
     /// The page's place, with the find bar and questions over it.
     pub stage: P,
     pub stack: P,
+    /// A waking tab's picture, over its page until that's back.
+    cover: P,
     progress: P,
     back: P,
     forward: P,
@@ -328,6 +331,19 @@ impl Ui {
             gtk_box_append(right, stage);
             let stack = gtk_stack_new();
             gtk_overlay_set_child(stage, stack);
+            let cover = gtk_picture_new();
+            gtk_picture_set_can_shrink(cover, 1);
+            gtk_picture_set_content_fit(cover, 0);
+            // Whatever's done to it is meant for the page: that's shown then.
+            let click = gtk_gesture_click_new();
+            gtk_gesture_single_set_button(click, 0);
+            on(click, "pressed", cover_pressed as *const (), 0);
+            gtk_widget_add_controller(cover, click);
+            let wheel = gtk_event_controller_scroll_new(3);
+            on(wheel, "scroll", cover_scrolled as *const (), 0);
+            gtk_widget_add_controller(cover, wheel);
+            show(cover, false);
+            gtk_overlay_add_overlay(stage, cover);
             let progress = gtk_box_new(0, 0);
             class(progress, "loadbar");
             gtk_widget_set_halign(progress, START);
@@ -359,6 +375,7 @@ impl Ui {
                 strip,
                 stage,
                 stack,
+                cover,
                 progress,
                 back,
                 forward,
@@ -575,9 +592,7 @@ unsafe extern "C" fn tab_chosen(_: P, data: P) {
             let url = b.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
             match op {
                 0 => actions::toggle_pin(b, id),
-                1 => {
-                    actions::open_tab(b, &url, true);
-                }
+                1 => sleep::duplicate(b, id),
                 2 => actions::close_tab(b, id),
                 3 => {
                     let others: Vec<TabId> = b.tabs.list.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
@@ -632,6 +647,40 @@ pub fn update_chrome(b: &Browser) {
         let title = b.tabs.active_tab().map_or("Volant".into(), tab_title);
         gtk_window_set_title(ui.window, c(&title).as_ptr());
     }
+}
+
+/// Shows a tab's picture over the page, if the page is still that size.
+pub fn cover(b: &Browser, kept: &Kept) -> bool {
+    unsafe {
+        let size = (gtk_widget_get_width(b.ui.stage).max(0) as u32, gtk_widget_get_height(b.ui.stage).max(0) as u32);
+        if size != kept.size {
+            return false;
+        }
+        let bytes = g_bytes_new(kept.picture.as_ptr(), kept.picture.len());
+        let mut err = std::ptr::null_mut();
+        let picture = Obj::take(gdk_texture_new_from_bytes(bytes, &mut err));
+        g_bytes_unref(bytes);
+        let Some(picture) = picture else {
+            take_error(err);
+            return false;
+        };
+        gtk_picture_set_paintable(b.ui.cover, picture.0);
+        show(b.ui.cover, true);
+        true
+    }
+}
+
+pub fn uncover(b: &Browser) {
+    show(b.ui.cover, false);
+    unsafe { gtk_picture_set_paintable(b.ui.cover, NULL) };
+}
+
+unsafe extern "C" fn cover_pressed(_: P, _: c_int, _: c_double, _: c_double, _: P) {
+    super::later(|| super::with(sleep::uncover));
+}
+unsafe extern "C" fn cover_scrolled(_: P, _: c_double, _: c_double, _: P) -> c_int {
+    super::later(|| super::with(sleep::uncover));
+    0
 }
 
 pub fn update_progress(b: &Browser) {

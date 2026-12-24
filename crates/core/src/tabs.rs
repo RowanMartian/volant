@@ -6,6 +6,34 @@ use crate::store::{SavedTab, Session};
 
 pub type TabId = u64;
 
+/// What a tab was like when its web view was let go, to bring it back as it was.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The engine's own record of it: the pages behind and ahead of it, how far
+    /// each was scrolled and what was typed into it (never passwords).
+    pub state: Vec<u8>,
+    /// The page it was on.
+    pub url: String,
+    /// How far down it was scrolled.
+    pub scroll: u32,
+    /// The page's session storage (which goes with the view), and whose it is.
+    pub storage: String,
+    pub origin: String,
+    /// What it looked like (a JPEG), and how big it was then.
+    pub picture: Vec<u8>,
+    pub size: (u32, u32),
+}
+
+impl std::fmt::Debug for Kept {
+    /// Not what's in it: that's the person's.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Kept({} + {} + {} bytes)", self.state.len(), self.storage.len(), self.picture.len())
+    }
+}
+
+/// Sleeping tabs that keep their picture. The rest just wait for their page.
+pub const PICTURES: usize = 24;
+
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub id: TabId,
@@ -14,15 +42,17 @@ pub struct Tab {
     pub pinned: bool,
     /// When this tab was last in front (seconds).
     pub last_active: u64,
-    /// Asleep: its web view has been released and it reloads when selected.
+    /// Asleep: its web view has been released, and comes back when it's selected.
     pub asleep: bool,
+    /// What to bring back then.
+    pub kept: Option<Box<Kept>>,
 }
 
 #[derive(Default)]
 pub struct Tabs {
     pub list: Vec<Tab>,
     pub active: Option<TabId>,
-    closed: Vec<(SavedTab, usize)>,
+    closed: Vec<(SavedTab, usize, Option<Box<Kept>>)>,
     next_id: TabId,
     /// Background tabs opened in a row from the same tab, so the next one goes after them.
     run: Option<(TabId, usize)>,
@@ -61,11 +91,43 @@ impl Tabs {
         self.list.iter().filter(|t| t.pinned).count()
     }
 
-    /// Opens a tab. New tabs go right after the current one (or after the pinned tabs).
-    pub fn open(&mut self, url: &str, title: &str, pinned: bool, next_to_active: bool, now: u64) -> TabId {
+    /// A number no tab has or will have, for a view that isn't one (yet).
+    pub fn reserve(&mut self) -> TabId {
         let id = self.next_id.max(1);
         self.next_id = id + 1;
-        let tab = Tab { id, url: url.into(), title: title.into(), pinned, last_active: now, asleep: false };
+        id
+    }
+
+    /// The tab `from` goes by the number `to` from now on.
+    pub fn renumber(&mut self, from: TabId, to: TabId) {
+        if let Some(t) = self.get_mut(from) {
+            t.id = to;
+        }
+        if self.active == Some(from) {
+            self.active = Some(to);
+        }
+        self.run = None;
+    }
+
+    /// Notes that a tab's view is gone, and what it was like.
+    pub fn slept(&mut self, id: TabId, kept: Kept) {
+        if let Some(t) = self.get_mut(id) {
+            t.asleep = true;
+            t.kept = Some(Box::new(kept));
+        }
+        let mut pictured: Vec<(u64, TabId)> = self.list.iter().filter(|t| t.kept.as_ref().is_some_and(|k| !k.picture.is_empty())).map(|t| (t.last_active, t.id)).collect();
+        pictured.sort_unstable();
+        for (_, id) in pictured.iter().rev().skip(PICTURES) {
+            if let Some(k) = self.get_mut(*id).and_then(|t| t.kept.as_mut()) {
+                k.picture = Vec::new();
+            }
+        }
+    }
+
+    /// Opens a tab. New tabs go right after the current one (or after the pinned tabs).
+    pub fn open(&mut self, url: &str, title: &str, pinned: bool, next_to_active: bool, now: u64) -> TabId {
+        let id = self.reserve();
+        let tab = Tab { id, url: url.into(), title: title.into(), pinned, last_active: now, asleep: false, kept: None };
         let at = if pinned {
             self.pinned_count()
         } else if next_to_active {
@@ -102,8 +164,11 @@ impl Tabs {
     /// Closes a tab and returns which tab should be in front next.
     pub fn close(&mut self, id: TabId) -> Option<TabId> {
         let i = self.index(id)?;
-        let t = self.list.remove(i);
-        self.closed.push((SavedTab { url: t.url, title: t.title, pinned: t.pinned }, i));
+        let mut t = self.list.remove(i);
+        if let Some(k) = t.kept.as_mut() {
+            k.picture = Vec::new();
+        }
+        self.closed.push((SavedTab { url: t.url, title: t.title, pinned: t.pinned }, i, t.kept));
         if self.closed.len() > 50 {
             self.closed.remove(0);
         }
@@ -114,12 +179,15 @@ impl Tabs {
         self.active
     }
 
-    /// Brings back the most recently closed tab (⇧⌘T).
+    /// Brings back the most recently closed tab (⇧⌘T), asleep if there's
+    /// something to wake it to.
     pub fn reopen(&mut self, now: u64) -> Option<TabId> {
-        let (s, at) = self.closed.pop()?;
+        let (s, at, kept) = self.closed.pop()?;
         let id = self.open(&s.url, &s.title, s.pinned, false, now);
         let cur = self.index(id)?;
-        let t = self.list.remove(cur);
+        let mut t = self.list.remove(cur);
+        t.asleep = true;
+        t.kept = kept;
         let at = at.min(self.list.len());
         self.list.insert(at, t);
         self.select(id, now);
@@ -211,5 +279,43 @@ mod tests {
         t.select(b, 1000);
         assert_eq!(t.sleepy(1000, 600), vec![a]);
         assert!(t.sleepy(1000, 0).is_empty());
+    }
+
+    fn kept(url: &str) -> Kept {
+        Kept { state: vec![1], url: url.into(), picture: vec![2], ..Kept::default() }
+    }
+
+    #[test]
+    fn a_closed_tab_comes_back_as_it_was() {
+        let mut t = Tabs::new();
+        t.open("a", "", false, false, 0);
+        let b = t.open("b", "", false, false, 0);
+        t.get_mut(b).unwrap().kept = Some(Box::new(kept("b")));
+        t.close(b);
+        let b = t.reopen(1).and_then(|id| t.get(id)).unwrap();
+        let k = b.kept.as_ref().unwrap();
+        assert!(b.asleep && k.state == [1] && k.picture.is_empty(), "with its history, without its picture");
+    }
+
+    #[test]
+    fn only_the_latest_sleepers_keep_pictures() {
+        let mut t = Tabs::new();
+        let ids: Vec<TabId> = (0..PICTURES as u64 + 3).map(|n| t.open("x", "", false, false, n)).collect();
+        ids.iter().for_each(|&id| t.slept(id, kept("x")));
+        let pictured = |id: TabId| !t.get(id).unwrap().kept.as_ref().unwrap().picture.is_empty();
+        assert!(ids[..3].iter().all(|&id| !pictured(id)) && ids[3..].iter().all(|&id| pictured(id)));
+    }
+
+    #[test]
+    fn a_reserved_number_becomes_a_tabs() {
+        let mut t = Tabs::new();
+        let a = t.open("a", "", false, false, 0);
+        t.select(a, 0);
+        let spare = t.reserve();
+        let b = t.open("b", "", false, false, 0);
+        assert!(spare != a && spare != b && t.get(spare).is_none());
+        t.renumber(a, spare);
+        assert_eq!((t.active, t.get(a).is_none()), (Some(spare), true));
+        assert_eq!(t.active_tab().unwrap().url, "a");
     }
 }
