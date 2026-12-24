@@ -212,7 +212,12 @@ unsafe extern "C" fn open(app: P, files: *const P, n: c_int, _hint: Str, _: P) {
         with(|b| {
             b.tabs.leave_private();
             for url in PENDING_URLS.with(|p| std::mem::take(&mut *p.borrow_mut())) {
-                actions::open_tab(b, &url, true);
+                // (The desktop's menu for the app asks for one this way.)
+                if url.starts_with("volant://private") {
+                    crate::shared::spaces::private(b);
+                } else {
+                    actions::open_tab(b, &url, true);
+                }
             }
         })
     });

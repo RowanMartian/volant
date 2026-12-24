@@ -1,6 +1,6 @@
 # Volant
 
-A native browser in Rust for macOS and Linux. The window is made of the system's own parts (AppKit, or GTK), pages are
+A native browser in Rust for macOS and Linux. The window is made of the system's own parts (AppKit, or GTK and libadwaita), pages are
 drawn by **Canard**, an engine built on the one the system already has (WebKit, or WebKitGTK), which makes it load less,
 start sooner and use less memory. Ad and tracker blocking is built in, powered by uBlock Origin's filter lists.
 
@@ -61,8 +61,13 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   SHA-256 GitHub publishes for the asset, unpacks it in Rust, then re-runs its own binary as `--finish-update` to swap
   the bundle after quit and relaunch with the session. No `ditto`, `codesign` or shell.
 
-**volant on Linux** (no crates: `ffi.rs` is hand-written bindings to GTK 4, WebKitGTK 6.0, libsoup and cairo)
-- The same layout in GTK widgets, its own icons drawn with cairo, light and dark from the desktop's portal.
+**volant on Linux** (no crates: `ffi.rs` is hand-written bindings to GTK 4, libadwaita, WebKitGTK 6.0, libsoup and cairo)
+- A GNOME app through and through: the same layout as on the Mac, made of libadwaita's widgets (split view, header bars,
+  preference rows, toasts, dialogs), with GNOME's icons, fonts, accent colour, and light or dark as the desktop has it.
+- Volant's own pages (new tab, settings, history, bookmarks, passwords, import, blocker, welcome, errors) are GTK widgets
+  as well (`src/linux/pages`), not HTML. Each is still a page in its tab: Back, sleep and sessions work as anywhere.
+  Reader is HTML, being a web page's text, in the desktop's colours.
+- In a narrow window the sidebar slides over the page.
 - Pages run in WebKitGTK's sandbox. Video, sound and codecs are GStreamer's, as installed on the system.
 - Updates come by installing a newer bundle; Volant doesn't replace itself on Linux.
 
@@ -161,13 +166,14 @@ This builds a universal release binary (`lto = "fat"`, `codegen-units = 1`, `pan
 `dist/Volant.app`, `Volant.dmg` (`hdiutil`) and `Volant-mac.zip` (`volant-tools zip`, then checked with Apple's
 `ditto` and `codesign`).
 
-On Linux, with WebKitGTK's headers (`libwebkitgtk-6.0-dev` on Debian and Ubuntu, `webkitgtk6.0-devel` on Fedora):
+On Linux, with the headers of WebKitGTK and libadwaita (`libwebkitgtk-6.0-dev libadwaita-1-dev` on Debian and Ubuntu,
+`webkitgtk6.0-devel libadwaita-devel` on Fedora):
 
 ```bash
 bash scripts/bundle-linux.sh
 ```
 
-This writes `dist/Volant-linux-<machine>.tar.gz`: the program, its icon and desktop entry, and `install.sh`.
+This writes `dist/Volant-linux-<machine>.tar.gz`: the program, its icons, desktop entry and app description, and `install.sh`.
 
 ```bash
 cargo test -p volant-core -p canard -p volant-tools
@@ -214,6 +220,6 @@ xattr -cr /Applications/Volant.app
 
 Data lives in `~/Library/Application Support/Volant` as plain text.
 
-**Linux.** Needs WebKitGTK 6.0 (Debian 13, Ubuntu 24.04, Fedora 39, or anything newer). Unpack the bundle and run
+**Linux.** Needs WebKitGTK 6.0 and libadwaita 1.5 (Debian 13, Ubuntu 24.04, Fedora 40, or anything newer). Unpack the bundle and run
 `./install.sh`: it installs for you alone, in `~/.local`, and `./install.sh --remove` takes it away. Data lives in
 `~/.local/share/volant`.

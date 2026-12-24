@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.volant.Volant</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Volant</name>
+  <summary>A featherweight web browser</summary>
+  <developer id="io.github.rowanmartian"><name>The Volant project</name></developer>
+  <description>
+    <p>A web browser made for GNOME, with its tabs, address and buttons in one sidebar and the page beside it. Pages are drawn by the WebKitGTK your system already has.</p>
+    <ul>
+      <li>Ads and trackers blocked with uBlock Origin’s filter lists</li>
+      <li>Tabs that sleep to save memory, and come back as you left them</li>
+      <li>Spaces with sign-ins of their own, and private tabs</li>
+      <li>Passwords kept in your keyring</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">app.volant.Volant.desktop</launchable>
+  <url type="homepage">https://rowanmartian.github.io/volant/</url>
+  <url type="bugtracker">https://github.com/RowanMartian/volant/issues</url>
+  <url type="vcs-browser">https://github.com/RowanMartian/volant</url>
+  <requires><display_length compare="ge">360</display_length></requires>
+  <supports><control>pointing</control><control>keyboard</control><control>touch</control></supports>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-24"/></releases>
+</component>

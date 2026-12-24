@@ -6,7 +6,17 @@ Comment=A featherweight web browser
 Exec=volant %U
 Icon=app.volant.Volant
 Terminal=false
-Categories=Network;WebBrowser;
+Categories=GNOME;GTK;Network;WebBrowser;
+Keywords=web;browser;internet;www;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupNotify=true
 StartupWMClass=app.volant.Volant
+Actions=new-tab;new-private-tab;
+
+[Desktop Action new-tab]
+Name=New Tab
+Exec=volant volant://newtab
+
+[Desktop Action new-private-tab]
+Name=New Private Tab
+Exec=volant volant://private

@@ -166,7 +166,7 @@ jobs:
       - name: WebKitGTK, and a screen to draw on
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libwebkitgtk-6.0-dev xvfb dbus-x11 imagemagick fonts-inter gnome-keyring
+          sudo apt-get install -y -q --no-install-recommends libwebkitgtk-6.0-dev libadwaita-1-dev adwaita-icon-theme xvfb dbus-x11 imagemagick fonts-cantarell gnome-keyring
 
       - name: Test
         run: cargo test --locked -p volant-core -p canard -p volant
