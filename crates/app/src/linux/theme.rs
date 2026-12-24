@@ -163,7 +163,7 @@ const CSS: &str = "
 .volant .switcher button.place:hover label, .volant .switcher button.place:hover image, .volant .switcher button.place.on label, .volant .switcher button.place.on image { opacity: 1; }
 .volant .switcher .dot { background-color: @accent_color; border-radius: 3px; min-width: 6px; min-height: 6px; }
 .volant .switcher button.plus { min-width: 30px; min-height: 30px; padding: 0; }
-.volant .switcher entry { min-height: 30px; padding: 0 10px; border-radius: 9px; }
+.volant .switcher entry { min-height: 34px; padding: 0 10px; border-radius: 9px; }
 .volant .newtabline { margin: 0 8px 4px 8px; }
 .volant .newtabline button { font-weight: normal; padding: 0 10px; min-height: 34px; }
 .volant .newtabline button.named { background-color: alpha(currentColor, .08); font-size: .9em; min-height: 26px; }

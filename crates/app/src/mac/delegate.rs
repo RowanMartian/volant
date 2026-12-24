@@ -459,8 +459,21 @@ pub fn smoke_test(b: &Browser) {
         spaces::go(b, 0);
         check(&o, "back", b.tabs.space() == 0 && switcher::is_right(b));
     }));
+    // Two fingers over the tabs: on to Work, back again, and up and down, which is for the list.
+    step(54.9, Box::new(|b| switcher::try_swipe(b, -120, 8)));
+    let o = spaces_ok.clone();
+    step(55.1, Box::new(move |b| {
+        check(&o, "a swipe on", b.tabs.space() == b.spaces.list[1].id);
+        switcher::try_swipe(b, 120, 8);
+    }));
+    let o = spaces_ok.clone();
+    step(55.3, Box::new(move |b| {
+        check(&o, "a swipe back", b.tabs.space() == 0);
+        switcher::try_swipe(b, -40, 200);
+    }));
     let o = spaces_ok.clone();
     step(55.6, Box::new(move |b| {
+        check(&o, "scrolling is no swipe", b.tabs.space() == 0);
         check(&o, "private stays open", spaces::places(b).last().is_some_and(|p| p.open));
         k1("16-private-open");
         spaces::close_private(b);

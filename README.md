@@ -49,15 +49,16 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   palette and the blocker's self-test are written once.
 - **Private tabs** (⇧⌘N, Ctrl+Shift+N) and **spaces**: each space has its own cookies, storage and cache, by giving its tabs
   a data store of their own (`WKWebsiteDataStore`, macOS 14 or later; a `WebKitNetworkSession` on Linux). Private tabs get one
-  that's never written down, and leave no history or session.
+  that's never written down, and leave no history or session. A row above the tabs (`mac/switcher.rs`, `linux/switcher.rs`)
+  switches between them, as does a two-finger swipe over the sidebar.
 - **Passwords** are kept by the system: the Keychain, or the desktop's keyring through libsecret. Volant only offers and asks.
 - **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
   the system's own SQLite.
 
 - **The jet** (`volant-core::jet`, `mac/jet.rs`, `linux/jet.rs`): the same model as on the website, worked out in Rust and drawn as
-  flat shapes with the system's own 2D graphics. It hangs over the new tab page, looks where the pointer goes, comes to rest
-  after 40 seconds, and flies off over the results when you search. Nothing waits for it, clicks go through it, and it
-  draws nothing once it's still or out of sight.
+  flat shapes with the system's own 2D graphics. While the new tab page is in front it flies past every 15 to 60 seconds
+  (`shared/flights.rs`), from any side to any other, and it's across in under half a second when you search. Nothing waits
+  for it, clicks go through it, and between flights there's nothing to draw.
 - **Motion**: tabs, panels and buttons move into place with the system's own animations (Core Animation, GTK's CSS), once each.
   Settings has a switch for each of these, and with the system set to reduce motion everything keeps still.
 

@@ -252,6 +252,27 @@ pub fn type_name(b: &Browser, name: &str) {
     gtk::set_entry(b.ui.switcher.field, name);
 }
 
+/// Something was pressed in the window: a name that isn't finished is dropped, unless it was its field.
+pub fn watch(window: P) {
+    unsafe extern "C" fn pressed(_: P, _: c_int, x: c_double, y: c_double, window: P) {
+        super::try_with(|b| {
+            let s = &b.ui.switcher;
+            let mut at = [0f32; 4];
+            let inside = gtk_widget_compute_bounds(s.field, window, &mut at) != 0 && x >= at[0] as f64 && y >= at[1] as f64 && x < (at[0] + at[2]) as f64 && y < (at[1] + at[3]) as f64;
+            if s.whose.get().is_some() && !inside {
+                super::later(|| super::with(named));
+            }
+        });
+    }
+    unsafe {
+        let click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(click, 0);
+        gtk_event_controller_set_propagation_phase(click, 1);
+        on(click, "pressed", pressed as *const (), window as usize as u64);
+        gtk_widget_add_controller(window, click);
+    }
+}
+
 /// It has a name now.
 pub fn finish(b: &mut Browser) {
     let (name, whose) = (gtk::entry_text(b.ui.switcher.field), b.ui.switcher.whose.get());

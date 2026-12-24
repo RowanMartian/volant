@@ -20,6 +20,10 @@ pub const NEWTAB: &str = "volant://newtab";
 /// A click on one of the sidebar's (or a panel's) clickable views.
 pub fn hit(kind: Kind, data: u64, click: Click) {
     with(move |b| {
+        // A name that isn't finished is dropped.
+        if kind != Kind::Panel {
+            switcher::named(b);
+        }
         answer(b, kind);
         press(b, kind, data, click);
     });

@@ -295,3 +295,25 @@ pub fn swiped(e: &NSEvent) -> bool {
     SWIPE.with(|c| c.set(s));
     ours
 }
+
+/// Has two fingers go that far over the list of tabs (for the smoke test).
+pub fn try_swipe(b: &Browser, x: i32, y: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+    const STEPS: i32 = 8;
+    for i in 0..=STEPS + 1 {
+        let (phase, dx, dy) = match i {
+            0 => (1, 0, 0),
+            i if i <= STEPS => (2, x / STEPS, y / STEPS),
+            _ => (4, 0, 0),
+        };
+        let Some(e) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, dy, dx, 0) else { continue };
+        let e = Some(&*e);
+        CGEvent::set_integer_value_field(e, CGEventField::ScrollWheelEventIsContinuous, 1);
+        CGEvent::set_integer_value_field(e, CGEventField::ScrollWheelEventScrollPhase, phase);
+        CGEvent::set_location(e, objc2_foundation::NSPoint::new(60.0, 300.0));
+        CGEvent::set_timestamp(e, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
+        if let Some(e) = e.and_then(NSEvent::eventWithCGEvent) {
+            b.ui.scroll.scrollWheel(&e);
+        }
+    }
+}

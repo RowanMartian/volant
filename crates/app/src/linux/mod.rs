@@ -235,6 +235,7 @@ fn start(app: P) {
     let spaces = Spaces::load(&paths.spaces);
     let window = unsafe { adw_application_window_new(app) };
     let ui = ui::Ui::build(app, window);
+    switcher::watch(window);
     let command = command::CommandBar::build(ui.root);
     let find = find::FindBar::build(ui.stage);
     let engine = web::Engine::new(settings.canard);

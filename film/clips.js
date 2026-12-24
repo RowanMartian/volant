@@ -57,13 +57,23 @@ module.exports = function clips(images) {
       if (t < 3.2) { shot('tabs'); shot(name, open); if (name !== 'bar0' && open < 1) shot('bar0', 1); }
       else if (t < 6.6) { shot('tabs'); shot('fjord', at(t, 3.2, 3.32, soft)); }
       else { shot('fjord'); shot('tabs', at(t, 6.6, 6.75, soft)); }
-      if (t > 4.4) { const a = Math.min(at(t, 4.4, 4.7, soft), 1 - at(t, 7.4, 7.9, soft)); ctx.globalAlpha = a; pointer(along(t, [[0, 700, 760], [5.4, 200, 189], [6.9, 420, 420]]), press(t, [6.5])); ctx.globalAlpha = 1; }
+      if (t > 4.4) { const a = Math.min(at(t, 4.4, 4.7, soft), 1 - at(t, 7.4, 7.9, soft)); ctx.globalAlpha = a; pointer(along(t, [[0, 700, 760], [5.4, 171, 35], [6.9, 420, 420]]), press(t, [6.5])); ctx.globalAlpha = 1; }
     } },
-    spaces: { length: 9, draw(t) {
-      camera(t, 330, 260, 1.7, 0.3, 1.5, 4.2, 5.2);
-      const menu = at(t, 1.8, 1.92, soft), dark = at(t, 4.0, 4.3, soft), back = at(t, 7.9, 8.4, soft);
-      shot('asleep'); if (dark < 1) shot('spaces', menu); shot('private', dark); shot('asleep', back);
-      pointer(along(t, [[0, 700, 520], [0.8, 239, 112], [2.5, 262, 258], [4.6, 740, 640], [7.4, 700, 520]]), press(t, [1.75, 3.95]));
+    spaces: { length: 10, draw(t) {
+      camera(t, 330, 260, 1.7, 0.2, 1.3, 3.9, 4.9);
+      // The switcher's own movement: the page and the tabs, which come in from the side that was gone to.
+      const list = [16, 332, 500, 1250], go = (from, to, when, way) => {
+        const p = at(t, when, when + 0.24, out), [x, y, w, h] = list;
+        shot(to, at(t, when, when + 0.06, soft));
+        if (p <= 0 || p >= 1) return;
+        ctx.fillStyle = to === 'private' ? '#2a2440' : '#ebebeb'; ctx.fillRect(x, y, w, h); ctx.save(); ctx.beginPath(); ctx.rect(0, y, 522, h); ctx.clip();
+        ctx.globalAlpha = p; ctx.drawImage(images[to], x, y, w, h, x + way * 72 * (1 - p), y, w, h); ctx.restore();
+      };
+      shot('personal'); go('personal', 'spaces', 1.7, 1);
+      if (t > 3.4) go('spaces', 'private', 3.4, 1);
+      if (t > 7.0) go('private', 'personal-back', 7.0, -1);
+      shot('personal', at(t, 9.2, 9.7, soft));
+      pointer(along(t, [[0, 700, 520], [0.7, 124, 112], [2.4, 183, 112], [4.2, 700, 600], [6.1, 60, 112], [8.0, 700, 520]]), press(t, [1.65, 3.35, 6.95]));
     } },
   };
   return { W, H, all, draw(name, context, t, scale) { ctx = context; ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.globalAlpha = 1; ctx.imageSmoothingQuality = 'high'; all[name].draw(t); } };
