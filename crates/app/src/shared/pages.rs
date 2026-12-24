@@ -36,6 +36,8 @@ fn settings_json(b: &Browser) -> String {
         .str("memory_limit", &if s.memory_limit == volant_core::store::AUTO { "auto".into() } else { s.memory_limit.to_string() })
         .bool("instant", s.instant)
         .bool("passwords", s.passwords)
+        .bool("embeds", s.embeds)
+        .bool("clean_links", s.clean_links)
         .bool("canard", s.canard)
         .done()
 }

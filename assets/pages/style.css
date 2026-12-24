@@ -26,6 +26,8 @@ body{font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Ne
 h1,h2,h3,p{margin:0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
+a.btn:not(.primary){color:var(--text)}
+a.btn:hover{text-decoration:none}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:default}
 input,select{font:inherit;color:inherit}
 :focus{outline:none}

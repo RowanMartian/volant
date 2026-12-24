@@ -315,9 +315,10 @@ pub fn paint_background(view: P) {
 }
 
 pub fn load(b: &mut Browser, id: TabId, url: &str) {
+    let url = canard::links::cleaned(&b.settings, url);
     if let Some(w) = b.webs.get_mut(&id) {
-        w.sent = url.to_string();
-        unsafe { webkit_web_view_load_uri(w.view.0, c(url).as_ptr()) };
+        unsafe { webkit_web_view_load_uri(w.view.0, c(&url).as_ptr()) };
+        w.sent = url;
     }
 }
 
@@ -665,6 +666,7 @@ unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
             // Error and Reader pages stand in for the real page; keep its address.
             return ui::update_chrome(b);
         }
+        let url = canard::links::cleaned(&b.settings, &url);
         let new = std::mem::replace(&mut w.recorded, url.clone()) != url;
         let title = unsafe { text(webkit_web_view_get_title(w.view.0)) };
         if let Some(tab) = b.tabs.get_mut(id).filter(|t| t.url != url) {

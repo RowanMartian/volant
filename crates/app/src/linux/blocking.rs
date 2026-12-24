@@ -35,6 +35,8 @@ pub struct State {
     store: Obj,
     /// The compiled lists every (untrusted) tab gets.
     pub lists: Vec<Filter>,
+    /// The compiled rules that hold embeds back.
+    embeds: Option<Filter>,
     /// The hidden view taking in a uBlock Origin release, and its content manager.
     release: Option<(Obj, Obj)>,
 }
@@ -42,7 +44,7 @@ pub struct State {
 impl State {
     pub fn new(paths: &Paths) -> Self {
         let dir = c(&paths.data.join("ublock/compiled").to_string_lossy());
-        Self { shield: Shield::default(), store: Obj(unsafe { webkit_user_content_filter_store_new(dir.as_ptr()) }), lists: Vec::new(), release: None }
+        Self { shield: Shield::default(), store: Obj(unsafe { webkit_user_content_filter_store_new(dir.as_ptr()) }), lists: Vec::new(), embeds: None, release: None }
     }
 }
 
@@ -77,6 +79,22 @@ fn carry_out(b: &mut Browser, step: Step) {
 pub fn init(b: &mut Browser) {
     b.blocking.shield = Shield::open(b.paths.data.join("ublock"));
     ask(b, |sh, s| sh.start(s));
+    // A few rules: compiling them takes less time than asking if they're there.
+    let slot = gather(1, true, |mut made| {
+        with(move |b| match made.remove(0) {
+            Ok(f) => {
+                b.blocking.embeds = Some(f);
+                apply_to_all_tabs(b);
+            }
+            Err(e) => eprintln!("embeds: {e}"),
+        })
+    });
+    unsafe {
+        let rules = canard::embeds::rules();
+        let source = g_bytes_new(rules.as_ptr(), rules.len());
+        webkit_user_content_filter_store_save(b.blocking.store.0, c(canard::embeds::NAME).as_ptr(), source, NULL, answered, slot(0));
+        g_bytes_unref(source);
+    }
 }
 
 pub fn rebuild(b: &mut Browser) {
@@ -198,7 +216,8 @@ fn apply_to_all_tabs(b: &Browser) {
 fn set_lists(b: &Browser, ucm: P, on: bool) {
     unsafe {
         webkit_user_content_manager_remove_all_filters(ucm);
-        for l in b.blocking.lists.iter().filter(|_| on) {
+        let embeds = b.blocking.embeds.iter().filter(|_| b.settings.embeds);
+        for l in b.blocking.lists.iter().filter(|_| on).chain(embeds) {
             webkit_user_content_manager_add_filter(ucm, l.0);
         }
     }
@@ -231,6 +250,7 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
         world: World::Own,
         frames: false,
     });
+    let cards = b.blocking.embeds.as_ref().filter(|_| page.embeds).map(|_| canard::embeds::script());
     set_lists(b, ucm, page.rules);
     unsafe {
         // Volant's own pages can talk to it; nothing else has anything to talk to.
@@ -239,7 +259,7 @@ pub fn prepare(b: &mut Browser, id: TabId, url: &str) {
             webkit_user_content_manager_register_script_message_handler(ucm, c"volant".as_ptr(), NONE);
         }
         webkit_user_content_manager_remove_all_scripts(ucm);
-        for s in page.scripts.iter().chain(&storage) {
+        for s in page.scripts.iter().chain(&storage).chain(&cards) {
             let (src, frames) = (c(&s.source), !s.frames as c_int);
             let script = match s.world {
                 World::Page => webkit_user_script_new(src.as_ptr(), frames, 0, NULL, NULL),

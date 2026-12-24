@@ -27,6 +27,8 @@ pub struct State {
     pub shield: Shield,
     /// The compiled lists every (untrusted) tab gets.
     pub lists: Vec<Retained<WKContentRuleList>>,
+    /// The compiled rules that hold embeds back.
+    embeds: Option<Retained<WKContentRuleList>>,
     /// The hidden view taking in a uBlock Origin release.
     release: Option<Retained<WKWebView>>,
 }
@@ -62,6 +64,19 @@ fn carry_out(b: &mut Browser, step: Step) {
 pub fn init(b: &mut Browser) {
     b.blocking.shield = Shield::open(b.paths.data.join("ublock"));
     ask(b, |sh, s| sh.start(s));
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(b.mtm) }) else { return };
+    // A few rules: compiling them takes less time than asking if they're there.
+    let done = gather(1, |mut made| {
+        with(move |b| match made.remove(0) {
+            Ok(l) => {
+                b.blocking.embeds = Some(l);
+                apply_to_all_tabs(b);
+            }
+            Err(e) => eprintln!("embeds: {e}"),
+        })
+    });
+    let (name, rules) = (ns(canard::embeds::NAME), ns(&canard::embeds::rules()));
+    unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&name), Some(&rules), Some(&done(0))) };
 }
 
 pub fn rebuild(b: &mut Browser) {
@@ -163,7 +178,8 @@ fn apply_to_all_tabs(b: &Browser) {
 
 fn set_lists(b: &Browser, ucc: &WKUserContentController, on: bool) {
     unsafe { ucc.removeAllContentRuleLists() };
-    for l in b.blocking.lists.iter().filter(|_| on) {
+    let embeds = b.blocking.embeds.iter().filter(|_| b.settings.embeds);
+    for l in b.blocking.lists.iter().filter(|_| on).chain(embeds) {
         unsafe { ucc.addContentRuleList(l) };
     }
 }
@@ -179,6 +195,7 @@ pub fn site_on(b: &Browser, host: &str) -> bool {
 pub fn prepare(b: &Browser, w: &super::web::WebTab, host: &str) -> bool {
     let ucc = &w.ucc;
     let page = canard::page(&b.settings, &b.blocking.shield, host);
+    let cards = b.blocking.embeds.as_ref().filter(|_| page.embeds).map(|_| canard::embeds::script());
     set_lists(b, ucc, page.rules);
     unsafe { ucc.removeAllUserScripts() };
     // What a waking tab's page had in its session storage goes back first.
@@ -188,7 +205,7 @@ pub fn prepare(b: &Browser, w: &super::web::WebTab, host: &str) -> bool {
         world: World::Own,
         frames: false,
     });
-    for s in page.scripts.iter().chain(&storage) {
+    for s in page.scripts.iter().chain(&storage).chain(&cards) {
         let world = match s.world {
             World::Page => unsafe { WKContentWorld::pageWorld(b.mtm) },
             World::Own => unsafe { WKContentWorld::defaultClientWorld(b.mtm) },

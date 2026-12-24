@@ -630,7 +630,7 @@ fn jpeg(image: &NSImage) -> Option<Vec<u8>> {
 
 pub fn load(b: &Browser, id: TabId, url: &str) {
     if let Some(w) = b.webs.get(&id) {
-        load_in(&w.web, url);
+        load_in(&w.web, &canard::links::cleaned(&b.settings, url));
     }
 }
 
@@ -844,6 +844,7 @@ fn changed(b: &mut Browser, ptr: usize, key: &str) {
                 ui::update_chrome(b);
                 return;
             }
+            let url = canard::links::cleaned(&b.settings, &url);
             if let Some(tab) = b.tabs.get_mut(id) {
                 if tab.url != url {
                     tab.url = url.clone();

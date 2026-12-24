@@ -7,6 +7,9 @@
 //! * **Less to load.** [`shield`] turns uBlock Origin's filters into the
 //!   engine's own content rules, written so that matching them costs each
 //!   request as little as possible, and picks what each site needs besides.
+//!   Players, maps and posts from other sites wait until you press them ([`embeds`]).
+//! * **Links that only link.** Addresses lose the parts that track who followed
+//!   them ([`links`]).
 //! * **Sooner to start.** [`ahead`] looks up the address you're about to open
 //!   while you're still typing, and pages connect to the link you're pointing
 //!   at before you click it. When it's all but certain where you're going, the
@@ -28,7 +31,9 @@
 
 pub mod ahead;
 pub mod budget;
+pub mod embeds;
 pub mod instant;
+pub mod links;
 pub mod logins;
 pub mod shield;
 pub mod sleep;
@@ -60,6 +65,8 @@ pub struct Page {
     pub scripts: Vec<Script>,
     /// Whether the content rules apply (not on trusted sites, or with blocking off).
     pub rules: bool,
+    /// Whether embeds wait to be pressed: [`embeds::rules`] and [`embeds::script`].
+    pub embeds: bool,
     /// Whether the page's scripts may run.
     pub javascript: bool,
 }
@@ -83,6 +90,10 @@ pub fn page(s: &Settings, shield: &shield::Shield, host: &str) -> Page {
     let mut p = Page { javascript: true, ..Page::default() };
     if host.is_empty() {
         return p;
+    }
+    p.embeds = s.embeds;
+    if s.clean_links {
+        p.scripts.push(Script { source: links::script(), world: World::Own, frames: false });
     }
     p.scripts.push(Script { source: sleep::WATCH_JS.into(), world: World::Own, frames: false });
     if s.passwords {
@@ -122,10 +133,11 @@ mod tests {
         let sh = shield::Shield::default();
         let mut s = Settings { ublock: true, canard: true, ..Settings::default() };
         let p = page(&s, &sh, "example.com");
-        assert!(p.rules && p.javascript && p.scripts.len() == 4);
+        assert!(p.rules && p.embeds && p.javascript && p.scripts.len() == 5);
         s.canard = false;
-        assert_eq!(page(&s, &sh, "example.com").scripts.len(), 2);
+        assert_eq!(page(&s, &sh, "example.com").scripts.len(), 3);
         s.passwords = false;
+        s.clean_links = false;
         assert_eq!(page(&s, &sh, "example.com").scripts.len(), 1);
         s.ublock_noscript = true;
         assert!(!page(&s, &sh, "example.com").javascript);

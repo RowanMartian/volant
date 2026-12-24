@@ -48,6 +48,8 @@ fn serve() -> Option<(u16, Asked)> {
                 let (status, body) = if path.contains("icon") { ("404 Not Found", String::new()) } else { ("200 OK", PAGE.replace("TITLE", &format!("Page {path}")).replace("PATH", &path)) };
                 // Signed in: it no longer asks for a password.
                 let body = if path == "/in" { body.replace("type=password", "") } else { body };
+                let frame = |m: &str| format!("<iframe width=400 height=300 src='https://www.youtube.com/embed/aqz-KE-bpKQ{m}'></iframe>");
+                let body = if path == "/embeds" { body + &frame("") + &frame("?_load=1") } else { body };
                 let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             });
         }
@@ -347,13 +349,40 @@ pub fn start(b: &mut Browser) {
                 r.check("and filled it in, out of the page's reach", got == "ada|l0ve \"lace|undefined|undefined", &got)
             });
         })),
-        (0.5, Box::new(|_, r| {
+        (0.5, Box::new(|b, r| {
             let mut r = r.borrow_mut();
             let login = Login { site: r.site.replace("http://", ""), name: "ada".into() };
             let gone = vault::remove(&login).and_then(|_| vault::list());
             r.check("and forgets it when told", gone.as_ref().is_ok_and(|all| !all.contains(&login)), &format!("{:?}", gone.map(|l| l.len())));
-            finish(&r.report);
+            drop(r);
+            // An address that tracks, as from a link in another app.
+            let url = format!("{}/letter", b.tabs.active_tab().map(|t| t.url.trim_end_matches("/login").to_string()).unwrap_or_default());
+            actions::navigate(b, &url);
         })),
+        (1.5, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            let js = "location.href='/story?utm_source=letter&id=7&fbclid=x#end';''";
+            ask(b, id, r, js, |_, _| {});
+        })),
+        (1.5, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            let site = r.borrow().site.clone();
+            let tracked: Vec<String> = b.history.recent(99).iter().filter(|p| p.url.contains("utm_")).map(|p| p.url.clone()).collect();
+            let clean = b.history.get(&format!("{site}/story?id=7#end")).is_some() && tracked.is_empty();
+            r.borrow_mut().check("an address loses its tracking, and so does the history", clean, &format!("{tracked:?} {:?}", b.tabs.active_tab().map(|t| t.url.clone())));
+            let js = "document.body.innerHTML='<a id=l href=\"https://b.example/x?gclid=1&q=2\">x</a>';l.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));location.search+' '+l.href";
+            ask(b, id, r, js, |r, got| r.check("the page sees it clean, and its links are", got == "?id=7 https://b.example/x?q=2", &got));
+        })),
+        (0.3, Box::new(|b, r| {
+            let url = format!("{}/embeds", r.borrow().site);
+            actions::navigate(b, &url);
+        })),
+        (4.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            let js = "[...document.querySelectorAll('iframe')].map((f)=>f.contentDocument?f.contentDocument.body.textContent.slice(0,12)||'nothing':'loaded').join('|')";
+            ask(b, id, r, js, |r, got| r.check("a player waits to be pressed, and loads when it has been", got == "Load YouTube|loaded", &got));
+        })),
+        (0.5, Box::new(|_, r| finish(&r.borrow().report))),
     ];
     next(steps.into_iter(), Rc::new(RefCell::new(run)));
 }
