@@ -34,7 +34,8 @@
 .stage{flex:1;min-height:0;position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;overflow:hidden;border-radius:12px}
 .stage>img,.stage>video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
 .stage>audio{width:min(90%,520px)}
-.stage>iframe{width:100%;height:100%;border:0;border-radius:12px;background:#fff}
+.sheets{width:100%;height:100%;overflow:auto;display:grid;gap:10px;justify-items:center;align-content:start}
+.sheets img{display:block;width:100%;max-width:900px;height:auto;background:#fff;border-radius:6px}
 .stage>pre{width:100%;height:100%;margin:0;padding:16px;overflow:auto;background:var(--fill-soft);border-radius:12px;font:12px/1.55 ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;white-space:pre-wrap;overflow-wrap:anywhere}
 .stage .big{width:96px;height:96px;border-radius:24px;background:var(--fill-soft);display:grid;place-items:center;color:var(--text3)}
 .stage .big svg{width:42px;height:42px;fill:none;stroke:currentColor;stroke-width:1}
@@ -260,7 +261,15 @@ function fill(stage, i, starts) {
       fetch(url(i, 'file')).then((r) => r.blob()).then((b) => { m.src = URL.createObjectURL(b); }).catch(lost);
     };
     stage.append(m);
-  } else if (i.kind === 'pdf') stage.append(el(`<iframe src="${esc(url(i, 'file'))}" title="${esc(i.name)}"></iframe>`));
+  } else if (i.kind === 'pdf') {
+    // Its pages, each drawn when it's come to.
+    const s = el('<div class="sheets"></div>');
+    stage.append(s);
+    fetch(url(i, 'page')).then((r) => r.json()).then((all) => {
+      if (!all.length) return lost();
+      s.innerHTML = all.map(([w, h], n) => `<img src="${esc(url(i, 'page'))}.${n}" width="${w}" height="${h}" alt="Page ${n + 1}" loading="lazy" draggable="false">`).join('');
+    }).catch(lost);
+  }
   else if (i.kind === 'text') {
     const p = document.createElement('pre');
     stage.append(p);

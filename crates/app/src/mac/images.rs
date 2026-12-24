@@ -1,11 +1,11 @@
 //! Pictures of what's in the Vault: photos through ImageIO, and a frame of a
-//! film through AVFoundation. Not for the main thread.
+//! film through AVFoundation, and a PDF's pages through Core Graphics. Not for the main thread.
 
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{class, msg_send};
-use objc2_core_foundation::{CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGSize};
+use objc2_core_foundation::{CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_foundation::NSURL;
 use std::ffi::c_void;
@@ -139,4 +139,114 @@ pub fn film(path: &Path, most: u32) -> Option<Small> {
     let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
     // (Its shape is what matters: how big the film is isn't told.)
     Some(Small { wide: w as u32, high: h as u32, data: saved(&image)? })
+}
+
+/// `CGAffineTransform`.
+#[repr(C)]
+struct Turn([f64; 6]);
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGDataProviderCreateWithCFData(data: &CFData) -> *mut c_void;
+    fn CGPDFDocumentCreateWithProvider(from: *mut c_void) -> *mut c_void;
+    fn CGPDFDocumentIsUnlocked(d: *mut c_void) -> bool;
+    fn CGPDFDocumentGetNumberOfPages(d: *mut c_void) -> usize;
+    fn CGPDFDocumentGetPage(d: *mut c_void, n: usize) -> *mut c_void;
+    fn CGPDFPageGetBoxRect(p: *mut c_void, which: i32) -> CGRect;
+    fn CGPDFPageGetRotationAngle(p: *mut c_void) -> i32;
+    fn CGPDFPageGetDrawingTransform(p: *mut c_void, which: i32, into: CGRect, turned: i32, keep: bool) -> Turn;
+    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    fn CGBitmapContextCreate(data: *mut c_void, wide: usize, high: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+    fn CGBitmapContextCreateImage(c: *mut c_void) -> *mut CGImage;
+    fn CGContextSetRGBFillColor(c: *mut c_void, r: f64, g: f64, b: f64, a: f64);
+    fn CGContextFillRect(c: *mut c_void, r: CGRect);
+    fn CGContextScaleCTM(c: *mut c_void, x: f64, y: f64);
+    fn CGContextConcatCTM(c: *mut c_void, t: Turn);
+    fn CGContextDrawPDFPage(c: *mut c_void, p: *mut c_void);
+}
+
+/// kCGPDFCropBox: the part of a page that's for looking at.
+const CROP: i32 = 1;
+
+/// What Core Graphics made for us, let go of with this.
+struct Held(*mut c_void);
+impl Held {
+    fn new(p: *mut c_void) -> Option<Self> {
+        (!p.is_null()).then_some(Self(p))
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: it's ours, from a function that creates.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+fn document(data: &[u8]) -> Option<Held> {
+    // SAFETY: the document keeps what it needs of the others.
+    unsafe {
+        let from = Held::new(CGDataProviderCreateWithCFData(&CFData::from_bytes(data)))?;
+        Held::new(CGPDFDocumentCreateWithProvider(from.0)).filter(|d| CGPDFDocumentIsUnlocked(d.0))
+    }
+}
+
+/// How big a page is, the way up it's shown.
+///
+/// # Safety
+/// `page` is a page of a document that's still held.
+unsafe fn size(page: *mut c_void) -> (f64, f64) {
+    let s = CGPDFPageGetBoxRect(page, CROP).size;
+    let (w, h) = (s.width.clamp(1.0, 20_000.0), s.height.clamp(1.0, 20_000.0));
+    if CGPDFPageGetRotationAngle(page) % 180 == 0 { (w, h) } else { (h, w) }
+}
+
+/// The sizes of a PDF's pages. None if it can't be read, or wants a password.
+pub fn pages(data: &[u8]) -> Option<Vec<(f64, f64)>> {
+    let d = document(data)?;
+    // SAFETY: pages count from one, and belong to the document.
+    unsafe {
+        Some((1..=CGPDFDocumentGetNumberOfPages(d.0)).filter_map(|n| {
+            let p = CGPDFDocumentGetPage(d.0, n);
+            (!p.is_null()).then(|| size(p))
+        }).collect())
+    }
+}
+
+/// One page (from 0) on white, about this wide.
+pub fn page(data: &[u8], n: usize, across: f64) -> Option<Vec<u8>> {
+    let d = document(data)?;
+    // SAFETY: as above; what's created is held and let go of.
+    unsafe {
+        let p = CGPDFDocumentGetPage(d.0, n + 1);
+        if p.is_null() {
+            return None;
+        }
+        let (w, h) = size(p);
+        // (A very long page would take too much memory.)
+        let k = (across / w).min(8000.0 / h);
+        let (wide, high) = ((w * k).ceil().max(1.0), (h * k).ceil().max(1.0));
+        let space = Held::new(CGColorSpaceCreateDeviceRGB())?;
+        // (kCGImageAlphaNoneSkipLast)
+        let c = Held::new(CGBitmapContextCreate(std::ptr::null_mut(), wide as usize, high as usize, 8, 0, space.0, 5))?;
+        CGContextSetRGBFillColor(c.0, 1.0, 1.0, 1.0, 1.0);
+        CGContextFillRect(c.0, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(wide, high)));
+        CGContextScaleCTM(c.0, wide / w, high / h);
+        CGContextConcatCTM(c.0, CGPDFPageGetDrawingTransform(p, CROP, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)), 0, true));
+        CGContextDrawPDFPage(c.0, p);
+        saved(&CFRetained::from_raw(NonNull::new(CGBitmapContextCreateImage(c.0))?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pdf_is_drawn() {
+        // Two pages: a black square on the first, and the second lies on its side.
+        let body = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R>>endobj\n4 0 obj<</Length 18>>stream\n0 0 100 150 re f  \nendstream endobj\n5 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Rotate 90>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+        assert_eq!(super::pages(body.as_bytes()), Some(vec![(200.0, 300.0), (300.0, 200.0)]));
+        let jpeg = super::page(body.as_bytes(), 0, 400.0).unwrap();
+        let small = super::small(&jpeg, 100).unwrap();
+        assert_eq!((small.wide, small.high), (400, 600));
+        assert!(super::page(body.as_bytes(), 2, 400.0).is_none() && super::pages(b"no").is_none());
+    }
 }

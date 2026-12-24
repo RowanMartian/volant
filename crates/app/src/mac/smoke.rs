@@ -88,18 +88,22 @@ fn drop_on_page(b: &Browser, file: &std::path::Path) -> bool {
 }
 
 fn steps() -> Vec<Step> {
-    let mut files: Vec<PathBuf> = std::env::var("VOLANT_SMOKE_FILES").or_else(|_| std::env::var("VOLANT_SMOKE_DIR")).map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect()).unwrap_or_default();
-    files.retain(|p| p.is_file());
-    files.sort();
-    files.truncate(24);
-    let one = files.pop();
+    let files: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let rest = files.clone();
+    let look = || -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::env::var("VOLANT_SMOKE_FILES").or_else(|_| std::env::var("VOLANT_SMOKE_DIR")).map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        files.retain(|p| p.is_file());
+        files.sort();
+        files.truncate(24);
+        files
+    };
     // Every kind there is, filling the page: what's in it shows, or plays.
     const KINDS: &str = "window.kinds = []; const seen = new Set(); let list = shelf.items.filter((i) => { const k = i.kind + (/heic$/i.test(i.name) ? '-heic' : ''); return !seen.has(k) && seen.add(k); });
         const next = () => { const i = list.shift(); if (!i) return; view(i.id); setTimeout(() => {
-            const s = $('#big'), im = $('img', s), m = $('video,audio', s), p = $('pre', s), f = $('iframe', s);
+            const s = $('#big'), im = $('img', s), m = $('video,audio', s), p = $('pre', s), f = $$('.sheets img', s);
             kinds.push(i.name + ': ' + (im ? (im.src.includes('/file/') && im.naturalWidth === i.wide ? 'whole' : 'NOT ' + im.src + ' ' + im.naturalWidth + ' of ' + i.wide)
                 : m ? (m.currentTime > 0.2 && m.duration > 0 ? 'plays' + (m.dataset.whole ? ' (whole)' : ' in parts') : 'NOT ' + m.readyState + ' ' + (m.error && m.error.message))
-                : p ? (p.textContent.length ? 'read' : 'NOT') : f ? 'framed' : 'icon')); next(); }, 1800); }; next();";
+                : p ? (p.textContent.length ? 'read' : 'NOT') : i.kind === 'pdf' ? (f[0] && f[0].naturalWidth > 500 ? f.length + ' pages' : 'NOT') : 'icon')); next(); }, 1800); }; next();";
     let mut all: Vec<Step> = vec![
         (0.3, Box::new(|b, _| {
             super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
@@ -152,14 +156,18 @@ fn steps() -> Vec<Step> {
         })),
         go("vault"),
         shot(1.5, "23-vault-empty"),
-        (0.2, Box::new(move |b, _| stash::add(b, files))),
+        (0.2, Box::new(move |b, _| {
+            let mut all = look();
+            *files.lock().unwrap() = all.pop().into_iter().collect();
+            stash::add(b, all);
+        })),
         (8.0, Box::new(move |b, t| {
             t.check(&format!("{} files came in", b.stash.shelf.items.len()), b.stash.adding.is_none() && !b.stash.shelf.items.is_empty());
             for i in &b.stash.shelf.items {
                 t.say(&format!("  {} {} {}x{} taken {}{}", i.name, i.size, i.wide, i.high, i.taken, if i.thumb { ", small picture" } else { "" }));
             }
             t.page(b, "small pictures show", "const a = $$('.shot img'); return a.length > 0 && a.every((i) => i.naturalWidth > 0)", |g| g == "true");
-            if let Some(f) = one {
+            if let Some(f) = rest.lock().unwrap().pop() {
                 let n = b.stash.shelf.items.len();
                 t.check("a file can be let go of over it", drop_on_page(b, &f));
                 super::after(2.0, {
@@ -249,7 +257,10 @@ fn posted(server: &str) -> Vec<Step> {
     let (server2, email2) = (server.clone(), email.clone());
     vec![
         go("mail"),
-        (0.8, Box::new(move |b, _| mail::add(b, "other", &email, "not this one", &server))),
+        (0.8, Box::new(move |b, _| {
+            b.mail.pretend = false;
+            mail::add(b, "other", &email, "not this one", &server);
+        })),
         (5.0, Box::new(move |b, t| {
             t.check("a wrong password is refused by the server", b.mail.accounts.is_empty() && !b.mail.adding);
             t.page(b, "and the page says so", "return $('#wrong').hidden ? '' : $('#wrong').textContent", |g| !g.is_empty());
@@ -264,6 +275,7 @@ fn posted(server: &str) -> Vec<Step> {
         })),
         (2.5, Box::new(move |b, t| {
             t.check("a message in HTML opened", b.mail.open.as_ref().is_some_and(|o| o.1.html.is_some() && mail::calls_out(&o.1)));
+            t.page(b, "the form went, and there's the list", "return $('#form').hidden && $$('#list .item').length", |g| g.parse::<u32>().is_ok_and(|n| n >= 40));
             t.page(b, "its pictures wait", "return !$('#pictures').hidden && document.title === 'Mail'", |g| g == "true");
             (t.shot)("34-real-mail");
             if let Some(w) = find(b, "a file", Role::Inbox) {

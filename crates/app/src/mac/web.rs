@@ -352,7 +352,7 @@ define_class!(
             if let Some((what, id)) = s.strip_prefix("volant://vault/").and_then(|p| p.split_once('/')) {
                 let own = request.mainDocumentURL().and_then(|u| u.absoluteString()).is_some_and(|u| u.to_string().trim_end_matches('/') == "volant://vault");
                 let range = request.valueForHTTPHeaderField(&ns("Range")).map(|r| r.to_string());
-                return give(task.retain(), url, what == "thumb", id.parse().ok().filter(|_| own), range);
+                return give(task.retain(), url, if own { Wanted::of(what, id, range.as_deref()) } else { None });
             }
             // Volant's pages are for Volant: a website can't show or probe them.
             let outsider = request.mainDocumentURL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() != "volant");
@@ -411,8 +411,33 @@ fn range_of(r: &str) -> Option<(u64, usize)> {
     Some((from, most.min(PART as u64) as usize))
 }
 
-/// Answers for a file in the vault, or its small picture, once it's been read.
-fn give(task: Retained<ProtocolObject<dyn WKURLSchemeTask>>, url: Retained<NSURL>, small: bool, id: Option<u64>, range: Option<String>) {
+/// What a page may ask the vault for.
+enum Wanted {
+    /// The small picture of a file.
+    Small(u64),
+    /// A file, or part of it: from where, and how much.
+    File(u64, Option<(u64, usize)>),
+    /// How big the pages of a PDF are.
+    Pages(u64),
+    /// One of them, drawn.
+    Page(u64, usize),
+}
+
+impl Wanted {
+    fn of(what: &str, id: &str, range: Option<&str>) -> Option<Self> {
+        Some(match (what, id.split_once('.')) {
+            ("thumb", None) => Self::Small(id.parse().ok()?),
+            ("file", None) => Self::File(id.parse().ok()?, range.and_then(range_of)),
+            ("page", None) => Self::Pages(id.parse().ok()?),
+            ("page", Some((id, n))) => Self::Page(id.parse().ok()?, n.parse().ok()?),
+            _ => return None,
+        })
+    }
+}
+
+/// Answers for something in the vault, once it's been read.
+fn give(task: Retained<ProtocolObject<dyn WKURLSchemeTask>>, url: Retained<NSURL>, wanted: Option<Wanted>) {
+    use super::images;
     use crate::shared::{locker, stash};
     let n = ASK.with(|a| a.replace(a.get() + 1));
     ASKED.with(|a| a.borrow_mut().push((n, task)));
@@ -439,17 +464,22 @@ fn give(task: Retained<ProtocolObject<dyn WKURLSchemeTask>>, url: Retained<NSURL
     super::later(move || with(move |b| {
         let to = NSURL::URLWithString(&ns(&address));
         let Some(to) = to else { return };
-        let Some(id) = id.filter(|_| b.locker.store.is_some()) else { return answer(&to, 404, "text/plain", None, b"") };
-        let mime = if small { "image/jpeg" } else { b.stash.shelf.get(id).map_or("text/plain", |i| volant_core::shelf::kind(&i.name).1) };
-        let range = range.as_deref().and_then(range_of).filter(|_| !small);
-        locker::work(b, move |s| {
-            if small {
-                return stash::thumb_of(s, id).map(|d| (d, None));
+        let Some(wanted) = wanted.filter(|_| b.locker.store.is_some()) else { return answer(&to, 404, "text/plain", None, b"") };
+        let mime = match wanted {
+            Wanted::Small(_) | Wanted::Page(..) => "image/jpeg",
+            Wanted::Pages(_) => "application/json",
+            Wanted::File(id, _) => b.stash.shelf.get(id).map_or("text/plain", |i| volant_core::shelf::kind(&i.name).1),
+        };
+        locker::work(b, move |s| match wanted {
+            Wanted::Small(id) => stash::thumb_of(s, id).map(|d| (d, None)),
+            Wanted::File(id, None) => stash::bytes_of(s, id).map(|d| (d, None)),
+            Wanted::File(id, Some((from, most))) => stash::part_of(s, id, from, most).map(|(d, all)| (d, Some((from, all)))),
+            Wanted::Pages(id) => {
+                let sizes = images::pages(&stash::bytes_of(s, id)?)?;
+                let sizes = volant_core::json::array(sizes.into_iter().map(|(w, h)| format!("[{w:.0},{h:.0}]")));
+                Some((sizes.into_bytes(), None))
             }
-            match range {
-                Some((from, most)) => stash::part_of(s, id, from, most).map(|(d, all)| (d, Some((from, all)))),
-                None => stash::bytes_of(s, id).map(|d| (d, None)),
-            }
+            Wanted::Page(id, n) => images::page(&stash::bytes_of(s, id)?, n, 1800.0).map(|d| (d, None)),
         }, move |_, got| {
             let Some(to) = NSURL::URLWithString(&ns(&address)) else { return };
             match got {

@@ -454,7 +454,10 @@ pub fn run() {
         })),
         (0.6, None, Box::new(|b| check("all gone", spaces::places(b).len() == 2 && b.tabs.list.iter().all(|t| t.space == 0) && super::ui::rows_match(b) && switcher::is_right(b)))),
     ];
-    steps.extend(private());
+    // The two halves can be run apart, side by side: "main" and "private".
+    if std::env::var("VOLANT_SMOKE_PART").map_or(true, |p| p != "main") {
+        steps.extend(private());
+    }
     if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") {
         steps = vec![(2.0, None, Box::new(|b| b.settings.onboarded = true))];
         steps.extend(private());
@@ -473,7 +476,7 @@ pub fn run() {
             let wrong = WRONG.with(|w| w.take()).join(", ");
             let rows = ROWS.with(|r| r.get());
             // (A part of it has no pages from the web, and no tabs that come and go.)
-            let part = std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| !p.is_empty()) || std::env::var("VOLANT_SMOKE_IMAP").is_ok();
+            let part = std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") || std::env::var("VOLANT_SMOKE_IMAP").is_ok();
             let verdict = if !wrong.is_empty() || !part && (!rows || title.is_empty() || live < 4) || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
                 "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nwhat went wrong with the jet and spaces: {}\na row for each tab after some came and went: {rows}\n{verdict}\n",

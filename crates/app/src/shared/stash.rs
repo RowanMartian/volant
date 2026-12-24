@@ -135,7 +135,6 @@ pub fn add(b: &mut Browser, paths: Vec<PathBuf>) {
     // (It mustn't take in itself.)
     let own = b.paths.data.clone();
     b.stash.adding = Some((0, 0));
-    b.stash.originals.clear();
     tell(b, News::Shelf);
     std::thread::spawn(move || {
         let all: Vec<PathBuf> = all_files(paths).into_iter().filter(|p| !p.starts_with(&own)).collect();
@@ -170,7 +169,12 @@ pub fn add(b: &mut Browser, paths: Vec<PathBuf>) {
             if b.locker.store.is_none() {
                 return;
             }
-            b.stash.originals = good;
+            // (With those from before, if nothing was said about them yet.)
+            for p in good {
+                if !b.stash.originals.contains(&p) {
+                    b.stash.originals.push(p);
+                }
+            }
             save(b);
             if let Some(w) = wrong.first() {
                 let more = if wrong.len() > 1 { format!(", and {} more", wrong.len() - 1) } else { String::new() };

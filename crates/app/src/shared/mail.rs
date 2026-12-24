@@ -132,7 +132,7 @@ pub struct State {
     /// Folders someone has looked at.
     wanted: HashSet<Role>,
     /// These aren't on any server (for the smoke test).
-    pretend: bool,
+    pub pretend: bool,
 }
 
 // ---------------------------------------------------------------- charsets
@@ -936,7 +936,8 @@ pub fn pretend(b: &mut Browser) {
         f.exists += 1;
         f.heads.insert(0, Head { uid: 100 - i as u32, from: Person { name: name.into(), email: email.into() }, to: "Ada".into(), subject: subject.into(), preview: Some(preview.into()), date: t - ago * 60, seen, flagged, attached, size: 1 });
     }
-    let raw = "From: Mira Solberg <mira@example.com>\nTo: Ada <ada@gmail.com>\nSubject: Photos from the ridge\nContent-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain; charset=utf-8\n\nHi Ada,\n\nThe light lasted about four minutes. I kept twelve of them, and the third is the one I’d print.\n\nThe whole set is at https://photos.example/ridge if you want the ones I left out.\n\n> Did the weather hold?\n\nOnly just.\n\nMira\n--x\nContent-Type: image/jpeg; name=\"ridge-03.jpg\"\n\n0123456789\n--x\nContent-Type: application/pdf; name=\"route.pdf\"\n\n0123456789\n--x--\n";
+    let raw = "From: Mira Solberg <mira@example.com>\nTo: Ada <ada@gmail.com>\nSubject: Photos from the ridge\nContent-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain; charset=utf-8\n\nHi Ada,\n\nThe light lasted about four minutes. I kept twelve of them, and the third is the one I’d print.\n\nThe whole set is at https://photos.example/ridge if you want the ones I left out.\n\n> Did the weather hold?\n\nOnly just.\n\nMira\n--x\nContent-Type: image/jpeg; name=\"ridge-03.jpg\"\n\nPHOTO\n--x\nContent-Type: application/pdf; name=\"route.pdf\"\n\nROUTE\n--x--\n";
+    let raw = raw.replace("PHOTO", &"x".repeat(2_416_000)).replace("ROUTE", &"x".repeat(88_000));
     b.mail.open = Some(((1, Role::Inbox, 100), Arc::new(Message { date: t - 540, ..mime::parse(raw.as_bytes(), &charset) })));
     tell(b, News::Mail(None));
     ui::update_bar(b);

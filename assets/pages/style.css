@@ -135,3 +135,9 @@ select.field{appearance:none;-webkit-appearance:none;padding-right:30px;backgrou
 .menu button:hover,.menu button:focus-visible{background:var(--accent);color:var(--on-accent);outline:none}
 .menu .tick{width:14px;flex:none}
 .menu hr{border:0;height:9px;margin:0}
+
+/* (Only where there are any all the time: see volant.js.) */
+.bars ::-webkit-scrollbar,.bars::-webkit-scrollbar{width:8px;height:8px;background:none}
+.bars ::-webkit-scrollbar-thumb,.bars::-webkit-scrollbar-thumb{background:var(--fill-hover);border-radius:4px}
+.bars ::-webkit-scrollbar-thumb:hover,.bars::-webkit-scrollbar-thumb:hover{background:var(--text3)}
+.bars ::-webkit-scrollbar-corner{background:none}

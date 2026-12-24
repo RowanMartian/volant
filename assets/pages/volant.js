@@ -64,6 +64,15 @@ const volant = {
   },
 };
 
+/* With a mouse, macOS keeps scroll bars in view, on a white strip: these are flat. */
+{
+  const t = document.createElement('div');
+  t.style.cssText = 'position:absolute;visibility:hidden;overflow:scroll;width:60px;height:60px';
+  document.documentElement.append(t);
+  document.documentElement.classList.toggle('bars', t.offsetWidth > t.clientWidth);
+  t.remove();
+}
+
 /* Settings' "Animate the window" was switched. */
 window.volantMotion = (on) => document.documentElement.classList.toggle('still', !on);
 

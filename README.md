@@ -35,6 +35,8 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
 - `html`, `reader`: an HTML parser and article extraction for Reader.
 - `ublock`: the filter compiler described below.
 - `tabs`, `store`, `json`: the tab model with spaces, sleep and restore, settings and favourites as plain text, JSON in and out.
+- `seal`, `imap`, `mime`, `notes`, `shelf`: sealed files and the pass that opens them, reading mail and what's in it, strokes and
+  notes, and photos laid out in rows.
 - `bookmarks`: bookmarks as plain text, and readers for the ones Chrome, Firefox and Safari keep or export.
 - `http`: an HTTP/1.1 client over a pluggable transport: redirects (never HTTPS→HTTP), chunked, gzip, 1xx, size limits,
   deadlines, conditional requests.
@@ -52,6 +54,11 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   that's never written down, and leave no history or session. A row above the tabs (`mac/switcher.rs`, `linux/switcher.rs`)
   switches between them, as does a two-finger swipe over the sidebar.
 - **Passwords** are kept by the system: the Keychain, or the desktop's keyring through libsecret. Volant only offers and asks.
+- **Mail, Notes and Vault** (`volant://mail`, `volant://notes`, `volant://vault`; `shared/{mail,notes,stash}.rs`) share one private
+  folder (`shared/locker.rs`), which only the user can open. With a pass, every file in it is sealed: AES-256-CTR and HMAC-SHA256
+  for each 128 KiB, under a random key that the pass wraps (PBKDF2-HMAC-SHA512, at least 600,000 rounds). It locks when unused, and
+  on quitting. Mail is read over IMAP and TLS, straight from the servers, and isn't sent. A message runs no scripts, and loads
+  nothing from elsewhere unless asked to. The holder beside Settings has a button for each, and Settings a switch for each button.
 - **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
   the system's own SQLite.
 

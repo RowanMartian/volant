@@ -110,8 +110,8 @@ function shown() {
 function render() {
   if (!loaded) return;
   const none = !mail.accounts.length;
-  if (none) adding = true;
-  $('#form').hidden = !adding; $('#both').hidden = adding;
+  const form = adding || none;
+  $('#form').hidden = !form; $('#both').hidden = form;
   $('#cancel').hidden = none; $('#welcome').hidden = !none;
   $('#check').hidden = none;
   if (whose && !mail.accounts.some((a) => a[0] === whose)) whose = 0;
@@ -206,7 +206,7 @@ $('#archive').onclick = () => put('archive');
 $('#trash').onclick = () => put('trash');
 $('#back').onclick = () => { shut(); render(); };
 addEventListener('keydown', (e) => {
-  if (typing(e) || adding || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (typing(e) || $('#both').hidden || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const all = shown(), i = all.findIndex((m) => m[0] === open), to = all[i < 0 ? 0 : Math.max(0, Math.min(all.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
     if (to && to[0] !== open) show(to[0]);

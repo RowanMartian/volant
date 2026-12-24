@@ -37,13 +37,14 @@
   <div class="split even">
     <div class="card blue">
       <h3><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></i>What stays on your Mac</h3>
-      <p class="sub">In plain text, in ~/Library/Application Support/Volant.</p>
+      <p class="sub">In ~/Library/Application Support/Volant. Plain text, but for the private folder once it has a pass.</p>
       <ul>
         <li><b>Settings</b><span>Your choices, in settings.txt</span></li>
         <li><b>Open tabs</b><span>So they come back at launch</span></li>
         <li><b>History</b><span>Clear it any time in Settings or History</span></li>
         <li><b>Favourites and bookmarks</b><span>The sites on your home page, and pages you keep</span></li>
         <li><b>Passwords</b><span>In the Keychain, never in Volant's own files, and only if you say so</span></li>
+        <li><b>Mail, notes and the Vault</b><span>In one private folder, encrypted if you set a pass</span></li>
         <li><b>Blocker</b><span>Filter lists, My filters and trusted sites</span></li>
       </ul>
       <div class="why">Cookies, caches and site data are kept by WebKit, as they are for Safari. Clear them per site or all at once in Settings.</div>
@@ -56,6 +57,7 @@
         <li><b>Filter lists</b><span>Each list from its usual address, every four days, while blocking is on</span></li>
         <li><b>Weather</b><span>Open-Meteo, with only the city you chose, while the widget is on</span></li>
         <li><b>Site icons</b><span>The icon of a page you visit, from that same site</span></li>
+        <li><b>Mail</b><span>Your mail servers, only if you add an account: when you open Mail, then every five minutes while Volant runs</span></li>
         <li><b>Search</b><span>What you type goes to the search engine you picked, when you search</span></li>
       </ul>
     </div>
@@ -67,6 +69,9 @@
   <p>Ad and tracker blocking, <a href="blocking.html">powered by uBlock</a>, is on from the first launch. It stops requests to known trackers inside WebKit, before they're sent, and it can stop links reporting your clicks and WebRTC revealing your local IP address.</p>
   <h2>Less said about you.</h2>
   <p>Players, maps and posts from other sites aren't asked for until you press them, so YouTube or Facebook don't learn which pages you read. Tracking codes come off links. Private tabs keep nothing, and each space has cookies of its own.</p>
+  <h2 id="private-folder">The private folder</h2>
+  <p>Mail, Notes and the Vault keep everything in one folder that only your user account can open. Without a pass, it's like any other folder of yours. With one, every file in it is encrypted with AES-256 and checked for tampering, names included, and the key exists only while it's unlocked. The pass itself isn't written down anywhere, so if you forget it, nobody can open the folder again. That includes us.</p>
+  <p>Mail goes straight between your computer and your mail server, always over TLS. There's no Volant server in between. An account's app password is kept in the Keychain, or your desktop's keyring. Pictures in a message load only when you ask, since they can tell the sender you've opened it, and a message can't run scripts.</p>
   <h2>Pages loaded ahead</h2>
   <p>When you start typing the address of a site you open often, Volant may load it before you press Return, so that site can see a visit you didn't finish. Private tabs never do this, and Settings → Instant pages turns it off.</p>
   <h2>This website</h2>

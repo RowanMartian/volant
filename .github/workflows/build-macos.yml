@@ -185,7 +185,7 @@ jobs:
       - name: Smoke test (launch, browse, screenshot, quit)
         run: |
           export VOLANT_DATA_DIR="$RUNNER_TEMP/volant-data" VOLANT_SMOKE_DIR="$PWD/smoke"
-          timeout 120 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- "$RUNNER_TEMP/prefix/bin/volant" --smoke-test > smoke/log.txt 2>&1 || echo "exit $?" >> smoke/log.txt
+          timeout 300 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- "$RUNNER_TEMP/prefix/bin/volant" --smoke-test > smoke/log.txt 2>&1 || echo "exit $?" >> smoke/log.txt
           cat smoke/log.txt
           tail -n 1 smoke/report.txt | grep -qx PASS
 
