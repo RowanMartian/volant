@@ -1,0 +1,60 @@
+name: Try on Macs
+
+on:
+  push:
+    branches: [claude/private-apps]
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, part: private }
+          - { os: macos-14, part: private }
+          - { os: macos-26, part: "" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p volant
+      - if: matrix.part == 'private'
+        run: cargo test --locked -p volant
+      - name: Smoke test
+        run: |
+          sw_vers
+          export VOLANT_DATA_DIR="$RUNNER_TEMP/volant-data" VOLANT_SMOKE_DIR="$PWD/smoke" VOLANT_SMOKE_PART="${{ matrix.part }}"
+          mkdir -p smoke
+          if [ -n "$VOLANT_SMOKE_PART" ]; then
+            F="$RUNNER_TEMP/files"; mkdir -p "$F"
+            cp docs/launch/clip-spaces.mp4 "$F/Clip.mp4"; cp docs/screens/*.png "$F/"
+            sips -s format heic docs/screens/dark.png --out "$F/Phone.heic" >/dev/null
+            sips -s format jpeg docs/screens/dark.png --out "$F/Camera.jpg" >/dev/null
+            afconvert -f WAVE -d LEI16 /System/Library/Sounds/Submarine.aiff "$F/Sound.wav"
+            avconvert --preset PresetAppleM4V480pSD --source docs/launch/clip-command.mp4 --output "$F/Movie.m4v" >/dev/null 2>&1 || true
+            printf 'Socks\nTorch\nThe good map\n' > "$F/Packing.txt"; cupsfilter "$F/Packing.txt" > "$F/Route.pdf" 2>/dev/null || true
+            echo hello > "$F/zz-dropped.txt"; ls -la "$F"; export VOLANT_SMOKE_FILES="$F"
+            python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install pymap
+            "$RUNNER_TEMP/v/bin/python" .github/try/serve.py > smoke/server.txt 2>&1 &
+            for i in $(seq 1 40); do grep -q ready smoke/server.txt && break; sleep 0.5; done
+            export VOLANT_SMOKE_IMAP="127.0.0.1:1994 ada@test.local letmein-letmein"
+          fi
+          ( target/release/volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
+          PID=$!
+          for i in $(seq 1 180); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { sample volant 2 > smoke/sample.txt 2>&1; pkill -f "volant --smoke-test"; }
+          tail -40 smoke/log.txt; cat smoke/report.txt; cat smoke/server.txt || true
+          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -3
+          cp ~/Library/Logs/DiagnosticReports/volant* smoke/ 2>/dev/null || true
+          ls -laR "$VOLANT_DATA_DIR/.private.noindex" | head -20
+          tail -n 1 smoke/report.txt | grep -qx PASS
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-${{ matrix.os }}-${{ matrix.part }}
+          path: smoke
