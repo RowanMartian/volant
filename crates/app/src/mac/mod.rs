@@ -215,6 +215,8 @@ pub fn run() {
 /// Called once AppKit has finished launching.
 pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     let paths = Paths::new();
+    let data = paths.data.clone();
+    std::thread::spawn(move || crate::shared::files::forget_old_engine(&data));
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
