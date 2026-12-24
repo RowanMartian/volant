@@ -358,6 +358,26 @@ pub fn smoke_test(b: &Browser) {
         actions::open_or_switch(b, "volant://blocker");
     }));
     step(42.5, Box::new(move |_b| s10("10-blocker")));
+    // A tab above is closed: the last one moves up into place, and passes what's between on the way.
+    let went = std::sync::Arc::new(std::sync::Mutex::new([0.0; 2]));
+    let last = |b: &Browser| b.ui.rows.last().map_or(-1.0, |r| super::anim::seen_at(&r.hit, &b.ui.root));
+    let w = went.clone();
+    step(42.6, Box::new(move |b| {
+        let id = b.tabs.here().nth(1).map(|t| t.id);
+        w.lock().unwrap()[0] = last(b);
+        if let Some(id) = id {
+            actions::close_tab(b, id);
+        }
+    }));
+    let w = went.clone();
+    step(42.66, Box::new(move |b| w.lock().unwrap()[1] = last(b)));
+    let (w, r) = (went, report.clone());
+    step(43.3, Box::new(move |b| {
+        let [from, on_the_way] = *w.lock().unwrap();
+        let to = last(b);
+        let good = from - to > 30.0 && on_the_way < from && on_the_way > to;
+        r.lock().unwrap().push_str(&format!("a tab closed, and the last one moved up from {from:.0} by {on_the_way:.1} to {to:.0}{}\n", if good { "" } else { ": it DIDN'T GLIDE" }));
+    }));
     // The jet: hanging over a new tab, and off over the page that's asked for.
     step(43.5, Box::new(|b| {
         super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
@@ -381,7 +401,7 @@ pub fn smoke_test(b: &Browser) {
     }));
     step(50.0, Box::new(move |_b| {
         let mut all = rep.lock().unwrap();
-        let bad = ["NOT LEVEL", "IS MISSING", "DIDN'T FLY"].iter().any(|w| all.contains(w));
+        let bad = ["NOT LEVEL", "IS MISSING", "DIDN'T FLY", "DIDN'T GLIDE"].iter().any(|w| all.contains(w));
         all.push_str(if bad { "FAIL\n" } else { "PASS\n" });
         let _ = std::fs::write(format!("{dir2}/report.txt"), all.as_str());
         drop(all);

@@ -64,12 +64,13 @@ select.field{appearance:none;-webkit-appearance:none;padding-right:30px;backgrou
 
 .logo{width:72px;height:72px;display:grid;place-items:center}
 
-/* Glitter in the wordmark: white glints on dark letters, pale blue on light ones. */
+/* Glitter in the wordmark: white glints on dark letters, pale blue on light ones.
+   Each comes a few times, and within a minute the page is still. */
 :root{--glint:#ffffff}
 @media (prefers-color-scheme: dark){:root{--glint:#4aa6ff}}
 .wordmark-live{display:block;width:100%;height:auto;overflow:visible}
 .glitter .glint{fill:var(--glint);opacity:0;transform-box:fill-box;transform-origin:center;
-  animation-name:glint;animation-timing-function:ease-in-out;animation-iteration-count:infinite;will-change:opacity,transform}
+  animation-name:glint;animation-timing-function:ease-in-out;animation-iteration-count:6}
 @keyframes glint{
   0%{opacity:0;transform:translate(0,3px) scale(calc(var(--s) * .25))}
   40%{opacity:var(--o);transform:translate(var(--dx),0) scale(var(--s))}

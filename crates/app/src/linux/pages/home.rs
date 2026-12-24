@@ -485,7 +485,7 @@ struct Mark {
     v: P,
     letters: P,
     glints: RefCell<Vec<Glint>>,
-    since: Instant,
+    since: Cell<Instant>,
     moving: Cell<bool>,
 }
 
@@ -507,12 +507,15 @@ pub fn wordmark(wide: c_int, alive: bool) -> P {
         let area = gtk_drawing_area_new();
         gtk_widget_set_size_request(area, wide, (wide as f64 * MARK.1 / MARK.0).round() as c_int);
         let (v, letters) = PATHS.with(|p| (p[0], p[1]));
-        let mark = Rc::new(Mark { v, letters, glints: RefCell::default(), since: Instant::now(), moving: Cell::new(false) });
+        let mark = Rc::new(Mark { v, letters, glints: RefCell::default(), since: Cell::new(Instant::now()), moving: Cell::new(false) });
         let weak = Rc::downgrade(&mark);
         gtk_drawing_area_set_draw_func(area, draw_mark, Rc::into_raw(mark) as P, Some(gone));
         if alive {
             when(area, "map", move |b| {
                 if b.settings.motion && !theme::calm(b) && weak.upgrade().is_some_and(|m| !m.moving.replace(true)) {
+                    if let Some(m) = weak.upgrade() {
+                        m.since.set(Instant::now());
+                    }
                     shine(area, weak.clone(), b.window);
                 }
             });
@@ -521,13 +524,16 @@ pub fn wordmark(wide: c_int, alive: bool) -> P {
     }
 }
 
-/// Moves the light on, a few times a second, while anyone could be looking.
+/// How long there's light in it, once it's there to see.
+const SHINES: f64 = 40.0;
+
+/// Moves the light on, a few times a second, while anyone could be looking, until it fades.
 fn shine(area: P, mark: Weak<Mark>, window: P) {
     let seen = unsafe { gtk_window_is_active(window) != 0 };
     after(if seen { 0.08 } else { 1.0 }, move || {
         let Some(m) = mark.upgrade() else { return };
         unsafe {
-            if gtk_widget_get_mapped(area) == 0 {
+            if gtk_widget_get_mapped(area) == 0 || m.since.get().elapsed().as_secs_f64() > SHINES {
                 m.moving.set(false);
                 return;
             }
@@ -562,12 +568,13 @@ unsafe extern "C" fn draw_mark(area: P, cr: P, w: c_int, _: c_int, data: P) {
     cairo_clip(cr);
     // Light on dark letters, and a blue one on white letters.
     let light = if col.r > 0.5 { (0.1, 0.55, 1.0) } else { (1.0, 1.0, 1.0) };
-    let t = mark.since.elapsed().as_secs_f64();
+    let t = mark.since.get().elapsed().as_secs_f64();
+    let left = ((SHINES - t) / 4.0).clamp(0.0, 1.0);
     for g in mark.glints.borrow().iter() {
         let at = ((t + g.ahead) / g.secs).fract();
         // There for the middle part of its time, brightest halfway.
         let up = ((at - 0.3) / 0.4).clamp(0.0, 1.0);
-        let shows = (up * std::f64::consts::PI).sin();
+        let shows = (up * std::f64::consts::PI).sin() * left;
         if shows <= 0.01 {
             continue;
         }

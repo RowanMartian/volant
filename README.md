@@ -54,7 +54,16 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
 - **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
   the system's own SQLite.
 
+- **The jet** (`volant-core::jet`, `mac/jet.rs`, `linux/jet.rs`): the same model as on the website, worked out in Rust and drawn as
+  flat shapes with the system's own 2D graphics. It hangs over the new tab page, looks where the pointer goes, comes to rest
+  after 40 seconds, and flies off over the results when you search. Nothing waits for it, clicks go through it, and it
+  draws nothing once it's still or out of sight.
+- **Motion**: tabs, panels and buttons move into place with the system's own animations (Core Animation, GTK's CSS), once each.
+  Settings has a switch for each of these, and with the system set to reduce motion everything keeps still.
+
 **volant on macOS** (objc2, objc2-app-kit, objc2-web-kit, block2, dispatch2)
+- The window's red, yellow and green buttons are held level with Volant's own (`lights.rs`): macOS puts them back in the corner
+  whenever the title changes, so Volant looks before each time the window is drawn. The smoke test measures where they are.
 - The window is ordered front before WebKit is touched; the first tab's `WKWebView` is created on the next turn.
 - Networking for lists and updates (`net.rs`): volant-core's HTTP over TLS connections from the Network framework,
   through hand-written C bindings, so certificate validation and encryption stay the system's.

@@ -166,6 +166,14 @@ pub fn widen(v: &NSView, to: NSRect) {
     layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
 }
 
+/// How far down `root` the top of `v` looks to be this moment, on the way or there (for the smoke test).
+pub fn seen_at(v: &NSView, root: &NSView) -> f64 {
+    let (Some(l), Some(r)) = (v.layer(), root.layer()) else { return -1.0 };
+    let (Some(l), Some(r)) = (unsafe { l.presentationLayer() }, unsafe { r.presentationLayer() }) else { return -1.0 };
+    let y = r.convertPoint_fromLayer(l.bounds().origin, Some(&l)).y;
+    if root.isFlipped() && !r.isGeometryFlipped() && !r.contentsAreFlipped() { r.bounds().size.height - y } else { y }
+}
+
 /// What a pressed button's picture does.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Press {
