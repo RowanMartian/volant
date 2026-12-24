@@ -162,6 +162,7 @@ pub fn settle(b: &Browser) {
         if !s.is_hanging() {
             s.hang(Perch { x: ROOM.0 / 2.0, y: LOW, long: LONG });
         }
+        j.view.setAlphaValue(s.opacity());
     }
     raise(b);
     go_on(b);

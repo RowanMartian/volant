@@ -83,6 +83,7 @@ impl Sky {
             s.set_calm(theme::calm(b));
             // (Whereabouts comes with how wide the area turns out: see `draw`.)
             s.hang(Perch { x: ROOM.0 as f64 / 2.0, y: LOW, long: LONG });
+            unsafe { gtk_widget_set_opacity(self.area, s.opacity()) };
         }
         self.go_on();
     }
@@ -119,7 +120,9 @@ impl Sky {
 fn beat(sky: Weak<Sky>) {
     after(OFTEN, move || {
         let Some(s) = sky.upgrade() else { return };
-        let seen = unsafe { gtk_widget_get_mapped(s.area) != 0 && gtk_window_is_active(gtk_widget_get_root(s.area)) != 0 };
+        // (In a window that's not the one in use it still comes into sight, and then waits.)
+        let coming = s.show.borrow().opacity() < 1.0;
+        let seen = unsafe { gtk_widget_get_mapped(s.area) != 0 && (coming || gtk_window_is_active(gtk_widget_get_root(s.area)) != 0) };
         if seen && s.step() {
             beat(sky);
         } else {

@@ -169,6 +169,7 @@ extern "C" {
     pub fn gtk_switch_get_active(s: P) -> c_int;
     pub fn gtk_label_new(text: Str) -> P;
     pub fn gtk_label_set_text(l: P, text: Str);
+    pub fn gtk_label_get_text(l: P) -> *const c_char;
     pub fn gtk_label_set_max_width_chars(l: P, n: c_int);
     pub fn gtk_label_set_ellipsize(l: P, mode: c_int);
     pub fn gtk_label_set_xalign(l: P, x: f32);
@@ -196,7 +197,8 @@ extern "C" {
     pub fn gtk_text_view_set_wrap_mode(t: P, how: c_int);
     pub fn gtk_text_buffer_set_text(b: P, text: Str, len: c_int);
     pub fn gtk_list_box_new() -> P;
-    pub fn gtk_list_box_append(l: P, row: P);
+    pub fn gtk_list_box_insert(l: P, row: P, at: c_int);
+    pub fn gtk_list_box_row_get_index(r: P) -> c_int;
     pub fn gtk_list_box_remove(l: P, row: P);
     pub fn gtk_list_box_select_row(l: P, row: P);
     pub fn gtk_list_box_set_selection_mode(l: P, mode: c_int);
@@ -237,6 +239,7 @@ extern "C" {
     pub fn gtk_widget_unparent(w: P);
     pub fn gtk_widget_insert_action_group(w: P, name: Str, group: P);
     pub fn gtk_widget_add_css_class(w: P, class: Str);
+    pub fn gtk_widget_has_css_class(w: P, name: *const c_char) -> c_int;
     pub fn gtk_widget_remove_css_class(w: P, class: Str);
     pub fn gtk_widget_set_size_request(w: P, width: c_int, height: c_int);
     pub fn gtk_widget_set_hexpand(w: P, on: c_int);
@@ -281,13 +284,10 @@ extern "C" {
     pub fn gtk_widget_get_root(w: P) -> P;
     pub fn gtk_widget_set_opacity(w: P, to: c_double);
     pub fn gtk_widget_add_tick_callback(w: P, f: unsafe extern "C" fn(P, P, P) -> c_int, data: P, destroy: Option<unsafe extern "C" fn(P)>) -> c_uint;
-    pub fn gtk_widget_insert_before(w: P, parent: P, next: P);
     pub fn gtk_revealer_new() -> P;
     pub fn gtk_revealer_set_child(r: P, w: P);
     pub fn gtk_revealer_set_reveal_child(r: P, on: c_int);
     pub fn gtk_revealer_set_transition_duration(r: P, ms: c_uint);
-    pub fn gtk_revealer_set_transition_type(r: P, how: c_int);
-    pub fn gdk_frame_clock_get_frame_time(c: P) -> i64;
     pub fn gtk_event_controller_key_new() -> P;
     pub fn gtk_event_controller_set_propagation_phase(c: P, phase: c_int);
     pub fn gtk_event_controller_get_current_event_state(c: P) -> c_uint;

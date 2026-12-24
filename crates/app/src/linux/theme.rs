@@ -2,7 +2,7 @@
 //! flat. Surfaces are told apart by fill alone: no borders, shadows or gradients.
 
 use super::ffi::*;
-use super::gtk::when_changed;
+use super::gtk::{set_class, when_changed};
 use super::{web, Browser};
 use crate::shared::palette::TILE_COLORS;
 use std::cell::Cell;
@@ -36,6 +36,8 @@ pub fn start(b: &mut Browser) {
         for what in ["dark", "accent-color"] {
             when_changed(look, what, repaint);
         }
+        // (The desktop's own setting, while it's running.)
+        when_changed(gtk_settings_get_default(), "gtk-enable-animations", |b| set_class(b.window, "lively", lively(b)));
     }
     // What the desktop says first.
     let on = std::mem::replace(&mut b.settings.motion, true);
@@ -71,6 +73,11 @@ pub fn calm(b: &Browser) -> bool {
 
 const ANIMATIONS: &std::ffi::CStr = c"gtk-enable-animations";
 
+/// Whether things move now.
+pub fn lively(b: &Browser) -> bool {
+    b.settings.motion && !calm(b)
+}
+
 /// Things move into place, or are just there: GTK's own, and Volant's.
 pub fn apply_motion(b: &Browser) {
     unsafe {
@@ -81,6 +88,7 @@ pub fn apply_motion(b: &Browser) {
             g_object_set(all, ANIMATIONS.as_ptr(), 0 as std::ffi::c_int, NONE);
         }
     }
+    set_class(b.window, "lively", lively(b));
 }
 
 /// Works out the look and repaints everything in it.
@@ -147,7 +155,8 @@ const CSS: &str = "
 .volant .newtabline button { font-weight: normal; padding: 0 10px; min-height: 34px; }
 .volant .newtabline button.named { background-color: alpha(currentColor, .08); font-size: .9em; min-height: 26px; }
 .volant .tabs { background: none; padding: 0; }
-.volant .tabs > row { padding: 0 4px 0 10px; margin: 0 8px 2px 8px; min-height: 36px; border-radius: 9px; }
+.volant .tabs > row { padding: 0 4px 0 10px; margin: 0 8px 2px 8px; min-height: 0; border-radius: 9px; }
+.volant .tabs > row > revealer > box { min-height: 36px; }
 .volant .tabs > row.last-pin { margin-bottom: 14px; }
 .volant .tabs > row.asleep .title { opacity: .55; }
 .volant .tabs > row button { min-width: 24px; min-height: 24px; padding: 0; opacity: 0; }
@@ -206,5 +215,41 @@ const CSS: &str = "
 .volant .facts > box { background-color: alpha(currentColor, .05); border-radius: 12px; padding: 14px; }
 .volant textview, .volant textview > text { background: none; }
 .volant .filters { background-color: alpha(currentColor, .05); border-radius: 12px; padding: 12px; }
+/* Things that move, once each and then they're still. Only in a lively window. */
+@keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+@keyframes appear { from { opacity: 0; } }
+@keyframes appear-too { from { opacity: 0; } }
+@keyframes drop-in { from { opacity: 0; transform: translateY(-10px); } }
+@keyframes slide-in { from { opacity: 0; transform: translateX(-14px); } }
+@keyframes go { to { opacity: 0; } }
+@keyframes turn { from { transform: rotate(-90deg); } }
+@keyframes turn-too { from { transform: rotate(-90deg); } }
+.lively .opens { animation: drop-in 160ms ease-out; }
+.lively .opens.scrim { animation: appear 160ms ease-out; }
+.lively .goes { animation: go 120ms ease-in forwards; }
+.lively .tabs > row.new { animation: slide-in 180ms ease-out; }
+.lively .tabs > row { transition: background-color 130ms ease-out; }
+.lively .tabs > row button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
+.lively .address button.go.one label { animation: appear 180ms ease-out; }
+.lively .address button.go.two label { animation: appear-too 180ms ease-out; }
+.lively button image { transition: transform 180ms ease-out, opacity 130ms ease-out; }
+.lively button.back:hover image { transform: translateX(-2px); }
+.lively button.back:active image { transform: translateX(-5px); }
+.lively button.forward:hover image { transform: translateX(2px); }
+.lively button.forward:active image { transform: translateX(5px); }
+.lively button.reload image { animation: turn 260ms ease-out; }
+.lively button.reload.stops image { animation: turn-too 260ms ease-out; }
+.lively button.plus:hover image { transform: rotate(90deg); }
+.lively button.gear:hover image { transform: rotate(60deg); }
+.lively button.dips:active image { transform: scale(.8); }
+.lively .home .come { animation: arrive 340ms ease-out backwards; }
+.lively .home .come.second { animation-delay: 50ms; }
+.lively .home .come.third { animation-delay: 100ms; }
+.lively .home .favourite .tile { transition: transform 200ms ease-out; }
+.lively .home .favourite:hover .tile { transform: translateY(-3px) scale(1.05); }
+.lively .home .favourite:active .tile { transform: scale(.95); }
+.lively .home .edit image { transition: transform 220ms ease-out; }
+.lively .home .edit:hover image { transform: rotate(-10deg); }
+.lively .sheet, .lively .listhead, .lively .things { animation: arrive 260ms ease-out backwards; }
 .volant .key { background-color: alpha(currentColor, .1); border-radius: 6px; padding: 2px 8px; font-size: .9em; }
 ";

@@ -2,7 +2,7 @@
 //! open tabs, over the page.
 
 use super::ffi::*;
-use super::gtk::{class, clamp, column, icon, label, on_press, row, show, START, CENTER};
+use super::gtk::{class, clamp, close_down, column, icon, label, on_press, open_up, row, show, START, CENTER};
 use super::{actions, jet, keys, ui, Browser};
 use crate::shared::instant;
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
@@ -106,8 +106,9 @@ pub fn open(b: &mut Browser, _mode: Mode, url: &str) {
     b.command.shown = url.to_string();
     unsafe {
         gtk_editable_set_text(b.command.entry, c(url).as_ptr());
-        gtk_widget_set_visible(b.command.scrim, 1);
-        gtk_widget_set_visible(b.command.panel, 1);
+        for w in [b.command.scrim, b.command.panel] {
+            open_up(w);
+        }
         gtk_widget_grab_focus(b.command.entry);
         gtk_editable_select_region(b.command.entry, 0, -1);
     }
@@ -119,9 +120,8 @@ pub fn close(b: &mut Browser) {
     if !std::mem::take(&mut b.command.open) {
         return;
     }
-    unsafe {
-        gtk_widget_set_visible(b.command.scrim, 0);
-        gtk_widget_set_visible(b.command.panel, 0);
+    for w in [b.command.scrim, b.command.panel] {
+        close_down(b, w, is_open);
     }
     instant::field_closed(b);
     ui::focus_page(b);
@@ -255,6 +255,9 @@ fn go(b: &mut Browser, url: &str, new_tab: bool) {
 }
 
 fn choose(b: &mut Browser, i: usize, new_tab: bool) {
+    if !b.command.open {
+        return;
+    }
     match b.command.suggs.get(i).cloned() {
         Some(Sugg::Go(url) | Sugg::Page { url, .. }) => go(b, &url, new_tab),
         Some(Sugg::Search(q)) => go(b, &search::search_url(&b.settings.engine, &q), new_tab),

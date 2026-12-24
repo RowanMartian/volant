@@ -63,6 +63,30 @@ pub fn show(w: P, on: bool) {
     unsafe { gtk_widget_set_visible(w, on as c_int) };
 }
 
+/// Shows `w` coming into place.
+pub fn open_up(w: P) {
+    set_class(w, "goes", false);
+    set_class(w, "opens", true);
+    show(w, true);
+}
+
+/// Hides `w` once it has faded, unless it `is_back` by then.
+pub fn close_down(b: &Browser, w: P, is_back: fn(&Browser) -> bool) {
+    set_class(w, "opens", false);
+    if !super::theme::lively(b) {
+        return show(w, false);
+    }
+    set_class(w, "goes", true);
+    super::after(0.13, move || {
+        super::with(move |b| {
+            if !is_back(b) {
+                show(w, false);
+                set_class(w, "goes", false);
+            }
+        })
+    });
+}
+
 pub fn tip(w: P, text: &str) {
     unsafe { gtk_widget_set_tooltip_text(w, c(text).as_ptr()) };
 }

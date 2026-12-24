@@ -4,10 +4,12 @@
 use super::command::{self, Mode};
 use super::ffi::*;
 use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_changed, when_clicked, CENTER, START};
-use super::{actions, blocking, find, help, later, system, web, with, Browser};
+use super::{actions, blocking, find, help, later, system, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
 use crate::shared::{import, logins, palette::tile, sleep, spaces};
+use std::cell::Cell;
 use std::ffi::{c_double, c_int};
+use std::time::Instant;
 use volant_core::omnibox;
 use volant_core::tabs::{Kept, TabId};
 
@@ -16,6 +18,8 @@ const SIDEBAR_W: c_double = 260.0;
 struct Row {
     id: TabId,
     root: P,
+    /// It opens to make room, and closes to give it back.
+    fold: P,
     icon: SiteIcon,
     title: P,
     pin: P,
@@ -39,6 +43,7 @@ pub struct Ui {
     /// A waking tab's picture, over its page until that's back.
     cover: P,
     progress: P,
+    line: Line,
     /// Where the jet flies: over the page, once it's needed.
     pub sky: Option<std::rc::Rc<super::jet::Sky>>,
     back: P,
@@ -70,6 +75,16 @@ pub struct Ui {
     asked: Vec<Question>,
     /// A page (a video, say) has the whole window.
     page_full: bool,
+}
+
+/// The loading line, which gets to where it's going a little later than it's told.
+#[derive(Default)]
+struct Line {
+    /// Whose loading it shows.
+    tab: Cell<Option<TabId>>,
+    now: Cell<f64>,
+    to: Cell<f64>,
+    last: Cell<Option<Instant>>,
 }
 
 struct Question {
@@ -220,6 +235,9 @@ impl Ui {
             let forward = hook(icon_button(icon("go-next", 16), "Forward (Alt+Right)"), actions::forward);
             let reload_icon = icon("view-refresh", 16);
             let reload = hook(icon_button(reload_icon, "Reload (Ctrl+R)"), actions::reload_or_stop);
+            class(back, "back");
+            class(forward, "forward");
+            class(reload, "reload");
             for w in [reload, forward, back] {
                 adw_header_bar_pack_end(head, w);
             }
@@ -244,12 +262,15 @@ impl Ui {
             on_press(shield, 3, |b, _, _| shield_menu(b));
             let reader = hook(icon_button(icon("view-dual", 16), "Show Reader (Ctrl+Alt+R)"), actions::toggle_reader);
             let key = hook(icon_button(icon("dialog-password", 16), "Fill in your password"), key_pressed);
+            for w in [key, shield, reader] {
+                class(w, "dips");
+            }
             add(pill, &[address, key, shield, reader]);
 
             let inner = row(9);
             add(inner, &[icon("list-add", 16), label("New Tab")]);
             let new_tab = hook(gtk::button(inner, "New Tab (Ctrl+T)"), actions::new_tab);
-            class(new_tab, "flat");
+            class(new_tab, "flat plus");
             gtk_widget_set_hexpand(new_tab, 1);
             let inner = row(0);
             let (space_icon, space_name) = (icon("view-paged", 16), label(""));
@@ -295,6 +316,7 @@ impl Ui {
             let middle = gtk::spring();
             add(middle, &[downloads]);
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
+            class(settings, "gear");
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
             add(footer, &[settings, menu, middle, hide]);
             adw_toolbar_view_add_bottom_bar(side, footer);
@@ -356,6 +378,7 @@ impl Ui {
                 stack,
                 cover,
                 progress,
+                line: Line::default(),
                 sky: None,
                 back,
                 forward,
@@ -474,7 +497,10 @@ fn make_row(id: TabId) -> Row {
     unsafe {
         let root = gtk_list_box_row_new();
         let line = row(9);
-        gtk_list_box_row_set_child(root, line);
+        let fold = gtk_revealer_new();
+        gtk_revealer_set_transition_duration(fold, 160);
+        gtk_revealer_set_child(fold, line);
+        gtk_list_box_row_set_child(root, fold);
         let icon = SiteIcon::new(16);
         let title = label("");
         class(title, "title");
@@ -486,7 +512,7 @@ fn make_row(id: TabId) -> Row {
         add(line, &[icon.root, title, pin, close]);
         on_press(root, 2, move |b, _, _| actions::close_tab(b, id));
         on_press(root, 3, move |b, _, _| tab_menu(b, id));
-        Row { id, root, icon, title, pin }
+        Row { id, root, fold, icon, title, pin }
     }
 }
 
@@ -517,16 +543,52 @@ fn fill_row(b: &Browser, r: &Row) {
     }
 }
 
-/// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
+/// Brings the tab list up to date. Rows of tabs that stay, stay: new ones make
+/// room for themselves, and those of closed tabs give it back.
 pub fn sync_tabs(b: &mut Browser) {
     let same = b.ui.rows.len() == b.tabs.here().count() && b.ui.rows.iter().zip(b.tabs.here()).all(|(r, t)| r.id == t.id);
     if !same {
-        for r in &b.ui.rows {
+        let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
+        let kept: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).filter(|id| ids.contains(id)).collect();
+        // Moved around, or another space's tabs: they're all put in again.
+        let again = kept.is_empty() || !ids.iter().filter(|id| kept.contains(id)).eq(kept.iter());
+        let (mut old, mut rows) = (std::mem::take(&mut b.ui.rows), Vec::<Row>::with_capacity(ids.len()));
+        for r in if again { std::mem::take(&mut old) } else { Vec::new() } {
             unsafe { gtk_list_box_remove(b.ui.list, r.root) };
         }
-        b.ui.rows = b.tabs.here().map(|t| make_row(t.id)).collect();
-        for r in &b.ui.rows {
-            unsafe { gtk_list_box_append(b.ui.list, r.root) };
+        for &id in &ids {
+            let r = match old.iter().position(|r| r.id == id) {
+                Some(i) => old.remove(i),
+                None => {
+                    let r = make_row(id);
+                    unsafe {
+                        // (Rows that are closing are still among them.)
+                        let at = rows.last().map_or(0, |last| gtk_list_box_row_get_index(last.root) + 1);
+                        if again {
+                            gtk_revealer_set_reveal_child(r.fold, 1);
+                        }
+                        gtk_list_box_insert(b.ui.list, r.root, at);
+                        gtk_revealer_set_reveal_child(r.fold, 1);
+                    }
+                    set_class(r.root, "new", !kept.contains(&id));
+                    r
+                }
+            };
+            rows.push(r);
+        }
+        b.ui.rows = rows;
+        for r in old {
+            let root = r.root;
+            unsafe {
+                gtk_widget_set_can_target(root, 0);
+                gtk_revealer_set_reveal_child(r.fold, 0);
+            }
+            set_class(root, "goes", true);
+            if theme::lively(b) {
+                super::after(0.18, move || with(move |b| unsafe { gtk_list_box_remove(b.ui.list, root) }));
+            } else {
+                unsafe { gtk_list_box_remove(b.ui.list, root) };
+            }
         }
     }
     let pinned = b.tabs.here().filter(|t| t.pinned).count();
@@ -536,6 +598,19 @@ pub fn sync_tabs(b: &mut Browser) {
     }
     update_chrome(b);
     super::mark_dirty(b);
+}
+
+/// Whether the list shows each tab once, in order, and nothing else (for the smoke test).
+pub fn rows_match(b: &Browser) -> bool {
+    let mut shown = Vec::new();
+    unsafe {
+        let mut row = gtk_widget_get_first_child(b.ui.list);
+        while !row.is_null() {
+            shown.push(row);
+            row = gtk_widget_get_next_sibling(row);
+        }
+    }
+    shown.len() == b.tabs.here().count() && shown.iter().zip(&b.ui.rows).zip(b.tabs.here()).all(|((at, r), t)| *at == r.root && r.id == t.id)
 }
 
 /// Refreshes one tab's row (title, icon) without touching the rest.
@@ -623,7 +698,13 @@ pub fn update_chrome(b: &Browser) {
     let a = suggest::address(b);
     let w = b.tabs.active.and_then(|id| b.webs.get(&id));
     unsafe {
-        gtk_label_set_text(ui.address_text, c(&a.text).as_ptr());
+        if text(gtk_label_get_text(ui.address_text)) != a.text {
+            gtk_label_set_text(ui.address_text, c(&a.text).as_ptr());
+            // (The other of two names for the same fade: that starts it again.)
+            let one = gtk_widget_has_css_class(ui.address, c"one".as_ptr()) != 0;
+            set_class(ui.address, "one", !one);
+            set_class(ui.address, "two", one);
+        }
         set_icon(ui.address_icon, match a.mark {
             Mark::Search => "system-search",
             Mark::Secure => "channel-secure",
@@ -646,6 +727,7 @@ pub fn update_chrome(b: &Browser) {
         gtk_widget_set_sensitive(ui.forward, can(webkit_web_view_can_go_forward));
         let loading = can(webkit_web_view_is_loading) != 0;
         set_icon(ui.reload_icon, if loading { "process-stop" } else { "view-refresh" });
+        set_class(ui.reload, "stops", loading);
         gtk_widget_set_tooltip_text(ui.reload, if loading { c"Stop".as_ptr() } else { c"Reload (Ctrl+R)".as_ptr() });
         let space = spaces::label(b);
         show(ui.space_icon, space.is_none());
@@ -666,14 +748,26 @@ pub fn cover(b: &Browser, kept: &Kept) -> bool {
         }
         let Some(picture) = picture(&kept.picture) else { return false };
         gtk_picture_set_paintable(b.ui.cover, picture.ptr());
+        set_class(b.ui.cover, "goes", false);
+        gtk_widget_set_can_target(b.ui.cover, 1);
         show(b.ui.cover, true);
         true
     }
 }
 
 pub fn uncover(b: &Browser) {
-    show(b.ui.cover, false);
-    unsafe { gtk_picture_set_paintable(b.ui.cover, NULL) };
+    unsafe { gtk_widget_set_can_target(b.ui.cover, 0) };
+    gtk::close_down(b, b.ui.cover, sleep::is_covered);
+    if !theme::lively(b) {
+        return unsafe { gtk_picture_set_paintable(b.ui.cover, NULL) };
+    }
+    super::after(0.2, || {
+        with(|b| {
+            if !sleep::is_covered(b) {
+                unsafe { gtk_picture_set_paintable(b.ui.cover, NULL) }
+            }
+        })
+    });
 }
 
 unsafe extern "C" fn cover_scrolled(_: P, _: c_double, _: c_double, _: P) -> c_int {
@@ -684,13 +778,57 @@ unsafe extern "C" fn cover_scrolled(_: P, _: c_double, _: c_double, _: P) -> c_i
 pub fn update_progress(b: &Browser) {
     let w = b.tabs.active.and_then(|id| b.webs.get(&id));
     let at = w.filter(|w| unsafe { webkit_web_view_is_loading(w.view.ptr()) } != 0 && !web::uri(w).starts_with("volant:"));
-    unsafe {
-        if let Some(w) = at {
-            let whole = gtk_widget_get_width(b.ui.stage) as f64;
-            gtk_widget_set_size_request(b.ui.progress, (whole * webkit_web_view_get_estimated_load_progress(w.view.ptr())) as c_int, 3);
+    let (line, front) = (&b.ui.line, b.tabs.active);
+    let whole = unsafe { gtk_widget_get_width(b.ui.stage) } as f64;
+    let ended = line.tab.get();
+    let Some(w) = at else {
+        line.tab.set(None);
+        if ended.is_some() && ended == front && theme::lively(b) {
+            // It gets there, and goes.
+            line_to(b, whole);
+            gtk::close_down(b, b.ui.progress, |b| b.ui.line.tab.get().is_some());
+        } else if ended.is_some() {
+            show(b.ui.progress, false);
         }
-        show(b.ui.progress, at.is_some());
+        return;
+    };
+    if line.tab.replace(front) != front {
+        // It starts over for another page.
+        line.now.set(0.0);
+        set_class(b.ui.progress, "goes", false);
+        show(b.ui.progress, true);
     }
+    line_to(b, whole * unsafe { webkit_web_view_get_estimated_load_progress(w.view.ptr()) });
+}
+
+fn line_to(b: &Browser, to: f64) {
+    let line = &b.ui.line;
+    line.to.set(to);
+    if !theme::lively(b) {
+        line.now.set(to);
+        unsafe { gtk_widget_set_size_request(b.ui.progress, to as c_int, 3) };
+    } else if line.last.get().is_none() {
+        line.last.set(Some(Instant::now()));
+        unsafe { gtk_widget_add_tick_callback(b.ui.progress, line_moved, NULL, None) };
+    }
+}
+
+/// The next frame, as long as the line isn't where it's going.
+unsafe extern "C" fn line_moved(w: P, _: P, _: P) -> c_int {
+    super::try_with(|b| {
+        let line = &b.ui.line;
+        let now = Instant::now();
+        let dt = line.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
+        let left = line.to.get() - line.now.get();
+        let there = left.abs() < 1.0;
+        line.now.set(if there { line.to.get() } else { line.to.get() - left * (-14.0 * dt).exp() });
+        gtk_widget_set_size_request(w, line.now.get() as c_int, 3);
+        if there {
+            line.last.set(None);
+        }
+        !there as c_int
+    })
+    .unwrap_or(1)
 }
 
 /// The footer's line about the newest download. It goes a little after it's done.

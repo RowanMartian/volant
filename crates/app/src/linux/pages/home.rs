@@ -314,6 +314,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         let mark = wordmark(280, true);
         gtk_widget_set_halign(mark, CENTER);
         gtk_widget_set_margin_bottom(mark, 30);
+        class(mark, "come");
         let air = Air::perch(b, root);
         let field = gtk_entry_new();
         gtk_entry_set_placeholder_text(field, c(&format!("Search {} or enter an address", search::engine(&b.settings.engine).name)).as_ptr());
@@ -332,7 +333,10 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         gtk_flow_box_set_row_spacing(sites, 8);
         gtk_widget_set_halign(sites, CENTER);
         gtk_widget_set_margin_top(sites, 36);
-        add(col, &[air.area, mark, clamp(field, 560)]);
+        let search = clamp(field, 560);
+        class(search, "come second");
+        class(sites, "come third");
+        add(col, &[air.area, mark, search]);
         if private {
             let said = words("These tabs keep no history, and their cookies and site data go when the last one closes. Downloads and favourites stay. Your network and the sites you visit can still see you.", "dim-label");
             gtk_label_set_justify(said, 2);

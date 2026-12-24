@@ -15,6 +15,8 @@ thread_local! {
     static MISSING: Cell<Vec<&'static str>> = const { Cell::new(Vec::new()) };
     /// The jet flew when something was looked for, and was gone after.
     static FLEW: Cell<bool> = const { Cell::new(false) };
+    /// Every tab had its row, in order, and there were no others.
+    static ROWS: Cell<bool> = const { Cell::new(false) };
     /// What the page on the web was called.
     static TITLE: Cell<String> = const { Cell::new(String::new()) };
 }
@@ -157,6 +159,26 @@ pub fn run() {
         (1.2, Some("7-settings-dark"), Box::new(|_| {})),
         page("welcome"),
         (1.2, Some("7-welcome-dark"), Box::new(|_| {})),
+        // Tabs come and go, and their rows with them.
+        (0.6, None, Box::new(|b| {
+            for u in ["volant://history", "volant://bookmarks"] {
+                actions::open_tab(b, u, true);
+            }
+        })),
+        (0.6, None, Box::new(|b| {
+            actions::close_current(b);
+            let second = b.tabs.here().nth(1).map(|t| t.id);
+            if let Some(id) = second {
+                actions::close_tab(b, id);
+            }
+        })),
+        (0.05, None, Box::new(|b| {
+            actions::open_tab(b, "volant://history", false);
+            if let Some(id) = b.tabs.active {
+                actions::toggle_pin(b, id);
+            }
+        })),
+        (0.8, None, Box::new(|b| ROWS.with(|r| r.set(super::ui::rows_match(b))))),
         (1.0, None, Box::new(actions::toggle_sidebar)),
         (1.2, Some("8-no-sidebar"), Box::new(actions::toggle_sidebar)),
         (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
@@ -184,9 +206,10 @@ pub fn run() {
             let kb = rss.lines().find_map(|l| l.strip_prefix("Pss:")).unwrap_or("?").trim().to_string();
             let missing = MISSING.with(|m| m.take()).join(" ");
             let flew = FLEW.with(|f| f.get());
-            let verdict = if !flew || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
+            let rows = ROWS.with(|r| r.get());
+            let verdict = if !flew || !rows || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
-                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nthe jet flew by, and was gone after: {flew}\n{verdict}\n",
+                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nthe jet flew by, and was gone after: {flew}\na row for each tab after some came and went: {rows}\n{verdict}\n",
                 b.tabs.len(),
                 if missing.is_empty() { "none" } else { &missing }
             );

@@ -1,7 +1,7 @@
 //! Find on page (Ctrl+F): a small filled bar in the page's top-right corner.
 
 use super::ffi::*;
-use super::gtk::{add, class, icon, icon_button, row, show, when, END, START};
+use super::gtk::{add, class, close_down, open_up, icon, icon_button, row, show, when, END, START};
 use super::{actions, keys, ui, with, Browser};
 use std::ffi::{c_int, c_uint};
 
@@ -79,7 +79,7 @@ pub fn open(b: &mut Browser) {
     }
     b.find.open = true;
     unsafe {
-        gtk_widget_set_visible(b.find.bar, 1);
+        open_up(b.find.bar);
         gtk_widget_grab_focus(b.find.entry);
         gtk_editable_select_region(b.find.entry, 0, -1);
     }
@@ -90,8 +90,8 @@ pub fn close(b: &mut Browser) {
     if !std::mem::take(&mut b.find.open) {
         return;
     }
+    close_down(b, b.find.bar, is_open);
     unsafe {
-        gtk_widget_set_visible(b.find.bar, 0);
         if let Some(f) = finder(b) {
             webkit_find_controller_search_finish(f);
         }
