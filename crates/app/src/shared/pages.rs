@@ -1,7 +1,7 @@
 //! Volant's own pages (volant://welcome, newtab, settings, history) and the
 //! messages they send back.
 
-use super::{favicons, spaces, weather};
+use super::{favicons, logins, spaces, weather};
 use crate::os::{actions, blocking, system, theme, ui, updater, web, Browser};
 use volant_core::json::{self, Obj};
 use volant_core::search::{self, ENGINES};
@@ -13,6 +13,7 @@ const WELCOME: &str = include_str!("../../../../assets/pages/welcome.html");
 const NEWTAB: &str = include_str!("../../../../assets/pages/newtab.html");
 const SETTINGS: &str = include_str!("../../../../assets/pages/settings.html");
 const HISTORY: &str = include_str!("../../../../assets/pages/history.html");
+const PASSWORDS: &str = include_str!("../../../../assets/pages/passwords.html");
 const ERROR: &str = include_str!("../../../../assets/pages/error.html");
 const READER: &str = include_str!("../../../../assets/pages/reader.html");
 const BLOCKER: &str = include_str!("../../../../assets/pages/blocker.html");
@@ -32,6 +33,7 @@ fn settings_json(b: &Browser) -> String {
         .num("suspend_minutes", s.suspend_minutes)
         .str("memory_limit", &if s.memory_limit == volant_core::store::AUTO { "auto".into() } else { s.memory_limit.to_string() })
         .bool("instant", s.instant)
+        .bool("passwords", s.passwords)
         .bool("canard", s.canard)
         .done()
 }
@@ -113,6 +115,7 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         }
         "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
         "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
+        "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
         "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         "error" | "reader" => ("text/html", real_page(url)),
         _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
@@ -230,6 +233,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 b.favorites.save(&b.paths.favorites);
             }
         }
+        "loginList" | "loginCopy" | "loginRemove" | "loginImport" => logins::handle(b, cmd, value),
         "spaceAdd" => spaces::add(b, value),
         "spaceRename" => {
             if let Some((id, name)) = value.split_once('\t').and_then(|(id, name)| Some((id.parse().ok()?, name))) {

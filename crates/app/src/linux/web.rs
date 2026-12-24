@@ -2,7 +2,7 @@
 
 use super::ffi::*;
 use super::{actions, blocking, find, later, system, theme, ui, with, Browser, Paths};
-use crate::shared::{files, instant, pages, sleep, spaces};
+use crate::shared::{files, instant, logins, pages, sleep, spaces};
 use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
 use volant_core::omnibox;
@@ -126,6 +126,10 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
         on(ucm.0, "script-message-received::volant", message as *const (), id);
         on(ucm.0, "script-message-received::volantPicker", picked as *const (), id);
         webkit_user_content_manager_register_script_message_handler(ucm.0, c"volantPicker".as_ptr(), NONE);
+        // Only in Canard's own world: the page can't speak to it, or see it.
+        let handler = c(canard::logins::HANDLER);
+        on(ucm.0, &format!("script-message-received::{}", canard::logins::HANDLER), login_said as *const (), id);
+        webkit_user_content_manager_register_script_message_handler(ucm.0, handler.as_ptr(), c"canard".as_ptr());
         let ty = webkit_web_view_get_type();
         let (content, settings) = (c"user-content-manager".as_ptr(), c"settings".as_ptr());
         let view = match opener {
@@ -432,6 +436,11 @@ unsafe extern "C" fn message(_ucm: P, value: P, data: P) {
     });
 }
 
+unsafe extern "C" fn login_said(_ucm: P, value: P, data: P) {
+    let said = take_text(jsc_value_to_string(value));
+    for_tab(data, move |b, id| logins::said(b, id, &said));
+}
+
 /// The element picker runs inside web pages; its messages carry a one-time token.
 unsafe extern "C" fn picked(_ucm: P, value: P, _: P) {
     let said = take_text(jsc_value_to_string(value));
@@ -550,6 +559,7 @@ unsafe extern "C" fn load_changed(view: P, event: c_int, data: P) {
             if let Some(w) = b.webs.get_mut(&id) {
                 w.storage = None;
             }
+            logins::gone(b, id);
         });
         // It's this page now: the buttons may mean something else.
         for_tab(data, |b, id| {
@@ -623,7 +633,11 @@ unsafe extern "C" fn permission(view: P, request: P, data: P) -> c_int {
     };
     let host = omnibox::host(&text(webkit_web_view_get_uri(view))).to_string();
     let request = Obj(g_object_ref(request));
-    with(move |b| ui::ask_permission(b, &format!("{host} wants to {what}"), request));
+    with(move |b| {
+        ui::question(b, &format!("{host} wants to {what}"), &["Don’t Allow", "Allow"], move |_, answer| unsafe {
+            if answer == 1 { webkit_permission_request_allow(request.0) } else { webkit_permission_request_deny(request.0) }
+        })
+    });
     1
 }
 

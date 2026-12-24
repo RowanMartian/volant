@@ -267,7 +267,7 @@ pub fn run(b: &mut Browser, tag: isize) {
         Cmd::CopyUrl => {
             let url = actions::current_url(b);
             if !url.is_empty() {
-                actions::copy_text(&url);
+                super::system::copy_text(b, &url);
             }
         }
         Cmd::ToggleSidebar => actions::toggle_sidebar(b),

@@ -18,6 +18,7 @@ pub mod ui;
 pub mod updater;
 mod views;
 pub mod net;
+pub mod vault;
 pub mod web;
 
 use objc2::rc::Retained;
@@ -32,7 +33,7 @@ use volant_core::history::History;
 use volant_core::store::{Settings, Spaces};
 use volant_core::tabs::{SpaceId, TabId, Tabs};
 
-use crate::shared::{instant, sleep, weather};
+use crate::shared::{instant, logins, sleep, weather};
 pub use crate::{COMMIT, VERSION};
 
 pub struct Paths {
@@ -99,6 +100,7 @@ pub struct Browser {
     pub blocking: blocking::State,
     pub sleep: sleep::State,
     pub instant: instant::State,
+    pub logins: logins::State,
     pub session_dirty: bool,
 }
 
@@ -244,6 +246,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         blocking: Default::default(),
         sleep: Default::default(),
         instant: Default::default(),
+        logins: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));

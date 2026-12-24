@@ -6,7 +6,7 @@ use super::ffi::*;
 use super::icons::{self, Icon};
 use super::{actions, blocking, later, system, web, with, Browser};
 use crate::shared::palette::{tile, TILE_COLORS};
-use crate::shared::{sleep, spaces};
+use crate::shared::{logins, sleep, spaces};
 use crate::shared::suggest::{self, tab_title, Mark};
 use std::ffi::{c_double, c_int};
 use volant_core::omnibox;
@@ -43,6 +43,8 @@ pub struct Ui {
     address: P,
     address_icon: P,
     address_text: P,
+    /// Fills in a password the system has for this page.
+    key: P,
     shield: P,
     shield_icon: P,
     reader: P,
@@ -57,10 +59,17 @@ pub struct Ui {
     downloads_text: P,
     question: P,
     question_text: P,
-    /// Permission requests waiting for an answer, the one shown first.
-    asked: Vec<(String, Obj)>,
+    answers: Vec<P>,
+    /// Questions waiting for an answer, the one shown first.
+    asked: Vec<Question>,
     /// A page (a video, say) has the whole window.
     page_full: bool,
+}
+
+struct Question {
+    text: String,
+    words: Vec<&'static str>,
+    then: Box<dyn FnOnce(&mut Browser, usize)>,
 }
 
 /// What a button in the window does.
@@ -78,11 +87,10 @@ enum Do {
     Settings,
     Sidebar,
     Downloads,
-    Allow,
-    Deny,
+    Key,
 }
-const DOS: [Do; 13] =
-    [Do::Back, Do::Forward, Do::Reload, Do::Address, Do::Shield, Do::Reader, Do::NewTab, Do::Space, Do::Settings, Do::Sidebar, Do::Downloads, Do::Allow, Do::Deny];
+const DOS: [Do; 12] =
+    [Do::Back, Do::Forward, Do::Reload, Do::Address, Do::Shield, Do::Reader, Do::NewTab, Do::Space, Do::Settings, Do::Sidebar, Do::Downloads, Do::Key];
 
 unsafe extern "C" fn clicked(_: P, data: P) {
     let what = DOS[data as usize];
@@ -106,8 +114,15 @@ unsafe extern "C" fn clicked(_: P, data: P) {
         Do::Settings => actions::open_or_switch(b, "volant://settings"),
         Do::Sidebar => actions::toggle_sidebar(b),
         Do::Downloads => actions::reveal_download(b),
-        Do::Allow => answer_permission(b, true),
-        Do::Deny => answer_permission(b, false),
+        Do::Key => {
+            let all = logins::choices(b);
+            if all.len() == 1 {
+                return logins::fill(b, 0);
+            }
+            let words: Vec<String> = all.iter().map(logins::words).collect();
+            let items: Vec<(&str, u64)> = words.iter().enumerate().map(|(i, w)| (w.as_str(), i as u64)).collect();
+            menu(b.ui.key, &items, login_chosen, 0);
+        }
     });
 }
 
@@ -272,6 +287,8 @@ impl Ui {
             let inner = gtk_box_new(0, 8);
             let address_icon = icons::new(Icon::Search, 14);
             let address_text = label("");
+            // It takes the room there is, and asks for none: the sidebar keeps its width.
+            gtk_label_set_max_width_chars(address_text, 1);
             gtk_box_append(inner, address_icon);
             gtk_box_append(inner, address_text);
             let address = hook(button(inner, "Search or enter an address (Ctrl+L)"), Do::Address);
@@ -281,7 +298,8 @@ impl Ui {
             let shield = hook(icon_button(shield_icon, ""), Do::Shield);
             on_right_click(shield, 0, shield_pressed);
             let reader = hook(icon_button(icons::new(Icon::Reader, 14), "Show Reader (Ctrl+Alt+R)"), Do::Reader);
-            for w in [address, shield, reader] {
+            let key = hook(icon_button(icons::new(Icon::Key, 16), "Fill in your password"), Do::Key);
+            for w in [address, key, shield, reader] {
                 gtk_box_append(pill, w);
             }
             gtk_box_append(sidebar, pill);
@@ -381,12 +399,6 @@ impl Ui {
             let question_text = label("");
             class(question_text, "ask");
             gtk_box_append(question, question_text);
-            for (word, what) in [("Don’t Allow", Do::Deny), ("Allow", Do::Allow)] {
-                let w = hook(button(gtk_label_new(c(word).as_ptr()), ""), what);
-                class(w, "word");
-                set_class(w, "yes", matches!(what, Do::Allow));
-                gtk_box_append(question, w);
-            }
             show(question, false);
             gtk_overlay_add_overlay(stage, question);
 
@@ -406,6 +418,7 @@ impl Ui {
                 address,
                 address_icon,
                 address_text,
+                key,
                 shield,
                 shield_icon,
                 reader,
@@ -419,6 +432,7 @@ impl Ui {
                 downloads_text,
                 question,
                 question_text,
+                answers: Vec::new(),
                 asked: Vec::new(),
                 page_full: false,
             }
@@ -629,6 +643,11 @@ unsafe extern "C" fn tab_chosen(_: P, data: P) {
     });
 }
 
+unsafe extern "C" fn login_chosen(_: P, data: P) {
+    let i = data as usize;
+    super::after(0.15, move || with(move |b| logins::fill(b, i)));
+}
+
 unsafe extern "C" fn space_chosen(_: P, data: P) {
     let n = data as usize as u64;
     super::after(0.15, move || with(move |b| spaces::chosen(b, n)));
@@ -662,6 +681,7 @@ pub fn update_chrome(b: &Browser) {
         let reading = b.tabs.active.is_some_and(|id| actions::in_reader(b, id));
         show(ui.reader, reading || a.web);
         set_class(ui.reader, "on", reading);
+        show(ui.key, !logins::choices(b).is_empty());
         show(ui.shield, a.web && !reading);
         let on = w.is_some_and(|w| blocking::site_on(b, &w.host));
         icons::set(ui.shield_icon, if on { Icon::ShieldOn } else { Icon::ShieldOff });
@@ -747,23 +767,44 @@ pub fn update_downloads(b: &mut Browser) {
 
 // ---------------------------------------------------------------- questions from pages
 
-/// Asks whether a page may do what it wants to (`"site wants to …"`).
-pub fn ask_permission(b: &mut Browser, what: &str, request: Obj) {
-    b.ui.asked.push((what.to_string(), request));
-    show_question(b);
-}
-
-fn show_question(b: &Browser) {
-    show(b.ui.question, !b.ui.asked.is_empty());
-    if let Some((what, _)) = b.ui.asked.first() {
-        unsafe { gtk_label_set_text(b.ui.question_text, c(what).as_ptr()) };
+/// Asks the person something in a line over the page. `then` gets the number
+/// of the word that was pressed; the last one is the likely answer.
+pub fn question(b: &mut Browser, text: &str, words: &[&'static str], then: impl FnOnce(&mut Browser, usize) + 'static) {
+    b.ui.asked.push(Question { text: text.to_string(), words: words.to_vec(), then: Box::new(then) });
+    if b.ui.asked.len() == 1 {
+        show_question(b);
     }
 }
 
-fn answer_permission(b: &mut Browser, yes: bool) {
-    if !b.ui.asked.is_empty() {
-        let (_, request) = b.ui.asked.remove(0);
-        unsafe { if yes { webkit_permission_request_allow(request.0) } else { webkit_permission_request_deny(request.0) } }
+fn show_question(b: &mut Browser) {
+    unsafe {
+        for w in b.ui.answers.drain(..) {
+            gtk_box_remove(b.ui.question, w);
+        }
+        show(b.ui.question, !b.ui.asked.is_empty());
+        let Some(q) = b.ui.asked.first() else { return };
+        gtk_label_set_text(b.ui.question_text, c(&q.text).as_ptr());
+        for (i, word) in q.words.iter().enumerate() {
+            let w = button(gtk_label_new(c(word).as_ptr()), "");
+            on(w, "clicked", answered as *const (), i as u64);
+            class(w, "word");
+            set_class(w, "yes", i + 1 == q.words.len());
+            gtk_box_append(b.ui.question, w);
+            b.ui.answers.push(w);
+        }
     }
-    show_question(b);
+}
+
+unsafe extern "C" fn answered(_: P, data: P) {
+    let i = data as usize;
+    // Not while the button being clicked is still in use.
+    later(move || {
+        with(move |b| {
+            if !b.ui.asked.is_empty() {
+                let q = b.ui.asked.remove(0);
+                (q.then)(b, i);
+                show_question(b);
+            }
+        })
+    });
 }

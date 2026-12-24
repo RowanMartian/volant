@@ -4,6 +4,7 @@ pub mod enginetest;
 pub mod favicons;
 pub mod files;
 pub mod instant;
+pub mod logins;
 pub mod pages;
 pub mod palette;
 pub mod selftest;

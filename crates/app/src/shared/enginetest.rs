@@ -3,8 +3,9 @@
 //! that a page made ahead is there on Return. Writes canard.txt to
 //! $VOLANT_SMOKE_DIR and quits; CI fails unless its last line is PASS.
 
-use super::{instant, sleep, spaces};
-use crate::os::{actions, after, quit, web, with, Browser};
+use super::{instant, logins, sleep, spaces};
+use crate::os::{actions, after, quit, vault, web, with, Browser};
+use canard::logins::Login;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -28,9 +29,16 @@ fn serve() -> Option<(u16, Asked)> {
         for mut s in listener.incoming().flatten() {
             let count = count.clone();
             std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                // All of the request, with the form that may come after its head.
+                let (mut head, mut buf) = (String::new(), [0u8; 4096]);
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    head.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    let form = head.to_lowercase().split_once("content-length: ").and_then(|(_, l)| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
+                    if n == 0 || head.split_once("\r\n\r\n").is_some_and(|(_, rest)| rest.len() >= form) {
+                        break;
+                    }
+                }
                 let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
                 // As far away as a typical site.
                 if path == "/" || path == "/plain" {
@@ -38,6 +46,8 @@ fn serve() -> Option<(u16, Asked)> {
                 }
                 *count.lock().unwrap().entry(path.clone()).or_default() += 1;
                 let (status, body) = if path.contains("icon") { ("404 Not Found", String::new()) } else { ("200 OK", PAGE.replace("TITLE", &format!("Page {path}")).replace("PATH", &path)) };
+                // Signed in: it no longer asks for a password.
+                let body = if path == "/in" { body.replace("type=password", "") } else { body };
                 let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             });
         }
@@ -305,6 +315,43 @@ pub fn start(b: &mut Browser) {
         (4.5, Box::new(|b, r| {
             let mut r = r.borrow_mut();
             r.check("a deleted space is gone, with its data", b.spaces.list.len() == 1 && b.spaces.gone.is_empty() && b.tabs.list.iter().all(|t| t.space == 0), &format!("{:?}", b.spaces.gone));
+        })),
+        // A password: offered for saving, kept by the system, filled in when asked.
+        (0.1, Box::new(|b, r| {
+            b.logins.yes = true;
+            actions::navigate(b, &format!("{}/login", r.borrow().site));
+        })),
+        (1.5, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            r.borrow_mut().check("no key for a site that's new", logins::choices(b).is_empty(), "");
+            ask(b, id, r, "document.body.innerHTML='<form action=/in><input name=u autocomplete=username><input type=password id=p name=w><button>In</button></form>';u=document.forms[0].u;u.value='ada';p.value='l0ve \"lace';document.forms[0].method='post';document.forms[0].requestSubmit();''", |_, _| {});
+        })),
+        (5.0, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, "location.href", |r, got| r.check("the form was sent", got.ends_with("/in"), &got));
+        })),
+        (0.5, Box::new(|b, r| {
+            actions::navigate(b, &format!("{}/login", r.borrow().site));
+        })),
+        (2.0, Box::new(|b, r| {
+            let had = logins::choices(b);
+            r.borrow_mut().check("the system kept the password", had.len() == 1 && had[0].name == "ada", &format!("{had:?}, {:?}", vault::list().map(|l| l.len())));
+            if let Some(id) = b.tabs.active {
+                ask(b, id, r, "[a.value,p.value].join('|')", |r, got| r.check("nothing's filled in unasked", got == "|", &got));
+            }
+            logins::fill(b, 0);
+        })),
+        (1.5, Box::new(|b, r| {
+            let Some(id) = b.tabs.active else { return };
+            ask(b, id, r, "[a.value,p.value,typeof canardFill,typeof (window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.canardLogins)].join('|')", |r, got| {
+                r.check("and filled it in, out of the page's reach", got == "ada|l0ve \"lace|undefined|undefined", &got)
+            });
+        })),
+        (0.5, Box::new(|_, r| {
+            let mut r = r.borrow_mut();
+            let login = Login { site: r.site.replace("http://", ""), name: "ada".into() };
+            let gone = vault::remove(&login).and_then(|_| vault::list());
+            r.check("and forgets it when told", gone.as_ref().is_ok_and(|all| !all.contains(&login)), &format!("{:?}", gone.map(|l| l.len())));
             finish(&r.report);
         })),
     ];

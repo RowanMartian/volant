@@ -13,6 +13,8 @@
 //!   page itself loads out of sight, and Return just shows it ([`instant`]).
 //! * **Lighter with many tabs.** Pages stay within a memory limit ([`budget`]):
 //!   the tabs you'd miss least go to sleep, and wake as you left them ([`sleep`]).
+//! * **Passwords the system keeps.** Sign-in forms are noticed and filled in
+//!   from the Keychain or the desktop's keyring, when you ask ([`logins`]).
 //! * **Smoother pages.** Standard scheduling calls the engine has but keeps
 //!   switched off are switched on ([`SWITCHES`]), and ones it lacks are added.
 //!
@@ -27,6 +29,7 @@
 pub mod ahead;
 pub mod budget;
 pub mod instant;
+pub mod logins;
 pub mod shield;
 pub mod sleep;
 pub mod ubo;
@@ -82,6 +85,9 @@ pub fn page(s: &Settings, shield: &shield::Shield, host: &str) -> Page {
         return p;
     }
     p.scripts.push(Script { source: sleep::WATCH_JS.into(), world: World::Own, frames: false });
+    if s.passwords {
+        p.scripts.push(Script { source: logins::FORMS_JS.into(), world: World::Own, frames: false });
+    }
     if s.canard {
         p.scripts.push(Script { source: UPGRADE_JS.into(), world: World::Page, frames: false });
         p.scripts.push(Script { source: CONNECT_JS.into(), world: World::Own, frames: false });
@@ -116,8 +122,10 @@ mod tests {
         let sh = shield::Shield::default();
         let mut s = Settings { ublock: true, canard: true, ..Settings::default() };
         let p = page(&s, &sh, "example.com");
-        assert!(p.rules && p.javascript && p.scripts.len() == 3);
+        assert!(p.rules && p.javascript && p.scripts.len() == 4);
         s.canard = false;
+        assert_eq!(page(&s, &sh, "example.com").scripts.len(), 2);
+        s.passwords = false;
         assert_eq!(page(&s, &sh, "example.com").scripts.len(), 1);
         s.ublock_noscript = true;
         assert!(!page(&s, &sh, "example.com").javascript);

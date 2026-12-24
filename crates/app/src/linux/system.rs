@@ -18,6 +18,9 @@ pub const WORDS: &[(&str, &str)] = &[
     ("macOS asks you to confirm. You can switch back in System Settings → Desktop &amp; Dock.", "You can switch back in your desktop’s settings, under default applications."),
 ];
 
+/// What the store behind `vault` is called here.
+pub const PASSWORD_STORE: &str = "keyring";
+
 /// The desktop's downloads folder.
 pub fn downloads_dir(home: &Path) -> PathBuf {
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));

@@ -72,6 +72,8 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <label class="switch"><input type="checkbox" id="ublock"><i></i></label></div>
     <div class="row"><div class="tx"><b>Filter lists, my filters and trusted sites</b><small>uBlock Origin's lists and settings</small></div>
       <a class="btn" href="volant://blocker">Blocker Settings…</a></div>
+    <div class="row"><div class="tx"><b>Offer to save passwords</b><small>In the system's own password store, and only when you say so</small></div>
+      <a class="btn" href="volant://passwords">Passwords…</a><label class="switch"><input type="checkbox" id="passwords"><i></i></label></div>
     <div class="row"><div class="tx"><b>Browsing history</b><small id="hist-count"></small></div>
       <button class="btn danger" id="clear-history">Clear History…</button></div>
     <div class="row"><div class="tx"><b>Cookies and website data</b><small>Signs you out of websites</small></div>
@@ -129,6 +131,8 @@ $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.targe
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
 
+$('#passwords').checked = S.passwords !== false;
+$('#passwords').onchange = (e) => volant.send('set', 'passwords=' + (e.target.checked ? 1 : 0));
 $('#instant').checked = S.instant !== false;
 $('#instant').onchange = (e) => volant.send('set', 'instant=' + (e.target.checked ? 1 : 0));
 // Any limit set by hand in the settings file is kept, and shown.

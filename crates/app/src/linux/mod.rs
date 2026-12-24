@@ -18,9 +18,10 @@ pub mod system;
 pub mod theme;
 pub mod ui;
 pub mod updater;
+pub mod vault;
 pub mod web;
 
-use crate::shared::{instant, sleep, weather};
+use crate::shared::{instant, logins, sleep, weather};
 use ffi::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -88,6 +89,7 @@ pub struct Browser {
     pub blocking: blocking::State,
     pub sleep: sleep::State,
     pub instant: instant::State,
+    pub logins: logins::State,
     pub session_dirty: bool,
 }
 
@@ -243,6 +245,7 @@ fn start(app: P) {
         paths,
         sleep: Default::default(),
         instant: Default::default(),
+        logins: Default::default(),
         session_dirty: false,
     };
     STATE.with(|s| *s.borrow_mut() = Some(browser));

@@ -4,7 +4,7 @@
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
 use super::{find, ns, theme, ui, web, with, Browser};
-use crate::shared::{instant, sleep, spaces};
+use crate::shared::{instant, logins, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -49,6 +49,7 @@ pub fn hit(kind: Kind, data: u64, click: Click) {
                 open_or_switch(b, "volant://blocker");
             }
         }
+        (Kind::Key, _) => super::later(use_key),
         // A menu runs a loop of its own, so not while the state is in use.
         (Kind::Space, _) => super::later(show_space_menu),
         (Kind::Cover, _) => sleep::uncover(b),
@@ -103,6 +104,33 @@ pub fn shield_menu() -> Option<Retained<NSMenu>> {
     })
 }
 
+/// The key beside the address: fills in the password, or asks which.
+fn use_key() {
+    let made = super::try_with(|b| {
+        let all = logins::choices(b);
+        if all.len() < 2 {
+            logins::fill(b, 0);
+            return None;
+        }
+        let menu = NSMenu::new(b.mtm);
+        for (i, l) in all.iter().enumerate() {
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&logins::words(l)), Some(sel!(loginMenu:)), &ns("")) };
+            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
+            item.setTag(i as isize);
+            menu.addItem(&item);
+        }
+        Some((menu, b.ui.key.hit.clone()))
+    });
+    if let Some((menu, under)) = made.flatten() {
+        pop_up(&menu, &under);
+    }
+}
+
+fn pop_up(menu: &NSMenu, under: &objc2_app_kit::NSView) {
+    let at = objc2_foundation::NSPoint::new(0.0, under.bounds().size.height + 4.0);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(under));
+}
+
 /// The menu of spaces, under its button beside New Tab.
 fn show_space_menu() {
     let made = super::try_with(|b| {
@@ -116,8 +144,7 @@ fn show_space_menu() {
         (menu, b.ui.space.clone())
     });
     if let Some((menu, under)) = made {
-        let at = objc2_foundation::NSPoint::new(0.0, under.bounds().size.height + 4.0);
-        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&under));
+        pop_up(&menu, &under);
     }
 }
 
@@ -142,17 +169,11 @@ pub fn tab_menu_action(b: &mut Browser, tag: isize) {
         }
         4 => {
             if let Some(url) = b.tabs.get(id).map(|t| t.url.clone()) {
-                copy_text(&url);
+                super::system::copy_text(b, &url);
             }
         }
         _ => {}
     }
-}
-
-pub fn copy_text(s: &str) {
-    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
-    pb.clearContents();
-    unsafe { pb.setString_forType(&ns(s), objc2_app_kit::NSPasteboardTypeString) };
 }
 
 /// Opens Volant's tabs at launch: onboarding the first time, then the saved session.

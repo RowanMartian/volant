@@ -54,6 +54,9 @@ pub struct Settings {
     pub memory_limit: u32,
     /// Whether Canard loads a page you're nearly sure to open while you type.
     pub instant: bool,
+    /// Whether to offer to save passwords, and where not to.
+    pub passwords: bool,
+    pub passwords_never: Vec<String>,
     /// When the strict lists were last downloaded.
     pub lists_updated: u64,
     /// The weather widget on the new tab page, and where it's for.
@@ -87,6 +90,8 @@ impl Default for Settings {
             suspend_minutes: 20,
             memory_limit: AUTO,
             instant: true,
+            passwords: true,
+            passwords_never: Vec::new(),
             lists_updated: 0,
             weather: false,
             weather_place: String::new(),
@@ -132,6 +137,8 @@ impl Settings {
                 "suspend_minutes" => s.suspend_minutes = v.parse().unwrap_or(s.suspend_minutes),
                 "memory_limit" => s.memory_limit = if v == "auto" { AUTO } else { v.parse().unwrap_or(s.memory_limit) },
                 "instant" => s.instant = v == "1",
+                "passwords" => s.passwords = v == "1",
+                "passwords_never" => s.passwords_never = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
                 "lists_updated" => s.lists_updated = v.parse().unwrap_or(0),
                 "reader_size" => s.reader_size = v.parse::<u32>().map(|n| n.clamp(14, 30)).unwrap_or(s.reader_size),
                 "canard" => s.canard = v == "1",
@@ -151,7 +158,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -167,6 +174,8 @@ impl Settings {
             self.suspend_minutes,
             if self.memory_limit == AUTO { "auto".into() } else { self.memory_limit.to_string() },
             b(self.instant),
+            b(self.passwords),
+            self.passwords_never.join(","),
             self.lists_updated,
             self.reader_size,
             self.reader_font,
@@ -192,7 +201,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "reader_size" | "reader_font" | "canard" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "reader_size" | "reader_font" | "canard" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

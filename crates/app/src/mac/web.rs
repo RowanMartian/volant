@@ -1,6 +1,6 @@
 //! Web views and everything WebKit tells us about them.
 
-use crate::shared::{files, instant, pages, sleep, spaces};
+use crate::shared::{files, instant, logins, pages, sleep, spaces};
 use super::{actions, ns, rect, theme, ui, with, Browser, Download};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -107,6 +107,9 @@ define_class!(
             with(move |b| {
                 if let Some(w) = tab_of(b, ptr).and_then(|id| b.webs.get_mut(&id)) {
                     (w.storage, w.stay) = (None, false);
+                }
+                if let Some(id) = tab_of(b, ptr) {
+                    logins::gone(b, id);
                 }
             });
         }
@@ -301,6 +304,18 @@ define_class!(
                 }
                 return;
             }
+            // Sign-in forms, from Canard's own world: pages can't speak to this, or see it.
+            if unsafe { msg.name() }.to_string() == canard::logins::HANDLER {
+                let ptr = unsafe { msg.webView() }.map(|w| Retained::as_ptr(&w) as usize).unwrap_or(0);
+                if let Some(text) = unsafe { msg.body() }.downcast_ref::<NSString>().map(|s| s.to_string()) {
+                    with(move |b| {
+                        if let Some(id) = tab_of(b, ptr) {
+                            logins::said(b, id, &text);
+                        }
+                    });
+                }
+                return;
+            }
             // The element picker runs inside web pages; its messages carry a one-time token.
             if unsafe { msg.name() }.to_string() == "volantPicker" {
                 let body = unsafe { msg.body() };
@@ -488,6 +503,7 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
     unsafe {
         ucc.addScriptMessageHandler_name(ProtocolObject::from_ref(&*b.web_delegate), &ns("volant"));
         ucc.addScriptMessageHandler_name(ProtocolObject::from_ref(&*b.web_delegate), &ns("volantPicker"));
+        ucc.addScriptMessageHandler_contentWorld_name(ProtocolObject::from_ref(&*b.web_delegate), &WKContentWorld::defaultClientWorld(b.mtm), &ns(canard::logins::HANDLER));
         cfg.setUserContentController(&ucc);
     }
     let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(b.mtm), b.ui.content.bounds(), &cfg) };

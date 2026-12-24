@@ -14,7 +14,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
 use crate::shared::palette::{tile, TILE_COLORS};
-use crate::shared::spaces;
+use crate::shared::{logins, spaces};
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
 use volant_core::tabs::TabId;
@@ -117,6 +117,8 @@ pub struct Ui {
     pub address_icon: Retained<NSImageView>,
     pub address_text: Retained<NSTextField>,
     pub reader: IconButton,
+    /// Fills in a password the system has for this page.
+    pub key: IconButton,
     /// uBlock's power button: blocking on or off for the site in front.
     pub shield: IconButton,
     pub new_tab: Retained<Hit>,
@@ -197,6 +199,9 @@ impl Ui {
         address.addSubview(&reader.hit);
         let shield = IconButton::new(Kind::Shield, "shield", SHIELD_PT, rect(SIDEBAR_W - 20.0 - 62.0, 6.0, 26.0, 24.0), "Blocking is on for this site", mtm);
         address.addSubview(&shield.hit);
+        let key = IconButton::new(Kind::Key, "key", 12.0, rect(SIDEBAR_W - 20.0 - 90.0, 6.0, 26.0, 24.0), "Fill in your password", mtm);
+        key.hit.setHidden(true);
+        address.addSubview(&key.hit);
         address.setToolTip(Some(&ns("Search or enter an address (⌘L)")));
         sidebar.addSubview(&address);
 
@@ -268,6 +273,7 @@ impl Ui {
             address_icon,
             address_text,
             reader,
+            key,
             shield,
             new_tab,
             new_tab_icon,
@@ -482,6 +488,9 @@ pub fn update_chrome(b: &Browser) {
     let pill_w = SIDEBAR_W - 20.0;
     ui.reader.hit.setFrame(rect(pill_w - 34.0, 6.0, 26.0, 24.0));
     ui.shield.hit.setFrame(rect(pill_w - if reader_shown { 62.0 } else { 34.0 }, 6.0, 26.0, 24.0));
+    let key_shown = !logins::choices(b).is_empty();
+    ui.key.hit.setHidden(!key_shown);
+    ui.key.hit.setFrame(rect(pill_w - 34.0 - 28.0 * (reader_shown as i32 + shield_shown as i32) as f64, 6.0, 26.0, 24.0));
     // Drawn like the Reader button beside it: an outline in the same grey.
     ui.shield.img.setImage(symbol(if protected { "shield" } else { "shield.slash" }, SHIELD_PT, Weight::Medium).as_deref());
     views::tint(&ui.shield.img, if protected { t.text2 } else { t.text3 });
@@ -493,7 +502,7 @@ pub fn update_chrome(b: &Browser) {
         format!("Blocking is off for {web_host}. Click to turn it back on")
     })));
     // The text gets the room the buttons would use when they aren't there.
-    let buttons = (reader_shown as i32 + shield_shown as i32) as f64;
+    let buttons = (reader_shown as i32 + shield_shown as i32 + key_shown as i32) as f64;
     ui.address_text.setFrame(rect(34.0, 9.0, pill_w - 44.0 - 28.0 * buttons, 18.0));
     views::tint(&ui.reader.img, if reading { t.accent } else { t.text2 });
     ui.reader.hit.setToolTip(Some(&ns(if reading { "Hide Reader (⇧⌘R)" } else { "Show Reader (⇧⌘R)" })));
@@ -517,6 +526,17 @@ pub fn update_chrome(b: &Browser) {
     ui.new_tab.setFrame(rect(10.0, 94.0, SIDEBAR_W - 24.0 - wide, 32.0));
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     b.window.setTitle(&ns(&title));
+}
+
+/// Asks the person something. `then` gets the number of the word that was
+/// pressed; the last one is the likely answer.
+pub fn question(_: &mut Browser, text: &str, words: &[&'static str], then: impl FnOnce(&mut Browser, usize) + 'static) {
+    let (text, words) = (text.to_string(), words.iter().rev().copied().collect::<Vec<_>>());
+    // It runs a loop of its own, so not while the state is in use.
+    super::later(move || {
+        let answer = words.len() - 1 - super::web::alert(&text, "", &words).min(words.len() - 1);
+        super::with(move |b| then(b, answer));
+    });
 }
 
 /// Shows a tab's picture over the page, if the page is still that size.
@@ -614,7 +634,7 @@ pub fn repaint(b: &mut Browser) {
     fill(&ui.content, t.content);
     fill(&ui.progress, t.accent);
     ui.address.set_fill(Some(t.fill));
-    for btn in [&ui.back, &ui.forward, &ui.reload, &ui.settings, &ui.toggle, &ui.reader, &ui.show_sidebar, &ui.shield] {
+    for btn in [&ui.back, &ui.forward, &ui.reload, &ui.settings, &ui.toggle, &ui.reader, &ui.show_sidebar, &ui.shield, &ui.key] {
         views::tint(&btn.img, t.text2);
         btn.hit.restyle();
     }

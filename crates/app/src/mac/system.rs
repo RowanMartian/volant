@@ -97,6 +97,15 @@ pub fn measure(b: &Browser, done: impl FnOnce(&mut Browser, u64, HashMap<TabId, 
     });
 }
 
+/// What the store behind `vault` is called here.
+pub const PASSWORD_STORE: &str = "Keychain";
+
+pub fn copy_text(_: &Browser, s: &str) {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    unsafe { pb.setString_forType(&super::ns(s), objc2_app_kit::NSPasteboardTypeString) };
+}
+
 pub fn clear_website_data(b: &mut Browser) {
     unsafe {
         let types = WKWebsiteDataStore::allWebsiteDataTypes(b.mtm);
