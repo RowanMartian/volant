@@ -242,7 +242,20 @@ mod tests {
     #[test]
     fn a_pdf_is_drawn() {
         // Two pages: a black square on the first, and the second lies on its side.
-        let body = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R>>endobj\n4 0 obj<</Length 18>>stream\n0 0 100 150 re f  \nendstream endobj\n5 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Rotate 90>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+        let parts = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Resources<<>>/Contents 4 0 R>>",
+            "<</Length 18>>\nstream\n0 0 100 150 re f  \nendstream",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Resources<<>>/Rotate 90>>",
+        ];
+        let (mut body, mut table) = (String::from("%PDF-1.4\n"), String::from("xref\n0 6\n0000000000 65535 f \n"));
+        for (i, p) in parts.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", body.len());
+            body += &format!("{} 0 obj\n{p}\nendobj\n", i + 1);
+        }
+        let at = body.len();
+        body += &format!("{table}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n");
         assert_eq!(super::pages(body.as_bytes()), Some(vec![(200.0, 300.0), (300.0, 200.0)]));
         let jpeg = super::page(body.as_bytes(), 0, 400.0).unwrap();
         let small = super::small(&jpeg, 100).unwrap();

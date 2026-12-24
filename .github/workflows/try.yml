@@ -4,10 +4,6 @@ on:
   push:
     branches: [claude/private-apps]
 
-concurrency:
-  group: try-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   try:
     strategy:
@@ -24,8 +20,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p volant
       - if: matrix.part == 'private'
-        run: cargo test --locked -p volant
+        run: |
+          export CG_PDF_VERBOSE=1
+          cargo test --locked -p volant || { T=$(ls -t $(find target/debug -type f -perm +111 -name 'volant-*' ! -name '*.d' ! -name '*.dylib') | head -1); xcrun lldb -b -o run -k 'bt 40' -k quit -- "$T" pdf 2>&1 | tail -60; exit 1; }
       - name: Smoke test
+        if: always()
         run: |
           sw_vers
           export VOLANT_DATA_DIR="$RUNNER_TEMP/volant-data" VOLANT_SMOKE_DIR="$PWD/smoke" VOLANT_SMOKE_PART="${{ matrix.part }}"
