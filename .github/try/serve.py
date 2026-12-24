@@ -4,7 +4,8 @@ from email.message import EmailMessage
 here = os.path.dirname(os.path.abspath(__file__))
 cert, key = os.path.join(here, 'cert.pem'), os.path.join(here, 'key.pem')
 subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=localhost', '-keyout', key, '-out', cert], check=True, capture_output=True)
-subprocess.Popen([os.path.join(os.path.dirname(sys.executable), 'pymap'), '--no-service', 'admin', '--host', '127.0.0.1', '--port', '1144', 'dict', '--demo-user', 'ada@test.local', '--demo-password', 'letmein-letmein'])
+# (A Mac can take half a minute to say what it's called.)
+subprocess.Popen([sys.executable, '-c', "import socket, sys; socket.getfqdn = socket.gethostname = lambda *a: 'localhost'; from pymap.main import main; sys.exit(main())", '--no-service', 'admin', '--host', '127.0.0.1', '--port', '1144', 'dict', '--demo-user', 'ada@test.local', '--demo-password', 'letmein-letmein'])
 for _ in range(100):
     try: socket.create_connection(('127.0.0.1', 1144)).close(); break
     except OSError: time.sleep(0.1)
@@ -37,5 +38,5 @@ async def one(r, w):
     await asyncio.gather(pipe(r, w2), pipe(r2, w))
 async def main():
     s = await asyncio.start_server(one, '127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 1994, ssl=c)
-    print('ready', flush=True); await s.serve_forever()
+    print('ready after %.1f s' % (time.time() - now), flush=True); await s.serve_forever()
 asyncio.run(main())

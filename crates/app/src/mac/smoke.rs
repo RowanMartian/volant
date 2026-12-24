@@ -260,7 +260,7 @@ fn posted(server: &str) -> Vec<Step> {
     let (server2, email2) = (server.clone(), email.clone());
     vec![
         go("mail"),
-        (0.8, Box::new(move |b, _| {
+        (2.0, Box::new(move |b, _| {
             b.mail.pretend = false;
             mail::add(b, "other", &email, "not this one", &server);
         })),

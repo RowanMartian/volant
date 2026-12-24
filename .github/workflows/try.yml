@@ -11,7 +11,7 @@ jobs:
       matrix:
         include:
           - { os: macos-26, part: mail }
-          - { os: macos-15, part: mail }
+          - { os: macos-26, part: private }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
             echo hello > "$F/zz-dropped.txt"; ls -la "$F"; export VOLANT_SMOKE_FILES="$F"
             python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install pymap
             "$RUNNER_TEMP/v/bin/python" .github/try/serve.py > smoke/server.txt 2>&1 &
-            for i in $(seq 1 40); do grep -q ready smoke/server.txt && break; sleep 0.5; done
+            for i in $(seq 1 120); do grep -q ready smoke/server.txt && break; sleep 0.5; done
             export VOLANT_SMOKE_IMAP="127.0.0.1:1994 ada@test.local letmein-letmein"
             cat > "$RUNNER_TEMP/c.py" <<'P'
           import imaplib, ssl, time, sys
@@ -52,7 +52,7 @@ jobs:
               except Exception as e: r = repr(e)
               print('control', pw, 'hello after %.2f' % a, 'answer after %.2f' % (time.time() - t), r, flush=True)
           P
-            timeout=60; python3 "$RUNNER_TEMP/c.py" 2>&1 | tee smoke/control.txt
+            python3 "$RUNNER_TEMP/c.py" 2>&1 | tee smoke/control.txt
             ( sleep 8; sample volant 2 -file smoke/s1.txt; sleep 4; lsof -nP -iTCP:1994 > smoke/lsof.txt; sleep 14; sample volant 2 -file smoke/s2.txt ) >/dev/null 2>&1 &
           fi
           ( target/release/volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
