@@ -363,9 +363,9 @@
 
   // ---------- 3. the launch race ----------
   const BENCH = {
-    launch: [['Volant', 0.30], ['Chrome', 1.47], ['Firefox', 2.31], ['Safari', 3.64]],
-    size: [['Volant', 2], ['Safari', 29], ['Firefox', 521], ['Chrome', 732]],
-    mem: [['Safari', 169], ['Volant', 320], ['Chrome', 515], ['Firefox', 821]],
+    launch: [['Volant', 0.45], ['Chrome', 0.89], ['Firefox', 1.58], ['Safari', 2.37]],
+    size: [['Volant', 5], ['Safari', 29], ['Firefox', 530], ['Chrome', 756]],
+    mem: [['Safari', 158], ['Volant', 331], ['Chrome', 341], ['Firefox', 803]],
   };
   function race(root) {
     const lanes = BENCH.launch;

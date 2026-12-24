@@ -21,12 +21,12 @@ nav: blocking
 <section class="tight" id="how"><div class="wrap">
   <div class="kicker">How it works</div>
   <h2>uBlock's filters, at the engine's speed.</h2>
-  <p class="lead">Blockers that run as extensions inspect each request in JavaScript. Volant compiles the filters ahead of time, so WebKit can match them natively before a request leaves your Mac.</p>
+  <p class="lead">Blockers that run as extensions inspect each request in JavaScript. Volant compiles the filters ahead of time, so WebKit can match them natively before a request leaves your computer.</p>
   <div class="pipe">
     <div class="flow" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="node"><div class="n">1</div><h3>The lists</h3><p>uBlock Origin's default lists: uBlock filters, EasyList, EasyPrivacy, Peter Lowe's list and the Online Malicious URL Blocklist. Refreshed every four days.</p><div class="big" data-count="9">9<small>lists</small></div></div>
-    <div class="node"><div class="n">2</div><h3>Volant's compiler</h3><p>Rust that reads uBlock Origin's filter syntax and writes WebKit content rules, sharded into lists WebKit can take.</p><div class="big" data-count="0.9" data-dec="1">0.9<small>s for 240k rules</small></div></div>
-    <div class="node"><div class="n">3</div><h3>WebKit</h3><p>Compiles the rules into the content blocker built into macOS, once. Requests to ads, trackers and malware stop inside the engine.</p><div class="big" data-count="0">0<small>scripts per request</small></div></div>
+    <div class="node"><div class="n">2</div><h3>Volant's compiler</h3><p>Rust that reads uBlock Origin's filter syntax and writes WebKit content rules, sharded into lists WebKit can take.</p><div class="big" data-count="0.9" data-dec="1">0.9<small>s for 132k rules</small></div></div>
+    <div class="node"><div class="n">3</div><h3>WebKit</h3><p>Compiles the rules into the content blocker built into it, once. Requests to ads, trackers and malware stop inside the engine.</p><div class="big" data-count="0">0<small>scripts per request</small></div></div>
     <div class="node"><div class="n">4</div><h3>The page</h3><p>As a page starts, Volant adds only that site's cosmetic filters, procedural filters and scriptlets.</p><div class="big" data-count="26800">26,800<small>sites with fixes</small></div></div>
   </div>
 </div></section>
@@ -110,7 +110,7 @@ nav: blocking
   <details><summary>Is this the uBlock Origin extension?</summary><p>No. Volant doesn't run browser extensions. It uses uBlock Origin's filter lists, default list selection, filter syntax and scriptlets, and compiles them into WebKit's built-in content blocker. That's why it says "Powered by uBlock". The extension's logger and dynamic filtering aren't part of Volant.</p></details>
   <details><summary>Does it keep up with uBlock Origin?</summary><p>Yes, on its own. Whenever the lists are due for a refresh (when they say they expire, between twice a day and every four days), Volant first checks for a new uBlock Origin release. If there is one, it takes that release's scriptlets and list catalogue, then downloads the lists. Blocker Settings shows which uBlock Origin version you're matched to.</p></details>
   <details><summary>A site is broken. What do I do?</summary><p>Click the shield in the address bar to turn blocking off for that site. If you'd rather keep blocking on, open Blocker Settings and make sure uBlock filters – Unbreak and Quick fixes are ticked, then choose Update Now.</p></details>
-  <details><summary>Does blocking slow pages down?</summary><p>It speeds them up. Matching happens inside WebKit's compiled content blocker, and every blocked request is one your Mac never downloads. The only script Volant adds to a page is that site's own fixes, and only when the lists have some.</p></details>
+  <details><summary>Does blocking slow pages down?</summary><p>It speeds them up. Matching happens inside WebKit's compiled content blocker, and every blocked request is one you never download. The only blocking script Volant adds to a page is that site's own fixes, and only when the lists have some.</p></details>
   <details><summary>What does Volant send when it updates the lists?</summary><p>It downloads each list from its usual address, the same request the uBlock Origin extension makes, and asks jsDelivr which uBlock Origin release is the latest. Nothing about the pages you visit is sent.</p></details>
   <details><summary>Can I turn it off entirely?</summary><p>Yes. Use the switch at the top of Blocker Settings, or Settings → Privacy. Setup also asks on the first launch.</p></details>
 </div></section>

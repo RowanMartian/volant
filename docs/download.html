@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download Volant for Mac</title>
-<meta name="description" content="Download Volant, the featherweight browser for macOS. Free and open source, 6.7 MB, for macOS 12 or later on Apple Silicon and Intel.">
+<title>Download Volant for Mac and Linux</title>
+<meta name="description" content="Download Volant, the featherweight browser. Free and open source: 3.7 MB for macOS 12 or later on Apple Silicon and Intel, and 0.6 MB for Linux with WebKitGTK 6.">
 <meta name="theme-color" content="#0d0c11">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Volant">
-<meta property="og:title" content="Download Volant for Mac">
-<meta property="og:description" content="Download Volant, the featherweight browser for macOS. Free and open source, 6.7 MB, for macOS 12 or later on Apple Silicon and Intel.">
+<meta property="og:title" content="Download Volant for Mac and Linux">
+<meta property="og:description" content="Download Volant, the featherweight browser. Free and open source: 3.7 MB for macOS 12 or later on Apple Silicon and Intel, and 0.6 MB for Linux with WebKitGTK 6.">
 <meta property="og:image" content="https://rowanmartian.github.io/volant/og.png">
 <meta property="og:url" content="https://rowanmartian.github.io/volant/download.html">
 <link rel="canonical" href="https://rowanmartian.github.io/volant/download.html">
@@ -28,16 +28,17 @@
 <header class="page-head center"><div class="wrap">
   <div class="final" style="padding:0"><div class="mark"><img src="appicon.png" alt="" width="128" height="128"></div></div>
   <h1 style="margin-left:auto;margin-right:auto">Download Volant.</h1>
-  <p class="lead">Free and open source. 6.7 MB, for macOS 12 Monterey or later, on Apple Silicon and Intel Macs.</p>
+  <p class="lead">Free and open source. 3.7 MB, for macOS 12 Monterey or later, on Apple Silicon and Intel Macs. Now on Linux too.</p>
   <div class="ctas">
-    <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Download Volant.dmg</a>
+    <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Download for Mac</a>
+    <a class="btn" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Download for Linux</a>
     <a class="btn" href="https://github.com/RowanMartian/volant/releases/tag/latest">Release notes</a>
   </div>
   <p class="fine" style="margin-top:16px">Every download is built by GitHub from the public source, after it passes its tests.</p>
 </div></header>
 
 <section id="install" class="tight"><div class="wrap">
-  <div class="kicker">Install</div>
+  <div class="kicker">On a Mac</div>
   <h2>Three steps, once.</h2>
   <div class="install" aria-hidden="true">
     <div class="slot src"><img class="ph" src="appicon.png" alt=""><span>Volant</span></div>
@@ -54,15 +55,24 @@
 <pre><code>xattr -cr /Applications/Volant.app</code></pre>
 </div></section>
 
+<section id="linux"><div class="wrap">
+  <div class="kicker">On Linux</div>
+  <h2>Unpack, install, open.</h2>
+  <p class="lead">The Linux version is new. It needs WebKitGTK 6.0, which Debian 13, Ubuntu 24.04, Fedora, Arch and anything newer have, on an x86-64 computer. The installer tells you if it's missing.</p>
+<pre><code>tar xf Volant-linux-x86_64.tar.gz
+./Volant-linux-x86_64/install.sh</code></pre>
+  <p class="note">It installs for you alone, in <code>~/.local</code>, without a password. To update, install a newer download the same way. To take it away, run <code>install.sh --remove</code>.</p>
+</div></section>
+
 <section id="updates"><div class="wrap">
   <div class="split even">
     <div class="card blue">
-      <h3><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></i>Updates</h3>
+      <h3><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></i>Updates on a Mac</h3>
       <p>Volant checks for a new build at launch and every few hours. When there is one, <b>Update available</b> appears at the bottom of the sidebar. Click it, and Volant downloads the update, checks its signature, swaps it in and reopens with your tabs.</p>
       <p>Or choose <b>Volant → Check for Updates…</b> at any time.</p>
     </div>
     <div class="card grey">
-      <h3><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M5 19h14"/></svg></i>Uninstall</h3>
+      <h3><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M5 19h14"/></svg></i>Uninstall on a Mac</h3>
       <p>Drag Volant from Applications to the Trash. To remove your settings, tabs and history too, delete this folder:</p>
 <pre><code>~/Library/Application Support/Volant</code></pre>
     </div>
@@ -77,7 +87,7 @@
 cd volant
 bash scripts/bundle-macos.sh
 open dist/Volant.app</code></pre>
-  <p>The engine pieces build and test on any OS with <code>cargo test -p volant-core</code>.</p>
+  <p>On Linux, with WebKitGTK's development files (<code>libwebkitgtk-6.0-dev</code> on Debian and Ubuntu), run <code>bash scripts/bundle-linux.sh</code> instead.</p>
 </div></section>
 
 <footer><div class="wrap">
