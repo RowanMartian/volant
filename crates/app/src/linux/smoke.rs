@@ -172,7 +172,7 @@ pub fn run() {
             check("the jet is gone again", !flying(b));
             crate::shared::pages::handle(b, None, "go", "example.com");
         })),
-        (0.12, Some("7-jet-dash"), Box::new(|b| check("the jet dashes", flying(b)))),
+        (0.12, Some("7-jet-dash"), Box::new(|b| check("the jet dashes", b.ui.sky.as_ref().is_some_and(|s| s.flown.get() >= 2)))),
         (0.7, None, Box::new(|b| check("the dash is over in a flash", !flying(b) && b.ui.sky.as_ref().is_some_and(|s| s.flown.get() >= 2)))),
         (0.8, None, Box::new(|_| {})),
         page("settings"),

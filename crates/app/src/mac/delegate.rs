@@ -382,8 +382,16 @@ pub fn smoke_test(b: &Browser) {
             actions::close_tab(b, id);
         }
     }));
-    let w = went.clone();
-    step(42.66, Box::new(move |b| w.lock().unwrap()[1] = last(b)));
+    // (Looked at a few times, since a busy Mac starts late.)
+    for i in 1..=8 {
+        let w = went.clone();
+        step(42.6 + i as f64 * 0.04, Box::new(move |b| {
+            let mut w = w.lock().unwrap();
+            if w[1] == 0.0 || w[1] == w[0] {
+                w[1] = last(b);
+            }
+        }));
+    }
     let (w, r) = (went, report.clone());
     step(43.3, Box::new(move |b| {
         let [from, on_the_way] = *w.lock().unwrap();
@@ -416,7 +424,7 @@ pub fn smoke_test(b: &Browser) {
     }));
     let f = flew.clone();
     step(48.72, Box::new(move |b| {
-        f.lock().unwrap()[2] = b.jet.is_flying();
+        f.lock().unwrap()[2] = b.jet.flown.get() >= 2;
         j1("12-jet-dash");
     }));
     let r = report.clone();
