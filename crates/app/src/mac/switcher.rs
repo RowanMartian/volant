@@ -20,6 +20,8 @@ pub const H: f64 = 30.0;
 /// Between the edge of the track and what's in it.
 const IN: f64 = 2.0;
 const PLUS: f64 = 30.0;
+/// The dot's room beside a name.
+const DOT: f64 = 10.0;
 
 /// A place's button.
 struct Part {
@@ -111,9 +113,10 @@ pub fn update(b: &Browser) {
     let wide: Vec<f64> = parts
         .iter()
         .zip(&all)
-        .map(|(part, p)| {
+        .enumerate()
+        .map(|(i, (part, p))| {
             set_text(&part.name, &p.name);
-            part.name.intrinsicContentSize().width.ceil() + 16.0
+            part.name.intrinsicContentSize().width.ceil() + 16.0 + if p.open && i != front { DOT } else { 0.0 }
         })
         .collect();
     let (mut x, high) = (IN, H - IN * 2.0);
@@ -124,8 +127,8 @@ pub fn update(b: &Browser) {
         if !whole {
             set_text(&part.name, &spaces::initial(&p.name));
         }
-        let pad = if whole { 6.0 } else { 0.0 };
-        part.name.setFrame(rect(pad, 5.0, w - pad * 2.0, 16.0));
+        let (pad, beside) = (if whole { 6.0 } else { 0.0 }, if whole && p.open && i != front { DOT } else { 0.0 });
+        part.name.setFrame(rect(pad, 5.0, w - pad * 2.0 - beside, 16.0));
         let color = if i == front { t.text } else { t.text2 };
         views::recolor(&part.name, color);
         if let Some((img, dot)) = &part.icon {
@@ -134,7 +137,7 @@ pub fn update(b: &Browser) {
             img.setFrame(rect(0.0, 0.0, w, high));
             views::tint(img, color);
             dot.setHidden(!p.open || i == front);
-            dot.setFrame(rect(if whole { (w + wide[i]) / 2.0 - 5.0 } else { w - 6.0 }, if whole { 10.5 } else { 3.0 }, 5.0, 5.0));
+            dot.setFrame(rect(if whole { (w + wide[i]) / 2.0 - 13.0 } else { w - 6.0 }, if whole { 10.5 } else { 3.0 }, 5.0, 5.0));
             fill(dot, t.accent);
         }
         if i == front {
