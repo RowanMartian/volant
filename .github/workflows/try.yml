@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - { os: macos-26, part: private }
-          - { os: macos-14, part: private }
+          - { os: macos-15, part: private }
           - { os: macos-26, part: "" }
     runs-on: ${{ matrix.os }}
     steps:
