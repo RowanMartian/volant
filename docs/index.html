@@ -3,151 +3,237 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Volant — the featherweight browser for Mac and Linux</title>
-<meta name="description" content="A native browser for macOS and Linux, written in Rust on the WebKit your system already has. A 4.1 MB download that opens in half a second, with ad and tracker blocking powered by uBlock.">
+<title>Volant. Less browser, more web.</title>
+<meta name="description" content="A native browser for Mac and Linux, written in Rust. It puts one small engine in front of the WebKit your computer already has, so there is less to ship, less to load and less to wait for. A 4.1 MB download.">
 <meta name="theme-color" content="#0d0c11">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Volant">
-<meta property="og:title" content="Volant — the featherweight browser for Mac and Linux">
-<meta property="og:description" content="A native browser for macOS and Linux, written in Rust on the WebKit your system already has. A 4.1 MB download that opens in half a second, with ad and tracker blocking powered by uBlock.">
+<meta property="og:title" content="Volant. Less browser, more web.">
+<meta property="og:description" content="A native browser for Mac and Linux, written in Rust. It puts one small engine in front of the WebKit your computer already has, so there is less to ship, less to load and less to wait for. A 4.1 MB download.">
 <meta property="og:image" content="https://rowanmartian.github.io/volant/og.png">
 <meta property="og:url" content="https://rowanmartian.github.io/volant/">
 <link rel="canonical" href="https://rowanmartian.github.io/volant/">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add('js')</script>
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="motion.css">
-<script src="brand.js" defer></script>
-<script src="motion.js" defer></script>
+<link rel="stylesheet" href="launch/home.css">
+<script src="launch/flight.js" defer></script>
+<script src="launch/home.js" defer></script>
 </head>
 <body>
 <nav><div class="wrap">
   <a class="home" href="./"><img src="logo.svg" alt="" width="30" height="30">Volant</a>
-  <div class="links"><a href="features.html">Features</a><a href="blocking.html">Blocking</a><a href="performance.html">Performance</a><a href="help.html">Help</a><a href="download.html">Download</a><a href="https://github.com/RowanMartian/volant">GitHub</a></div>
-  <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg">Download</a>
+  <div class="links"><a href="features.html">Features</a><a href="blocking.html">Blocking</a><a href="performance.html">Performance</a><a href="help.html">Help</a><a href="https://github.com/RowanMartian/volant">GitHub</a></div>
+  <a class="btn primary" href="download.html">Download</a>
 </div></nav>
-<header class="hero" id="top"><div class="wrap">
-  <div id="hero-copy">
-  <div class="mark" id="mark" role="img" aria-label="Volant"></div>
-  <h1>The featherweight browser <em>for Mac and Linux.</em></h1>
-  <p class="lead">Native, in Rust, on the WebKit your system already has. A 4.1 MB download that's on screen in half a second, with ads and trackers blocked before they load.</p>
-  <div class="ctas">
-    <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Download for macOS</a>
-    <a class="btn" href="download.html#linux">Linux</a>
-    <a class="btn" href="features.html">See what it does</a>
-  </div>
-  <div class="fine">Free and open source · macOS 12 or later · Linux with WebKitGTK 6</div>
-  </div>
-  <div class="live">
-    <div data-demo="hero" role="img" aria-label="Volant at work: typing in the command bar, opening an article with its ads blocked, turning blocking off and on with the shield, opening Reader, and tabs falling asleep"></div>
-    <div class="caption"><span data-k="cmd">Command bar</span><span data-k="block">Powered by uBlock</span><span data-k="reader">Reader</span><span data-k="sleep">Sleeping tabs</span></div>
-  </div>
-</div></header>
-
-<section id="numbers"><div class="wrap">
-  <div class="numbers">
-    <div class="num"><b data-count="4.1" data-dec="1">4.1<small>MB</small></b><span>to download. Chrome is 756 MB.</span></div>
-    <div class="num"><b data-count="0.42" data-dec="2">0.42<small>s</small></b><span>from launch to window on screen.</span></div>
-    <div class="num"><b data-count="132">132<small>k</small></b><span>ad and tracker rules, powered by uBlock.</span></div>
-    <div class="num"><b data-count="100">100<small>%</small></b><span>open source, MIT licensed.</span></div>
-  </div>
-</div></section>
-
-<section id="blocking" class="tight"><div class="wrap">
-  <span class="pill"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5 3.5 5.7v6.1c0 5.3 3.7 8.6 8.5 9.7 4.8-1.1 8.5-4.4 8.5-9.7V5.7z"/></svg>Powered by uBlock</span>
-  <h2 style="margin-top:18px">Block ads and trackers. Built in.</h2>
-  <p class="lead">uBlock Origin's filter lists, defaults and filter syntax, compiled into WebKit's own content blocker. No extension to install, and nothing running on every page. Flip the switch and watch the page.</p>
-  <div class="bdemo" data-demo="blocker">
-    <div class="pagecard"></div>
-    <div class="side-panel">
-      <button class="master" type="button" aria-pressed="false"><span class="sh"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5 3.5 5.7v6.1c0 5.3 3.7 8.6 8.5 9.7 4.8-1.1 8.5-4.4 8.5-9.7V5.7z"/></svg></span><span class="tx"><b>Block ads and trackers</b><small>Powered by uBlock</small></span><span class="sw"></span></button>
-      <div class="stats"><div><b class="n-blocked">0</b><span>requests blocked</span></div><div><b class="n-ads">0</b><span>ads hidden</span></div></div>
-      <div class="log" aria-live="off"></div>
+<main>
+<header class="hero night" id="top">
+  <canvas class="fly" data-behind aria-hidden="true"></canvas>
+  <h1><span>Less browser.</span> <span>More web.</span></h1>
+  <canvas class="fly" data-scene="hero" aria-hidden="true"></canvas>
+  <div class="hero-foot">
+    <p>Volant is a native browser for Mac and Linux, written in Rust. It puts one small engine in front of the one your computer already has, and leaves the rest out.</p>
+    <div class="ctas">
+      <a class="btn primary" data-get href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg><span>Download for Mac</span></a>
+      <a class="btn" href="#film" data-film><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.5.9l12-7.4a1 1 0 0 0 0-1.8l-12-7.4A1 1 0 0 0 7 4.6z"/></svg>Watch the film</a>
     </div>
   </div>
-  <div class="ctas"><a class="btn" href="blocking.html">How blocking works</a></div>
-</div></section>
+</header>
 
-<section id="speed"><div class="wrap">
-  <div class="kicker">Speed</div>
-  <h2>Up before the others have started.</h2>
-  <p class="lead">Measured on GitHub's Apple Silicon build machines every time Volant is built, with the same five pages open in each browser.</p>
-  <div class="race" data-demo="race"></div>
-  <div class="charts two" style="margin-top:14px">
-    <div class="chart"><h3>App size</h3><p>Megabytes on disk. Smaller is better.</p><div id="c-size"></div></div>
-    <div class="chart"><h3>Memory, five pages</h3><p>Megabytes, all processes. Lower is better.</p><div id="c-mem"></div></div>
-  </div>
-  <p class="note">On a Mac, Volant draws pages with the same engine as Safari, so page loading and JavaScript run at Safari's speed, and Canard, Volant's engine on top of it, gives it less to load. <a href="performance.html">How it's measured</a>.</p>
-</div></section>
-
-<section id="rust"><div class="wrap">
-  <div class="kicker">Built with Rust</div>
-  <h2>A new browser, on the engine you already have.</h2>
-  <p class="lead">The whole browser around the page is written from scratch in Rust; its only libraries are the bindings that let Rust talk to macOS. Its engine, Canard, is built on the WebKit that comes with your system, and makes it quicker and lighter.</p>
-  <div class="split">
-    <div class="card blue">
-      <h3><i>R</i>Written in Rust, from scratch</h3>
-      <p class="sub">Zero dependencies in the shared parts, fuzzed with 110,000 random inputs.</p>
-      <ul>
-        <li><b>Canard, the engine</b><span>Built on the system's own: stops ads and trackers inside it, loads a likely page before you press Return, and keeps tabs within a memory limit.</span></li>
-        <li><b>The whole interface</b><span>Window, sidebar, tabs, command bar, find bar and menus, as native AppKit views, or GNOME’s own GTK and libadwaita widgets on Linux, driven from Rust.</span></li>
-        <li><b>Tabs and spaces</b><span>Tabs that sleep and wake as they were, private tabs, and spaces with sign-ins of their own.</span></li>
-        <li><b>Search as you type</b><span>A frecency-sorted index: under a millisecond per keystroke across 100,000 pages.</span></li>
-        <li><b>uBlock filter compiler</b><span>uBlock Origin's filter syntax compiled into WebKit's native rules: 132,000 of them in about a second.</span></li>
-        <li><b>HTML parser and Reader</b><span>Parses a 590 KB Wikipedia page in 4 ms and finds the article in 8.</span></li>
-        <li><b>Updater, history, settings</b><span>Plain files and an append-only log instead of databases.</span></li>
-      </ul>
-    </div>
-    <div class="card grey">
-      <h3><i>⌘</i>Borrowed from your system</h3>
-      <p class="sub">The parts a single project shouldn't reinvent.</p>
-      <ul>
-        <li><b>WebKit</b><span>Rendering, JavaScript, video and sandboxed processes. On a Mac, the same engine as Safari; on Linux, WebKitGTK.</span></li>
-        <li><b>The system's network</b><span>The encryption under Volant's own HTTP.</span></li>
-        <li><b>AppKit and GTK</b><span>Draw the native controls Volant lays out.</span></li>
-      </ul>
-      <div class="why">Why build on the system's engine? A new one is a decade of work for a large team, and ships at hundreds of megabytes. Yours is already installed, and its makers keep it current. Volant's work goes into making it quicker.</div>
+<section class="film night" id="film" aria-label="The film">
+  <div class="player" data-player>
+    <video playsinline preload="none" poster="launch/film-poster.webp" width="2560" height="1440" aria-label="Volant, the film. One minute and 28 seconds, with music and no speech.">
+      <source src="launch/film-720.mp4" type="video/mp4" media="(max-width: 800px)">
+      <source src="launch/film.webm" type='video/webm; codecs="av01.0.13M.08, opus"'>
+      <source src="launch/film.mp4" type="video/mp4">
+    </video>
+    <button class="big" type="button" aria-label="Play the film"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.5.9l12-7.4a1 1 0 0 0 0-1.8l-12-7.4A1 1 0 0 0 7 4.6z"/></svg><span>Watch the film</span><small>1:28</small></button>
+    <div class="bar" hidden>
+      <button type="button" data-do="play" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5.5" y="4" width="4.6" height="16" rx="1.4"/><rect x="13.9" y="4" width="4.6" height="16" rx="1.4"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.5.9l12-7.4a1 1 0 0 0 0-1.8l-12-7.4A1 1 0 0 0 7 4.6z"/></svg></button>
+      <div class="track" role="slider" tabindex="0" aria-label="Position in the film" aria-valuemin="0" aria-valuemax="88" aria-valuenow="0"></div>
+      <output>0:00</output>
+      <button type="button" data-do="mute" aria-label="Mute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+      <button type="button" data-do="full" aria-label="Full screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg></button>
     </div>
   </div>
-</div></section>
+  <ol class="chapters">
+    <li><button type="button" data-at="0">The idea</button></li>
+    <li><button type="button" data-at="12">Less to ship</button></li>
+    <li><button type="button" data-at="22">Canard</button></li>
+    <li><button type="button" data-at="36">Less to load</button></li>
+    <li><button type="button" data-at="50">Less to wait for</button></li>
+    <li><button type="button" data-at="62">Less to hold</button></li>
+    <li><button type="button" data-at="70">The browser</button></li>
+  </ol>
+  <details class="words"><summary>Read the film instead</summary>
+    <p>The fastest thing a browser can do is less. Volant: a browser for Mac and Linux, written in Rust.</p>
+    <p>Less to ship. Chrome is 756 MB on disk, Firefox 530, Safari 29 and Volant 6. Your computer already has an engine: WebKit. So Volant doesn’t ship another one. Canard, on an aircraft, is the small wing in front. In Volant, it’s the engine that meets every page first. It gives WebKit less to do.</p>
+    <p>Less to load. Eight real front pages make 1,842 requests. With Canard in front, 990 of them are sent: 132,682 uBlock rules, compiled into the engine, with no extension.</p>
+    <p>Less to wait for. From a click to a window: Volant 0.33 seconds, Chrome 0.87, Firefox 1.81, Safari 2.66. A page you visit often is loaded before you press Return: 120 milliseconds instead of 220, from a server that takes 200 to answer.</p>
+    <p>Less to hold. Six heavy pages go from 3.4 GB to 0.9 when the ones you’d miss least go to sleep. They wake with their place, and your half-written text.</p>
+    <p>Native on Mac. Native on GNOME. Private tabs, spaces, Reader. No account, no tracking. Less browser, more web. Free and open source.</p>
+  </details>
+</section>
 
-<section id="features"><div class="wrap">
-  <div class="kicker">Features</div>
-  <h2>Quiet by design.</h2>
-  <p class="lead">Flat and calm: no borders, no shadows, no gradients. Just your pages, and a sidebar that stays out of the way.</p>
-  <div class="grid">
-    <a class="feat" href="blocking.html"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div><h3>Blocking <span class="tag">Powered by uBlock</span></h3><p>uBlock Origin's filters compiled into WebKit's own rules, with a shield for every site.</p><span class="more">Try it →</span></a>
-    <a class="feat" href="features.html#reader"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg></div><h3>Reader</h3><p>Any article without the clutter, set in New York, on Volant's own HTML parser.</p><span class="more">See it →</span></a>
-    <a class="feat" href="features.html#tabs"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back, and wake with their picture, place and half-written text.</p><span class="more">Watch →</span></a>
-    <a class="feat" href="features.html#command-bar"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></div><h3>Command bar</h3><p>Addresses, searches, history and open tabs in one field, with instant completion.</p><span class="more">Type →</span></a>
-    <a class="feat" href="features.html#canard"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></svg></div><h3>Instant pages</h3><p>A site you open often loads while you're still typing its address, so it's there when you press Return.</p><span class="more">How →</span></a>
-    <a class="feat" href="features.html#spaces"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></div><h3>Spaces and private tabs</h3><p>Work and home, each with its own tabs and sign-ins. And tabs that leave nothing behind.</p><span class="more">See →</span></a>
-    <a class="feat" href="features.html#passwords"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h3>Your passwords, your system's</h3><p>Saved in the Keychain or your desktop's keyring, and filled in when you press the key.</p><span class="more">More →</span></a>
-    <a class="feat" href="features.html#updates"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></div><h3>Updates itself</h3><p>One click installs a new build, checks its signature, and reopens with your tabs.</p></a>
-    <a class="feat" href="privacy.html"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h3>Private by default</h3><p>No accounts, no sync, no telemetry. Nothing leaves your computer but the pages you visit.</p></a>
+<section class="pin paper" id="ship" style="--len:3.4" data-pin="weight">
+  <div class="stage">
+    <h2>Less <em>to ship.</em></h2>
+    <canvas data-scene="weight" role="img" aria-label="Browsers as squares, with areas to scale by their size on disk. Chrome, 756 megabytes. Firefox, 530. Safari, 29. Volant, 6."></canvas>
+    <noscript><p class="under">Chrome 756 MB, Firefox 530 MB, Safari 29 MB, Volant 6 MB.</p></noscript>
+    <p class="under">Apps on disk, drawn to scale. Volant is a 4.1 MB download, and 0.9 MB on Linux.</p>
   </div>
-</div></section>
+</section>
 
-<section class="final"><div class="wrap">
-  <div class="mark"><img src="appicon.png" alt="" width="128" height="128"></div>
-  <h2>Take off.</h2>
-  <p class="lead" style="margin:0 auto">Free, open source, and smaller than most web pages.</p>
-  <div class="ctas" style="justify-content:center">
-    <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Download Volant</a>
-    <a class="btn" href="https://github.com/RowanMartian/volant"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
+<section class="pin blue" id="canard" style="--len:4.6" data-pin="engine">
+  <div class="stage">
+    <canvas data-scene="engine" aria-hidden="true"></canvas>
+    <div class="steps-over">
+      <div class="step mid"><h2>Your computer already has an engine.</h2></div>
+      <div class="step"><h2>WebKit.</h2><p>It came with your system, it’s kept up to date for you, and it’s very good. Other browsers ship hundreds of megabytes of their own. Volant doesn’t.</p></div>
+      <div class="step"><h2 class="dark">Canard.</h2><p>On an aircraft, the small wing in front. In Volant, the engine that meets every page before WebKit does: it turns away ads and trackers, opens connections early, and puts idle tabs to sleep.</p></div>
+      <div class="step"><h2>WebKit gets less to do.</h2><p>So it does it sooner.</p></div>
+    </div>
   </div>
-</div></section>
+</section>
+
+<section class="load night" id="load">
+  <div class="wide top">
+    <h2>Less <em>to load.</em></h2>
+    <p>Eight real front pages, and every request they make. Each dot is one. Canard holds 132,682 of uBlock’s rules inside the engine, so an ad is refused before it costs you anything.</p>
+  </div>
+  <div class="dots">
+    <canvas data-scene="requests" role="img" aria-label="1,842 requests fly at the jet. With Canard on, 852 are turned away and 990 get through."></canvas>
+    <div class="count left"><b data-made>1,842</b><span>requests made by the pages</span></div>
+    <div class="count right"><b data-through>990</b><span data-through-note>sent, with Canard in front</span></div>
+    <button class="switch" type="button" role="switch" aria-checked="true" data-canard><i></i><span>Canard</span></button>
+  </div>
+  <div class="wide compare-row">
+    <div class="compare" data-compare>
+      <img src="launch/clean.webp" width="1760" height="1142" loading="lazy" alt="An article in Volant with blocking on: a headline, a picture and nothing else.">
+      <img class="over" src="launch/ads.webp" width="1760" height="1142" loading="lazy" alt="The same article with blocking off: a yellow banner across the top and a red pop-up over the picture.">
+      <input type="range" min="0" max="100" value="58" step="0.1" aria-label="Compare the page without and with blocking">
+      <i class="grip" aria-hidden="true"></i>
+      <span class="tag l">Blocking off</span><span class="tag r">Blocking on</span>
+    </div>
+    <p class="under">The same page, in the real app. Drag across it. <a href="blocking.html">How blocking works</a></p>
+  </div>
+</section>
+
+<section class="wait paper" id="wait">
+  <div class="wide top">
+    <h2>Less <em>to wait for.</em></h2>
+    <p>Click to window on screen, in real time. Volant has been first in every one of the 60 rounds we’ve run.</p>
+  </div>
+  <div class="wide race" data-race>
+    <div class="clock"><b data-clock>2.66</b><span>s</span><button class="btn" type="button" data-again><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>Run it again</button></div>
+    <div class="lane us" data-s="0.33"><span>Volant</span><div><i style="width:12.4%"></i><b>0.33</b></div></div>
+    <div class="lane" data-s="0.87"><span>Chrome</span><div><i style="width:32.7%"></i><b>0.87</b></div></div>
+    <div class="lane" data-s="1.81"><span>Firefox</span><div><i style="width:68%"></i><b>1.81</b></div></div>
+    <div class="lane" data-s="2.66"><span>Safari</span><div><i style="width:100%"></i><b>2.66</b></div></div>
+    <p class="under">Median of eight builds, on GitHub’s Apple M1 machines. <a href="performance.html">How it’s measured</a></p>
+  </div>
+  <div class="wide duo">
+    <div class="film-card"><video data-clip="command" muted loop playsinline preload="none" poster="launch/clip-command.webp" width="1572" height="1020" aria-label="Typing two letters in Volant’s command bar, pressing Return, and the page being there at once"></video></div>
+    <div>
+      <h3>Loaded before you press Return.</h3>
+      <p>Type two letters of a site you open often and Canard starts on it, out of sight. When you press Return, the page is there: painted in 120 ms, where the same system’s WebKit takes 220 from a server that needs 200 to answer.</p>
+      <p>It only guesses when it’s nearly sure. Until you press the key it makes no sound and isn’t in your history, and you can turn it off.</p>
+    </div>
+  </div>
+</section>
+
+<section class="hold blue" id="hold" data-hold>
+  <div class="wide top">
+    <h2>Less <em>to hold.</em></h2>
+    <p>Six heavy pages, open in tabs. Give Volant a limit, and the ones you’d miss least go to sleep.</p>
+  </div>
+  <div class="wide hold-row">
+    <div class="gb"><b data-gb>0.9</b><span>GB</span><small>was 3.4 GB</small></div>
+    <div class="cards" aria-hidden="true">
+      <div class="tab"><i style="--c:#0a8f4d"></i><b>Atlas</b><s></s><s></s><s></s></div>
+      <div class="tab"><i style="--c:#7a1fe0"></i><b>Studio</b><s></s><s></s><s></s></div>
+      <div class="tab"><i style="--c:#0a7ea4"></i><b>Fjord</b><s></s><s></s><s></s></div>
+      <div class="tab"><i style="--c:#b45309"></i><b>Ledger</b><s></s><s></s><s></s></div>
+      <div class="tab front"><i style="--c:#e04a2f"></i><b>Meridian</b><s></s><s></s><s></s></div>
+      <div class="tab"><i style="--c:#be185d"></i><b>Radio</b><s></s><s></s><s></s></div>
+    </div>
+  </div>
+  <p class="wide wake">They wake with their picture, their place and your half-written text. <span class="hint point">Point at one to wake it.</span><span class="hint tap">Tap one to wake it.</span></p>
+</section>
+
+<section class="show night" id="browser" data-show>
+  <div class="wide top"><h2>And then, <em>the browser.</em></h2></div>
+  <div class="reel wide">
+    <div class="screens">
+      <video data-reel="reader" muted playsinline preload="none" poster="launch/clip-reader.webp" width="1572" height="1020" aria-label="An article turning into Volant’s Reader"></video>
+      <video data-reel="spaces" muted playsinline preload="none" poster="launch/clip-spaces.webp" width="1572" height="1020" aria-label="Opening a private tab from the spaces menu"></video>
+      <video data-reel="blocking" muted playsinline preload="none" poster="launch/clip-blocking.webp" width="1572" height="1020" aria-label="Turning blocking on with the shield, and the ads leaving the page"></video>
+    </div>
+    <div class="picks">
+      <button type="button" data-pick="reader" aria-pressed="true"><b>Reader</b><span>Any article without the clutter, set like a book.</span></button>
+      <button type="button" data-pick="spaces" aria-pressed="false"><b>Spaces and private tabs</b><span>Work and home, each with sign-ins of its own. And tabs that leave nothing behind.</span></button>
+      <button type="button" data-pick="blocking" aria-pressed="false"><b>The shield</b><span>Blocking, on or off for a site, one click away.</span></button>
+    </div>
+  </div>
+  <div class="both wide">
+    <figure><img src="launch/mac.webp" width="1024" height="674" loading="lazy" alt="Volant on a Mac: the new tab page, with a sidebar of tabs on the left"><figcaption><b>Native on Mac.</b> AppKit, all the way down.</figcaption></figure>
+    <figure><img src="launch/gnome.webp" width="1760" height="1142" loading="lazy" alt="Volant on GNOME in its dark style, with an article open"><figcaption><b>Native on GNOME.</b> GTK and libadwaita, following your style.</figcaption></figure>
+  </div>
+</section>
+
+<section class="score paper" id="numbers">
+  <div class="wide top"><h2>Every number, <em>even the ones we lose.</em></h2></div>
+  <div class="wide scroll">
+    <table>
+      <thead><tr><th scope="col"><span class="hide">Measure</span></th><th scope="col">Volant</th><th scope="col">Chrome</th><th scope="col">Firefox</th><th scope="col">Safari</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Size on disk</th><td class="win">6 MB</td><td>756 MB</td><td>530 MB</td><td>29 MB</td></tr>
+        <tr><th scope="row">Click to window</th><td class="win">0.33 s</td><td>0.87 s</td><td>1.81 s</td><td>2.66 s</td></tr>
+        <tr><th scope="row">Memory, five pages</th><td>341 MB</td><td>334 MB</td><td>804 MB</td><td class="win">158 MB</td></tr>
+        <tr><th scope="row">Processor at rest, 30 s</th><td>0.09 s</td><td>0.12 s</td><td>2.09 s</td><td class="win">0.04 s</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="wide under">Medians of the eight builds since December 24, on GitHub’s Apple M1 machines. Safari’s engine comes with macOS too, and Safari holds half the memory Volant does. Chrome and Volant are level. <a href="performance.html">All the results</a></p>
+</section>
+
+<section class="more night" id="more">
+  <div class="wide top"><h2>Small print, <em>good news.</em></h2></div>
+  <ul class="wide facts">
+    <li><b>Written from scratch in Rust.</b> The engine and everything shared by the Mac and Linux apps use no third-party code at all.</li>
+    <li><b>No account, no sync, no telemetry.</b> Nothing leaves your computer but the pages you visit. <a href="privacy.html">Privacy</a></li>
+    <li><b>Your passwords stay your system’s.</b> Kept in the Keychain or your desktop’s keyring, and filled in when you ask.</li>
+    <li><b>Bring everything.</b> Bookmarks and history from Chrome, Safari and Firefox come over in a click.</li>
+    <li><b>Looks after itself.</b> New builds check their signature, install in one click and reopen your tabs.</li>
+    <li><b>Free and open source.</b> MIT licensed, built in the open. <a href="https://github.com/RowanMartian/volant">Read the code</a></li>
+  </ul>
+</section>
+
+<section class="pin blue off" id="get" style="--len:2" data-pin="climb">
+  <div class="stage">
+    <canvas data-scene="climb" aria-hidden="true"></canvas>
+    <h2>Take off.</h2>
+    <div class="ctas">
+      <a class="btn night" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Mac, 4.1 MB</a>
+      <a class="btn night" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 17h12"/></svg>Linux, 0.9 MB</a>
+    </div>
+    <p>macOS 12 or later, or a Linux desktop with GTK 4 and WebKitGTK 6. <a href="download.html">Installing</a></p>
+  </div>
+</section>
+</main>
 
 <footer><div class="wrap">
   <div class="cols">
     <div>
       <div class="brand"><img src="logo.svg" alt="" width="26" height="26">Volant</div>
-      <div>The featherweight browser for your Mac.<br>Free and open source, MIT licensed.</div>
+      <div>The native browser for Mac and Linux.<br>Free and open source, MIT licensed.</div>
     </div>
     <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="blocking.html">Blocking</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li></ul></div>
     <div><h4>Help</h4><ul><li><a href="help.html">Shortcuts and FAQ</a></li><li><a href="download.html#install">Installing</a></li><li><a href="privacy.html">Privacy</a></li></ul></div>
     <div><h4>Project</h4><ul><li><a href="https://github.com/RowanMartian/volant">Source on GitHub</a></li><li><a href="https://github.com/RowanMartian/volant/releases/tag/latest">Release notes</a></li><li><a href="https://github.com/RowanMartian/volant/issues">Report a problem</a></li></ul></div>
   </div>
-  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc.</p>
+  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc. Headings are set in Mona Sans, by GitHub, under the SIL Open Font License.</p>
 </div></footer>
 </body>
 </html>

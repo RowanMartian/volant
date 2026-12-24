@@ -363,16 +363,16 @@
 
   // ---------- 3. the launch race ----------
   const BENCH = {
-    launch: [['Volant', 0.42], ['Chrome', 0.78], ['Firefox', 2.03], ['Safari', 2.56]],
+    launch: [['Volant', 0.33], ['Chrome', 0.87], ['Firefox', 1.81], ['Safari', 2.66]],
     size: [['Volant', 6], ['Safari', 29], ['Firefox', 530], ['Chrome', 756]],
-    mem: [['Safari', 158], ['Chrome', 333], ['Volant', 344], ['Firefox', 825]],
+    mem: [['Safari', 158], ['Chrome', 334], ['Volant', 341], ['Firefox', 804]],
   };
   function race(root) {
     const lanes = BENCH.launch;
     const max = Math.max(...lanes.map((l) => l[1]));
     root.innerHTML = `<div class="head"><h3>Launch to window, in real time</h3><span class="clock">0.00 s</span><button class="again" type="button">Run again</button></div>` +
       lanes.map(([who, t]) => `<div class="lane${who === 'Volant' ? ' us' : ''}"><span class="who">${who}</span><div class="track"><div class="run"><i class="win-ic"></i></div></div><span class="t">–</span></div>`).join('') +
-      `<p class="note">Each bar runs for as long as that browser took to put its first window on screen, in the latest benchmark on GitHub's Apple Silicon Macs.</p>`;
+      `<p class="note">Each bar runs for as long as that browser took to put its first window on screen, on GitHub's Apple M1 machines: the median of eight builds.</p>`;
     const clk = $('.clock', root), rows = $$('.lane', root);
     let raf = 0;
     const go = () => {
@@ -460,50 +460,11 @@
     })();
   }
 
-  // ---------- 6. command bar on its own ----------
-  function commandBar(host) {
-    const { win } = stage(host, 640, 400, 'compact');
-    win.innerHTML = `<div class="top"><div class="lights"><i></i><i></i><i></i></div><div class="addr"><span class="lead">${IC.search}</span><span class="host">New Tab</span></div></div>
-      <main class="pane">${homeScene()}<div class="scrim"></div>
-      <div class="cmd" style="top:36px;width:500px;margin-left:-250px"><div class="in">${IC.search}<span class="q"></span><span class="caret"></span></div><div class="rows"></div><div class="meta"></div></div></main>`;
-    win.classList.add('cmd-open');
-    const q = $('.q', win), rows = $('.rows', win), meta = $('.meta', win);
-    const show = (s) => { q.textContent = s; const r = cmdRows(s, 5); rows.innerHTML = s ? r.html : ''; meta.textContent = s ? `${r.count} from history and open tabs` : 'History, open tabs and search, in one field'; if (s) $('.row', rows).classList.add('sel'); };
-    if (still) { show('jet'); return; }
-    const wait = clock(host);
-    (async () => {
-      for (;;) {
-        for (const word of ['jet', 'weather', 'design notes', 'rust book']) {
-          for (let i = 1; i <= word.length; i++) { show(word.slice(0, i)); await wait(90 + Math.random() * 70); }
-          await wait(1500);
-          for (let i = word.length - 1; i >= 0; i--) { show(word.slice(0, i)); await wait(28); }
-          await wait(350);
-        }
-      }
-    })();
-  }
-
-  // ---------- 7. Reader ----------
-  function reader(host) {
-    const { win, k } = stage(host, 640, 420, 'compact');
-    win.innerHTML = `<div class="top"><div class="lights"><i></i><i></i><i></i></div><div class="addr"><span class="lead">${IC.lock}</span><span class="host">news.example/science/jet-engines</span><span class="btn-ic reader">${IC.reader}</span><span class="btn-ic shield">${IC.shield}</span></div></div>
-      <main class="pane">${articleScene('show')}${readerScene()}</main>`;
-    const art = $('.article', win), rd = $('.reader-view', win), btn = $('.reader', win);
-    art.classList.remove('blocked');
-    const P = pointer(win, k);
-    if (still) { rd.classList.add('show'); art.classList.remove('show'); btn.classList.add('on'); return; }
-    const wait = clock(host);
-    (async () => {
-      P.place(420, 330);
-      for (;;) {
-        await wait(1400);
-        await P.click(btn, wait);
-        btn.classList.add('on'); art.classList.remove('show'); rd.classList.add('show');
-        await wait(2800);
-        await P.click(btn, wait);
-        btn.classList.remove('on'); rd.classList.remove('show'); art.classList.add('show');
-      }
-    })();
+  // ---------- 6. clips of the app: fetched when they're close, played while they're seen ----------
+  function clip(v) {
+    const load = () => { if (!v.src) v.src = `launch/clip-${v.dataset.clip}.${v.canPlayType('video/webm; codecs="av01.0.08M.08"') ? 'webm' : 'mp4'}`; };
+    if (still) { v.controls = true; load(); return; }
+    new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) { load(); v.play().catch(() => {}); } else v.pause(); }).observe(v);
   }
 
   // ---------- wire it all up ----------
@@ -516,10 +477,9 @@
       else if (kind === 'blocker') blocker(el);
       else if (kind === 'race') race(el);
       else if (kind === 'sleep') sleeping(el);
-      else if (kind === 'cmd') commandBar(el);
-      else if (kind === 'reader') reader(el);
     } catch (e) { console.error('demo', kind, e); }
   });
+  $$('video[data-clip]').forEach(clip);
   const UNITS = { launch: [' s', 2], size: [' MB', 0], mem: [' MB', 0] };
   for (const [key, rows] of Object.entries(BENCH)) {
     const el = doc.getElementById('c-' + key);
@@ -539,7 +499,7 @@
     }, 0.6);
   });
   // Sections slide up into place as you reach them.
-  const REVEAL = '.page-head .wrap > *, section .kicker, section h2, section > .wrap > .lead, .grid > *, .numbers > *, .charts > *, .split > *, .steps > li, details, .table, .credit, .shot, .bdemo, .race, .pipe .node, .mini, .install, .final .ctas';
+  const REVEAL = '.page-head .wrap > *, section .kicker, section h2, section > .wrap > .lead, .grid > *, .numbers > *, .charts > *, .split > *, .steps > li, details, .table, .credit, .shot, .bdemo, .race, .pipe .node, .mini, .clip, .install, .final .ctas';
   $$(REVEAL).forEach((el) => {
     if (el.closest('.hero')) return;
     el.classList.add('reveal');

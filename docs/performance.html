@@ -14,6 +14,8 @@
 <meta property="og:url" content="https://rowanmartian.github.io/volant/performance.html">
 <link rel="canonical" href="https://rowanmartian.github.io/volant/performance.html">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add('js')</script>
 <link rel="stylesheet" href="site.css">
 <link rel="stylesheet" href="motion.css">
 <script src="brand.js" defer></script>
@@ -22,13 +24,13 @@
 <body>
 <nav><div class="wrap">
   <a class="home" href="./"><img src="logo.svg" alt="" width="30" height="30">Volant</a>
-  <div class="links"><a href="features.html">Features</a><a href="blocking.html">Blocking</a><a href="performance.html" aria-current="page">Performance</a><a href="help.html">Help</a><a href="download.html">Download</a><a href="https://github.com/RowanMartian/volant">GitHub</a></div>
-  <a class="btn primary" href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg">Download</a>
+  <div class="links"><a href="features.html">Features</a><a href="blocking.html">Blocking</a><a href="performance.html" aria-current="page">Performance</a><a href="help.html">Help</a><a href="https://github.com/RowanMartian/volant">GitHub</a></div>
+  <a class="btn primary" href="download.html">Download</a>
 </div></nav>
 <header class="page-head"><div class="wrap">
   <div class="kicker">Performance</div>
   <h1>Small on disk. <em>Quick to start.</em> Still when idle.</h1>
-  <p class="lead">Every time Volant is built, GitHub's Apple Silicon machines launch it next to Safari, Chrome and Firefox, open the same five pages in each, and measure them. These are the latest results.</p>
+  <p class="lead">Every time Volant is built, GitHub's Apple Silicon machines launch it next to Safari, Chrome and Firefox, open the same five pages in each, and measure them. These are the medians of the eight builds since December 24, when Canard took its present shape.</p>
 </div></header>
 
 <section class="tight"><div class="wrap">
@@ -43,14 +45,14 @@
 <section id="spread"><div class="wrap">
   <div class="kicker">Across runs</div>
   <h2>Shared machines vary. Here's the spread.</h2>
-  <p class="lead">Build machines are shared, so one run can be slow. These are the ranges across recent runs.</p>
+  <p class="lead">Build machines are shared, so one run can be slow. These are the ranges across the same eight builds. In all 60 rounds so far, Volant has been the first to a window.</p>
   <div class="table"><table>
     <thead><tr><th>Browser</th><th>Launch to window</th><th>Memory, five pages</th><th>App size</th></tr></thead>
     <tbody>
-      <tr><td class="us">Volant</td><td>0.29 – 1.04 s</td><td>253 – 344 MB</td><td>6 MB <span class="muted">(4.1 MB download)</span></td></tr>
-      <tr><td>Safari</td><td>2.1 – 3.6 s</td><td>158 – 308 MB</td><td>29 MB</td></tr>
-      <tr><td>Chrome</td><td>0.60 – 1.5 s</td><td>333 – 527 MB</td><td>756 MB</td></tr>
-      <tr><td>Firefox</td><td>1.3 – 2.4 s</td><td>803 – 825 MB</td><td>530 MB</td></tr>
+      <tr><td class="us">Volant</td><td>0.24 – 0.91 s</td><td>311 – 350 MB</td><td>6 MB <span class="muted">(4.1 MB download)</span></td></tr>
+      <tr><td>Safari</td><td>1.97 – 3.99 s</td><td>157 – 160 MB</td><td>29 MB</td></tr>
+      <tr><td>Chrome</td><td>0.69 – 1.65 s</td><td>330 – 341 MB</td><td>756 MB</td></tr>
+      <tr><td>Firefox</td><td>1.30 – 2.16 s</td><td>783 – 825 MB</td><td>530 MB</td></tr>
     </tbody>
   </table></div>
 </div></section>
@@ -89,7 +91,7 @@
   <div class="kicker">Why it's fast</div>
   <h2>Mostly, by not doing things.</h2>
   <div class="grid">
-    <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></svg></div><h3>The window comes first</h3><p>Volant puts its window on screen before it starts WebKit for your first tab, so you see the browser in about half a second.</p></div>
+    <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></svg></div><h3>The window comes first</h3><p>Volant puts its window on screen before it starts WebKit for your first tab, so you see the browser in about a third of a second.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M5 19h14"/></svg></div><h3>No engine in the box</h3><p>WebKit already comes with your system, and it's usually already in memory. Volant's download is the browser around it, and nothing else.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></div><h3>Sleeping tabs</h3><p>Tabs you haven't looked at in a while give their memory back. Canard keeps pages within a memory limit, so 20 open tabs cost about what the few you use do.</p></div>
     <div class="feat"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div><h3>Blocking ahead of time</h3><p>uBlock's filters are compiled once, so WebKit matches requests natively instead of asking a script about each one.</p></div>
@@ -122,13 +124,13 @@
   <div class="cols">
     <div>
       <div class="brand"><img src="logo.svg" alt="" width="26" height="26">Volant</div>
-      <div>The featherweight browser for your Mac.<br>Free and open source, MIT licensed.</div>
+      <div>The native browser for Mac and Linux.<br>Free and open source, MIT licensed.</div>
     </div>
     <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="blocking.html">Blocking</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li></ul></div>
     <div><h4>Help</h4><ul><li><a href="help.html">Shortcuts and FAQ</a></li><li><a href="download.html#install">Installing</a></li><li><a href="privacy.html">Privacy</a></li></ul></div>
     <div><h4>Project</h4><ul><li><a href="https://github.com/RowanMartian/volant">Source on GitHub</a></li><li><a href="https://github.com/RowanMartian/volant/releases/tag/latest">Release notes</a></li><li><a href="https://github.com/RowanMartian/volant/issues">Report a problem</a></li></ul></div>
   </div>
-  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc.</p>
+  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc. Headings are set in Mona Sans, by GitHub, under the SIL Open Font License.</p>
 </div></footer>
 </body>
 </html>

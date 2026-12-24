@@ -3,11 +3,12 @@
 :root{
   --bg:#0d0c11; --panel:#16151c; --panel2:#1d1c24; --text:#f5f5f7; --text2:#a1a1aa; --text3:#6e6e78;
   --brand:#0088fe; --accent:#1f95ff; --accent-hover:#46a8ff; --glint:#4aa6ff; --dim:#2c2b34;
-  --ok:#30d158; --max:1120px;
+  --ok:#30d158; --max:1120px; --display:"Mona Sans","Inter",-apple-system,system-ui,sans-serif;
 }
+@font-face{font-family:"Mona Sans";src:url(fonts/mona-sans.woff2) format("woff2");font-weight:200 900;font-stretch:75% 125%;font-display:swap}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 "Mona Sans",-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}
 p a,li a,td a,.prose a{color:var(--accent)}
 p a:hover,li a:hover,td a:hover,.prose a:hover{color:var(--accent-hover)}
@@ -16,7 +17,8 @@ img{max-width:100%}
 section{padding:96px 0}
 section.tight{padding-top:0}
 h1,h2,h3{text-wrap:balance}
-h2{font-size:clamp(30px,4vw,44px);line-height:1.1;letter-spacing:-.025em;margin:0 0 14px;font-weight:700}
+h1,h2,h3{font-family:var(--display)}
+h2{font-size:clamp(32px,4.6vw,56px);line-height:1;letter-spacing:-.04em;margin:0 0 18px;font-weight:850;font-stretch:125%}
 .kicker{color:var(--brand);font-weight:650;font-size:13px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:14px}
 .lead{color:var(--text2);font-size:18px;max-width:640px;margin:0}
 .center{text-align:center}
@@ -33,29 +35,26 @@ h2{font-size:clamp(30px,4vw,44px);line-height:1.1;letter-spacing:-.025em;margin:
 .pill svg{width:14px;height:14px}
 
 /* nav */
-nav{position:sticky;top:0;z-index:5;background:rgba(13,12,17,.86);-webkit-backdrop-filter:saturate(1.4) blur(14px);backdrop-filter:saturate(1.4) blur(14px)}
-nav .wrap{display:flex;align-items:center;gap:28px;height:64px}
-nav .home{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em;flex:none}
+nav{position:sticky;top:12px;z-index:9;padding:0 12px;margin-top:12px}
+nav .wrap{display:flex;align-items:center;gap:24px;height:64px;padding:0 12px 0 20px;background:rgba(29,28,36,.94);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:22px;max-width:1120px;color:#f5f5f7}
+nav .home{display:flex;align-items:center;gap:10px;font-family:var(--display);font-stretch:112%;font-weight:800;font-size:18px;letter-spacing:-.03em;flex:none}
 nav .home img{width:30px;height:30px}
-nav .links{display:flex;gap:6px;margin-left:auto;color:var(--text2);font-size:14px}
-nav .links a{padding:7px 11px;border-radius:9px}
-nav .links a:hover{color:var(--text);background:var(--panel)}
-nav .links a[aria-current]{color:var(--text);background:var(--panel2)}
-nav .btn{height:36px;padding:0 16px;font-size:14px;border-radius:10px;flex:none}
+nav .links{display:flex;gap:2px;margin-left:auto;color:#b4b4bd;font-size:15px;font-weight:550}
+nav .links a{padding:9px 13px;border-radius:12px}
+nav .links a:hover{color:var(--text);background:var(--dim)}
+nav .links a[aria-current]{color:var(--text);background:var(--dim)}
+nav .btn{height:42px;padding:0 18px;font-size:15px;border-radius:14px;flex:none}
 
 /* page header (inner pages) */
 .page-head{padding:84px 0 56px}
-.page-head h1{font-size:clamp(36px,5.4vw,60px);line-height:1.05;letter-spacing:-.035em;margin:0 0 18px;font-weight:750;max-width:860px}
+.page-head h1{font-size:clamp(42px,7.4vw,92px);line-height:.95;letter-spacing:-.045em;margin:0 0 26px;font-weight:900;font-stretch:125%;max-width:1060px}
 .page-head h1 em{font-style:normal;color:var(--brand)}
 .page-head .pill{margin-bottom:22px}
 
-/* home hero */
-.hero{padding:88px 0 40px;text-align:center}
-.hero .mark{width:min(560px,86vw);margin:0 auto 44px}
-.hero h1{font-size:clamp(38px,6vw,68px);line-height:1.04;letter-spacing:-.035em;margin:0 auto 20px;max-width:880px;font-weight:750}
-.hero h1 em{font-style:normal;color:var(--brand)}
-.hero .lead{margin:0 auto;font-size:19px}
-.hero .ctas{justify-content:center;margin:36px 0 16px}
+/* pictures and clips of the app */
+.clip{border-radius:16px;overflow:hidden;background:var(--panel);aspect-ratio:1572/1020;margin-top:44px;min-width:0}
+.split .clip{margin-top:0}
+.clip video{display:block;width:100%;height:100%;object-fit:cover}
 .shot{margin:64px auto 0;max-width:1040px;border-radius:22px;overflow:hidden;background:var(--panel)}
 .shot img{display:block;width:100%;height:auto}
 .shot.small{margin-top:44px}
@@ -141,7 +140,7 @@ td.us{color:#fff;font-weight:650}
 td .muted{color:var(--text3)}
 kbd{font:600 13px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;background:var(--dim);border-radius:7px;padding:5px 8px;display:inline-block;min-width:26px;text-align:center;color:var(--text);white-space:nowrap}
 .prose{max-width:760px}
-.prose h2{font-size:28px;margin-top:56px}
+.prose h2{font-size:32px;margin-top:56px}
 .prose h3{font-size:19px;margin:32px 0 8px;letter-spacing:-.01em}
 .prose p,.prose li{color:var(--text2)}
 .prose ul,.prose ol{padding-left:22px}
@@ -184,9 +183,9 @@ footer .legal{margin-top:36px;max-width:820px}
 @media (prefers-reduced-motion: reduce){.glitter{display:none}html{scroll-behavior:auto}}
 
 @media (max-width:980px){
-  nav .wrap{flex-wrap:wrap;height:auto;padding-top:12px;gap:12px 20px}
+  nav .wrap{flex-wrap:wrap;height:auto;padding:10px 10px 0 16px;gap:4px 16px}
   nav .btn{margin-left:auto}
-  nav .links{order:3;width:100%;margin:0 -11px;padding-bottom:10px;overflow-x:auto;scrollbar-width:none}
+  nav .links{order:3;width:100%;margin:0 -8px;padding-bottom:8px;overflow-x:auto;scrollbar-width:none}
   nav .links::-webkit-scrollbar{display:none}
   nav .links a{flex:none}
 }

@@ -2,7 +2,7 @@
 //! navigation and footer, and writes it to `docs/` (what GitHub Pages serves).
 //!
 //! A page starts with a comment of `key: value` lines (title, description,
-//! nav), then its body. `{{icon:name}}` inserts one of the icons below,
+//! nav, and `launch: yes` for the page built of scenes), then its body. `{{icon:name}}` inserts one of the icons below,
 //! `{{dmg}}` and `{{linux}}` the download links and `{{repo}}` the repository. Anything
 //! after `<!-- scripts -->` goes after the footer.
 
@@ -18,7 +18,6 @@ const NAV: &[(&str, &str, &str)] = &[
     ("blocking", "blocking.html", "Blocking"),
     ("performance", "performance.html", "Performance"),
     ("help", "help.html", "Help"),
-    ("download", "download.html", "Download"),
 ];
 
 /// Stroked 24-point line icons, filled ones, and a few drawn on their own grid.
@@ -50,6 +49,11 @@ const ICONS: &[(&str, Icon)] = &[
     ("check", Icon::Stroke(r##"<path d="m5 12.5 4.5 4.5L19 7.5"/>"##)),
     ("eye", Icon::Stroke(r##"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"##)),
     ("keyboard", Icon::Stroke(r##"<rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M6.5 10h1M10.5 10h1M14.5 10h1M8 14h8"/>"##)),
+    ("play", Icon::Fill(r##"<path d="M7 4.6v14.8a1 1 0 0 0 1.5.9l12-7.4a1 1 0 0 0 0-1.8l-12-7.4A1 1 0 0 0 7 4.6z"/>"##)),
+    ("pause", Icon::Fill(r##"<rect x="5.5" y="4" width="4.6" height="16" rx="1.4"/><rect x="13.9" y="4" width="4.6" height="16" rx="1.4"/>"##)),
+    ("sound", Icon::Stroke(r##"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>"##)),
+    ("mute", Icon::Stroke(r##"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/>"##)),
+    ("full", Icon::Stroke(r##"<path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>"##)),
     ("github", Icon::Raw(r##"<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>"##)),
 ];
 
@@ -70,25 +74,34 @@ const HEAD: &str = r##"<!doctype html>
 <meta property="og:url" content="{site}{canonical}">
 <link rel="canonical" href="{site}{canonical}">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add('js')</script>
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="motion.css">
+{style}</head>
+<body>
+"##;
+
+/// What an ordinary page needs, and what the one with the scenes does.
+const MOTION: &str = r##"<link rel="stylesheet" href="motion.css">
 <script src="brand.js" defer></script>
 <script src="motion.js" defer></script>
-</head>
-<body>
+"##;
+const LAUNCH: &str = r##"<link rel="stylesheet" href="launch/home.css">
+<script src="launch/flight.js" defer></script>
+<script src="launch/home.js" defer></script>
 "##;
 
 const FOOTER: &str = r##"<footer><div class="wrap">
   <div class="cols">
     <div>
       <div class="brand"><img src="logo.svg" alt="" width="26" height="26">Volant</div>
-      <div>The featherweight browser for your Mac.<br>Free and open source, MIT licensed.</div>
+      <div>The native browser for Mac and Linux.<br>Free and open source, MIT licensed.</div>
     </div>
     <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="blocking.html">Blocking</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li></ul></div>
     <div><h4>Help</h4><ul><li><a href="help.html">Shortcuts and FAQ</a></li><li><a href="download.html#install">Installing</a></li><li><a href="privacy.html">Privacy</a></li></ul></div>
     <div><h4>Project</h4><ul><li><a href="https://github.com/RowanMartian/volant">Source on GitHub</a></li><li><a href="https://github.com/RowanMartian/volant/releases/tag/latest">Release notes</a></li><li><a href="https://github.com/RowanMartian/volant/issues">Report a problem</a></li></ul></div>
   </div>
-  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc.</p>
+  <p class="legal">Blocking is powered by uBlock: Volant uses uBlock Origin's filter lists and filter syntax. uBlock Origin is by Raymond Hill and contributors; Volant is an independent project, not made or endorsed by them. Mac, macOS, Safari and WebKit are trademarks of Apple Inc. Headings are set in Mona Sans, by GitHub, under the SIL Open Font License.</p>
 </div></footer>
 "##;
 
@@ -107,7 +120,7 @@ fn nav(current: &str) -> String {
         .map(|(key, href, label)| format!(r#"<a href="{href}"{}>{label}</a>"#, if *key == current { r#" aria-current="page""# } else { "" }))
         .collect();
     format!(
-        "<nav><div class=\"wrap\">\n  <a class=\"home\" href=\"./\"><img src=\"logo.svg\" alt=\"\" width=\"30\" height=\"30\">Volant</a>\n  <div class=\"links\">{links}<a href=\"{REPO}\">GitHub</a></div>\n  <a class=\"btn primary\" href=\"{DMG}\">Download</a>\n</div></nav>\n"
+        "<nav><div class=\"wrap\">\n  <a class=\"home\" href=\"./\"><img src=\"logo.svg\" alt=\"\" width=\"30\" height=\"30\">Volant</a>\n  <div class=\"links\">{links}<a href=\"{REPO}\">GitHub</a></div>\n  <a class=\"btn primary\" href=\"download.html\">Download</a>\n</div></nav>\n"
     )
 }
 
@@ -142,12 +155,14 @@ pub fn page(name: &str, text: &str) -> Result<String, String> {
     let mut title = None;
     let mut description = None;
     let mut current = "";
+    let mut style = MOTION;
     for line in meta_text.trim().lines() {
         let (k, v) = line.split_once(':').ok_or_else(|| format!("{name}: bad front matter line {line:?}"))?;
         match k.trim() {
             "title" => title = Some(v.trim()),
             "description" => description = Some(v.trim()),
             "nav" => current = v.trim(),
+            "launch" => style = LAUNCH,
             _ => {}
         }
     }
@@ -155,7 +170,7 @@ pub fn page(name: &str, text: &str) -> Result<String, String> {
     let description = description.ok_or_else(|| format!("{name}: no description"))?;
     let body = icons(body).map_err(|e| format!("{name}: {e}"))?.replace("{{dmg}}", DMG).replace("{{linux}}", LINUX).replace("{{repo}}", REPO);
     let canonical = if name == "index.html" { "" } else { name };
-    let head = HEAD.replace("{title}", title).replace("{description}", description).replace("{site}", SITE).replace("{canonical}", canonical);
+    let head = HEAD.replace("{title}", title).replace("{description}", description).replace("{site}", SITE).replace("{canonical}", canonical).replace("{style}", style);
     let (body, scripts) = match body.split_once("<!-- scripts -->") {
         Some((b, s)) => (b.to_string(), s.trim().to_string()),
         None => (body, String::new()),
@@ -202,6 +217,7 @@ mod tests {
         assert!(p.contains("<title>T — V</title>") && p.contains(r#"<link rel="canonical" href="https://rowanmartian.github.io/volant/x.html">"#));
         assert!(p.contains(r#"<a href="help.html" aria-current="page">Help</a>"#));
         assert!(p.contains(r#"<path d="m5 12.5 4.5 4.5L19 7.5"/></svg> <a href="https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg">get</a> {{icon:nope</p>"#));
+        assert!(p.contains("motion.js") && !p.contains("{style}"));
         assert!(p.ends_with("</footer>\n<script>1</script>\n</body>\n</html>\n"));
         assert!(page("y.html", "<!--\ntitle: a\ndescription: b\n-->\n{{icon:missing}}").is_err());
         assert!(page("z.html", "no front matter").is_err());
