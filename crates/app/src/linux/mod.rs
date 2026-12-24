@@ -13,6 +13,7 @@ mod find;
 pub mod gtk;
 mod help;
 pub mod jet;
+pub mod switcher;
 mod keys;
 pub mod net;
 pub mod pages;
@@ -93,6 +94,7 @@ pub struct Browser {
     pub downloads: Vec<web::Download>,
     pub blocking: blocking::State,
     pub sleep: sleep::State,
+    pub flights: crate::shared::flights::Flights,
     pub instant: instant::State,
     pub logins: logins::State,
     pub session_dirty: bool,
@@ -256,6 +258,7 @@ fn start(app: P) {
         blocking: blocking::State::new(&paths),
         paths,
         sleep: Default::default(),
+        flights: Default::default(),
         instant: Default::default(),
         logins: Default::default(),
         session_dirty: false,
@@ -264,7 +267,7 @@ fn start(app: P) {
     with(|b| {
         keys::install(b);
         theme::start(b);
-        gtk::when_changed(b.window, "is-active", |b| jet::woke(b));
+        gtk::when_changed(b.window, "is-active", crate::shared::flights::look);
         bring_icon(b);
         ui::layout(b);
         unsafe { gtk_window_present(b.window) };

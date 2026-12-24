@@ -1,9 +1,10 @@
-//! The jet over the new tab page, and by it when you search. How it looks and
-//! moves is worked out in `volant_core::jet`; here it's put on the screen.
+//! The jet over the page: past the new tab page now and then (`shared::flights`
+//! says when), and by in a flash when you search. How it looks and moves is
+//! worked out in `volant_core::jet`; here it's put on the screen.
 //!
 //! It's a view of Volant's own over the page, not part of it: that way it flies
 //! on while the page changes under it, and never keeps one waiting. Clicks go
-//! through. The page says where the jet's place is.
+//! through, and it's only there while something flies.
 
 use super::{actions, anim, rect, theme, Browser};
 use objc2::rc::Retained;
@@ -14,15 +15,8 @@ use objc2_core_graphics::CGContext;
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::time::Instant;
-use volant_core::jet::{Look, Perch, Picture, Show};
-use volant_core::tabs::TabId;
-
-/// The room it has where it hangs, and where in that it does.
-const ROOM: (f64, f64) = (420.0, 122.0);
-const LOW: f64 = 48.0;
-const LONG: f64 = 180.0;
+use volant_core::jet::{Dice, Look, Picture, Show};
 
 #[derive(Default)]
 pub struct Sky {
@@ -81,23 +75,20 @@ enum Beat {
 
 pub struct State {
     view: Retained<Air>,
-    /// Where the jet's place is on each new tab page.
-    places: RefCell<HashMap<TabId, (f64, f64)>>,
     beat: RefCell<Option<Beat>>,
-    running: Cell<bool>,
     last: Cell<Instant>,
-    /// It flew, ever (for the smoke test).
+    /// How often it flew (for the smoke test).
     pub flown: Cell<u32>,
 }
 
 impl State {
     pub fn new(mtm: MainThreadMarker) -> Self {
         let view = Air::alloc(mtm).set_ivars(Sky::default());
-        let view: Retained<Air> = unsafe { msg_send![super(view), initWithFrame: rect(0.0, 0.0, ROOM.0, ROOM.1)] };
+        let view: Retained<Air> = unsafe { msg_send![super(view), initWithFrame: rect(0.0, 0.0, 1.0, 1.0)] };
         view.setWantsLayer(true);
         view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
         view.setHidden(true);
-        Self { view, places: RefCell::default(), beat: RefCell::new(None), running: Cell::new(false), last: Cell::new(Instant::now()), flown: Cell::new(0) }
+        Self { view, beat: RefCell::new(None), last: Cell::new(Instant::now()), flown: Cell::new(0) }
     }
 
     fn show(&self) -> std::cell::RefMut<'_, Show> {
@@ -107,60 +98,42 @@ impl State {
     pub fn is_flying(&self) -> bool {
         self.show().is_flying()
     }
+}
 
-    pub fn is_hanging(&self) -> bool {
-        self.show().is_hanging()
+/// Whether anyone would see it, and wants to.
+pub fn in_view(b: &Browser) -> bool {
+    !anim::calm() && b.window.isKeyWindow() && b.window.occlusionState().contains(NSWindowOcclusionState::Visible)
+}
+
+/// Past the page it goes, some way or other.
+pub fn pass(b: &Browser, dice: &mut Dice) {
+    set_out(b, |s, room| s.pass(room, dice));
+}
+
+/// Something was asked for on the new tab page: by it goes, over the page that's coming.
+pub fn fly(b: &Browser) {
+    if b.settings.flyby && !anim::calm() && b.tabs.active_tab().is_some_and(|t| t.url == actions::NEWTAB) {
+        set_out(b, |s, room| s.dash(room));
     }
 }
 
-/// A new tab page says where the middle of the jet's place is, or that there's no room for it now.
-pub fn perch(b: &mut Browser, tab: Option<TabId>, at: &str) {
-    let Some(id) = tab else { return };
-    let at = at.split_once(',').and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))).filter(|(x, y)| x.is_finite() && y.is_finite());
-    match at {
-        Some(at) => b.jet.places.borrow_mut().insert(id, at),
-        None => b.jet.places.borrow_mut().remove(&id),
-    };
-    settle(b);
-}
-
-/// Where it belongs, if the tab in front has a place for it.
-fn place(b: &Browser) -> Option<(f64, f64)> {
-    if !b.settings.jet {
-        return None;
-    }
-    let tab = b.tabs.active_tab().filter(|t| t.url == actions::NEWTAB)?;
-    let at = *b.jet.places.borrow().get(&tab.id)?;
-    let zoom = unsafe { b.webs.get(&tab.id)?.web.pageZoom() };
-    Some((at.0 * zoom, at.1 * zoom))
-}
-
-/// Hangs the jet where it should be now, or has it go from where it shouldn't.
-pub fn settle(b: &Browser) {
+fn set_out(b: &Browser, how: impl FnOnce(&mut Show, (f64, f64))) {
     let j = &b.jet;
-    if j.is_flying() {
-        return;
-    }
-    let Some((x, y)) = place(b) else {
-        if j.is_hanging() {
-            j.show().leave();
-            go_on(b);
-        }
-        return;
-    };
-    j.view.setFrame(rect((x - ROOM.0 / 2.0).round(), (y - LOW).round(), ROOM.0, ROOM.1));
+    let whole = b.ui.content.bounds();
+    let flying = j.is_flying();
     {
         let mut s = j.show();
         s.set_look(if theme::current().dark { Look::Night } else { Look::Day });
-        s.set_calm(anim::calm());
-        s.place(ROOM.0 / 2.0, LOW);
-        if !s.is_hanging() {
-            s.hang(Perch { x: ROOM.0 / 2.0, y: LOW, long: LONG });
-        }
-        j.view.setAlphaValue(s.opacity());
+        how(&mut s, (whole.size.width, whole.size.height));
     }
+    if flying {
+        return;
+    }
+    j.view.setFrame(whole);
+    j.flown.set(j.flown.get() + 1);
+    j.last.set(Instant::now());
     raise(b);
-    go_on(b);
+    start(b);
 }
 
 /// Above the page, whichever that is now.
@@ -172,62 +145,20 @@ fn raise(b: &Browser) {
     b.jet.view.setHidden(false);
 }
 
-/// Something was asked for on the new tab page: off it goes, over the page that's coming.
-pub fn fly(b: &mut Browser) {
-    let j = &b.jet;
-    if !b.settings.flyby || anim::calm() || j.is_flying() || b.tabs.active_tab().is_none_or(|t| t.url != actions::NEWTAB) {
-        return;
-    }
-    let (from, whole) = (j.view.frame(), b.ui.content.bounds());
-    {
-        let mut s = j.show();
-        // The same jet, seen from the corner of the whole page.
-        s.set_look(if theme::current().dark { Look::Night } else { Look::Day });
-        s.carry(from.origin.x, from.origin.y);
-        s.fly((whole.size.width, whole.size.height));
-    }
-    j.view.setFrame(whole);
-    j.flown.set(j.flown.get() + 1);
-    raise(b);
-    go_on(b);
-}
-
-/// Something was typed on the page in front.
-pub fn typed(b: &Browser) {
-    if b.jet.is_hanging() {
-        b.jet.show().twitch();
-        go_on(b);
-    }
-}
-
-/// Someone's there again.
-pub fn stir(b: &Browser) {
-    if b.jet.is_hanging() {
-        b.jet.show().stir();
-        go_on(b);
-    }
-}
-
-/// Another tab came to the front: a flight isn't for that one.
+/// Another tab came to the front: it isn't for that one.
 pub fn front_changed(b: &Browser) {
     b.jet.show().end();
     b.jet.view.setHidden(true);
 }
 
-pub fn closed(b: &Browser, id: TabId) {
-    b.jet.places.borrow_mut().remove(&id);
-}
-
-/// Has it drawn from now on, until nothing moves any more.
-fn go_on(b: &Browser) {
+/// Has it drawn from now on, as often as the screen can.
+fn start(b: &Browser) {
     let j = &b.jet;
-    if !j.running.replace(true) {
-        j.last.set(Instant::now());
-    }
     let mut beat = j.beat.borrow_mut();
     let beat = beat.get_or_insert_with(|| {
         if j.view.respondsToSelector(sel!(displayLinkWithTarget:selector:)) {
             let link = unsafe { j.view.displayLinkWithTarget_selector(&b.delegate, sel!(jetTick:)) };
+            link.setPreferredFrameRateRange(CAFrameRateRange { minimum: 60.0, maximum: 120.0, preferred: 120.0 });
             unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
             Beat::Screen(link)
         } else {
@@ -237,12 +168,8 @@ fn go_on(b: &Browser) {
         }
     });
     if let Beat::Screen(link) = beat {
-        // Half as often as the screen can, but for a flight.
-        let (least, most) = if j.is_flying() { (60.0, 120.0) } else { (20.0, 30.0) };
-        link.setPreferredFrameRateRange(CAFrameRateRange { minimum: least, maximum: most, preferred: most });
         link.setPaused(false);
     }
-    // The first frame is drawn even if there's no second.
     j.view.setNeedsDisplay(true);
 }
 
@@ -256,36 +183,17 @@ fn stop(b: &Browser) {
         }
         None => {}
     }
-    b.jet.running.set(false);
+    b.jet.view.setHidden(true);
 }
 
 /// The next frame.
 pub fn tick(b: &mut Browser) {
     let j = &b.jet;
-    if !j.running.get() {
-        return stop(b);
-    }
-    let flying = j.is_flying();
-    // Nobody can see it hanging there.
-    if !flying && !b.window.occlusionState().contains(NSWindowOcclusionState::Visible) {
-        return stop(b);
-    }
-    if j.is_hanging() && b.window.isKeyWindow() {
-        let at = j.view.convertPoint_fromView(b.window.mouseLocationOutsideOfEventStream(), None);
-        j.show().point(at.x, at.y);
-    }
     let now = Instant::now();
-    let more = j.show().step(now.duration_since(j.last.replace(now)).as_secs_f64());
-    j.view.setAlphaValue(j.show().opacity());
-    j.view.setNeedsDisplay(true);
-    if !more {
-        if !j.is_hanging() {
-            j.view.setHidden(true);
-        }
-        stop(b);
-        if flying {
-            // Nothing came of it, perhaps, and the page is still there.
-            settle(b);
-        }
+    if !j.show().step(now.duration_since(j.last.replace(now)).as_secs_f64()) {
+        return stop(b);
     }
+    // (A page that was loaded ahead may have come in over it.)
+    raise(b);
+    j.view.setNeedsDisplay(true);
 }

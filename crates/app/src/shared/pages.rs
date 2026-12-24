@@ -2,7 +2,7 @@
 //! is up to the system they're on (`os::pages`): HTML on the Mac, GTK on Linux.
 //! Reader is the same page on both.
 
-use super::{favicons, import, logins, spaces, weather};
+use super::{favicons, flights, import, logins, spaces, weather};
 use crate::os::{actions, blocking, jet, system, theme, ui, Browser};
 pub use crate::os::pages::tell;
 use canard::logins::Login;
@@ -115,11 +115,6 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             }
             actions::navigate(b, actions::NEWTAB);
         }
-        // Where the jet's place is on that page, and that someone's there.
-        #[cfg(target_os = "macos")]
-        "perch" => jet::perch(b, tab, value),
-        #[cfg(target_os = "macos")]
-        "stir" => jet::stir(b),
         // The new tab page's search field.
         "go" => {
             let text = value.trim();
@@ -131,7 +126,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         }
         // What's in it so far.
         "typing" => {
-            jet::typed(b);
+            flights::typed(b);
             super::instant::consider(b, value, value)
         }
         "favAdd" => {

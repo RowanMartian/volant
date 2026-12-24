@@ -20,6 +20,8 @@ pub struct Theme {
     /// Floating panels (command bar).
     pub panel: Rgba,
     pub fill: Rgba,
+    /// What lies on a fill, such as the switcher's plate.
+    pub raised: Rgba,
     pub hover: Rgba,
     pub active: Rgba,
     pub text: Rgba,
@@ -36,6 +38,7 @@ pub const LIGHT: Theme = Theme {
     content: hex(0xffffff),
     panel: hex(0xffffff),
     fill: hex(0xe8e8ec),
+    raised: hex(0xffffff),
     hover: alpha(Rgba(0.0, 0.0, 0.0, 1.0), 0.045),
     active: alpha(Rgba(0.0, 0.0, 0.0, 1.0), 0.075),
     text: hex(0x1d1d1f),
@@ -52,6 +55,7 @@ pub const DARK: Theme = Theme {
     content: hex(0x1c1c1e),
     panel: hex(0x2c2c2e),
     fill: hex(0x313134),
+    raised: hex(0x4a4a4f),
     hover: alpha(Rgba(1.0, 1.0, 1.0, 1.0), 0.055),
     active: alpha(Rgba(1.0, 1.0, 1.0, 1.0), 0.09),
     text: hex(0xf5f5f7),
@@ -67,6 +71,7 @@ pub const PRIVATE: Theme = Theme {
     side: hex(0x2a2440),
     panel: hex(0x352e50),
     fill: hex(0x3a3357),
+    raised: hex(0x5b4f8a),
     text2: hex(0xb5aed0),
     text3: hex(0x8078a0),
     accent: hex(0xa78bfa),

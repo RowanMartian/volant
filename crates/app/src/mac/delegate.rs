@@ -1,7 +1,8 @@
 //! The application delegate: launch, quit, links from other apps, window
 //! events, text fields, menus and the housekeeping timer.
 
-use super::{actions, command, find, jet, lights, menu, ui, with, Browser};
+use super::{actions, command, find, jet, lights, menu, switcher, ui, with, Browser};
+use crate::shared::{flights, spaces};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
@@ -84,19 +85,19 @@ define_class!(
             lights::moved();
             with(|b| {
                 super::anim::refresh(b);
-                jet::settle(b);
-                jet::stir(b);
+                flights::look(b);
             });
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn did_change_occlusion(&self, _n: &NSNotification) {
-            with(|b| jet::settle(b));
+            with(flights::look);
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _n: &NSNotification) {
             lights::moved();
+            with(flights::look);
         }
     }
 
@@ -113,6 +114,16 @@ define_class!(
             });
         }
 
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_did_end(&self, n: &NSNotification) {
+            let ptr = n.object().map(|o| Retained::as_ptr(&o) as *const u8 as usize).unwrap_or(0);
+            with(move |b| {
+                if switcher::is_field(b, ptr) {
+                    switcher::named(b);
+                }
+            });
+        }
+
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, control: &NSControl, _tv: &NSTextView, selector: Sel) -> bool {
             let ptr = control as *const NSControl as usize;
@@ -122,6 +133,8 @@ define_class!(
                     command::key(b, &name)
                 } else if find::is_field(b, ptr) {
                     find::key(b, &name)
+                } else if switcher::is_field(b, ptr) {
+                    switcher::key(b, &name)
                 } else {
                     false
                 }
@@ -153,8 +166,8 @@ define_class!(
 
         #[unsafe(method(spaceMenu:))]
         fn space_menu_action(&self, sender: &NSMenuItem) {
-            let n = sender.tag() as u64;
-            with(move |b| crate::shared::spaces::chosen(b, n));
+            let tag = sender.tag();
+            with(move |b| actions::space_menu_action(b, tag));
         }
 
         #[unsafe(method(tabMenu:))]
@@ -262,7 +275,7 @@ pub fn smoke_test(b: &Browser) {
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
     let (s1, s2, s3, s4, s5, s6, s7, s8) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
     let (s9, s10) = (shot.clone(), shot.clone());
-    let (j0, j1, j2, j3) = (shot.clone(), shot.clone(), shot.clone(), shot);
+    let (j0, j1, j2, j3, k0, k1) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot);
     let look = |when: &'static str| {
         let r = report.clone();
         move |b: &mut Browser| check_lights(b, when, &r)
@@ -378,7 +391,7 @@ pub fn smoke_test(b: &Browser) {
         let good = from - to > 30.0 && on_the_way < from && on_the_way > to;
         r.lock().unwrap().push_str(&format!("a tab closed, and the last one moved up from {from:.0} by {on_the_way:.1} to {to:.0}{}\n", if good { "" } else { ": it DIDN'T GLIDE" }));
     }));
-    // The jet: hanging over a new tab, and off over the page that's asked for.
+    // The jet: past a new tab, and in a flash over the page that's asked for.
     step(43.5, Box::new(|b| {
         super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
         super::theme::refresh(b);
@@ -386,22 +399,88 @@ pub fn smoke_test(b: &Browser) {
         actions::open_tab(b, actions::NEWTAB, true);
     }));
     let r = report.clone();
-    step(45.8, Box::new(move |_b| j0("11-jet")));
-    step(46.0, Box::new(move |b| {
-        r.lock().unwrap().push_str(&format!("the jet {}\n", if b.jet.is_hanging() { "hangs over the new tab" } else { "IS MISSING from the new tab" }));
+    step(45.5, Box::new(move |b| {
+        r.lock().unwrap().push_str(&format!("this window is the one in use: {}; the next flight is on its way: {}\n", b.window.isKeyWindow(), flights::is_waiting(b)));
+        jet::pass(b, &mut volant_core::jet::Dice::new(2));
+    }));
+    let flew = std::sync::Arc::new(std::sync::Mutex::new([false; 4]));
+    let f = flew.clone();
+    step(46.1, Box::new(move |b| {
+        f.lock().unwrap()[0] = b.jet.is_flying();
+        j0("11-jet-passes");
+    }));
+    let f = flew.clone();
+    step(48.6, Box::new(move |b| {
+        f.lock().unwrap()[1] = !b.jet.is_flying();
         crate::shared::pages::handle(b, None, "go", "example.com");
     }));
-    step(46.35, Box::new(move |_b| j1("12-jet-off")));
-    step(46.8, Box::new(move |_b| j2("13-jet-away")));
-    let r = report.clone();
-    step(49.0, Box::new(move |b| {
-        let gone = b.jet.flown.get() == 1 && !b.jet.is_flying() && !b.jet.is_hanging();
-        r.lock().unwrap().push_str(&format!("the jet {}\n", if gone { "flew by, and was gone after" } else { "DIDN'T FLY as it should" }));
-        j3("14-jet-gone");
+    let f = flew.clone();
+    step(48.72, Box::new(move |b| {
+        f.lock().unwrap()[2] = b.jet.is_flying();
+        j1("12-jet-dash");
     }));
-    step(50.0, Box::new(move |_b| {
+    let r = report.clone();
+    step(49.6, Box::new(move |b| {
+        flew.lock().unwrap()[3] = !b.jet.is_flying() && b.jet.flown.get() >= 2;
+        let how = *flew.lock().unwrap();
+        r.lock().unwrap().push_str(&format!("the jet {}\n", if how == [true; 4] { "flew past, and by when something was looked for".into() } else { format!("DIDN'T FLY as it should: {how:?}") }));
+    }));
+    // Spaces: a new one, its tabs, private ones, and back.
+    let spaces_ok = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let check = move |ok: &std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>, what: &'static str, good: bool| {
+        if !good {
+            ok.lock().unwrap().push(what);
+        }
+    };
+    let o = spaces_ok.clone();
+    step(50.0, Box::new(move |b| {
+        switcher::name(b, None);
+        b.ui.switcher.field.setStringValue(&super::ns("Work"));
+        check(&o, "naming", switcher::is_naming(b));
+        j2("13-new-space");
+        switcher::key(b, "insertNewline:");
+        actions::open_tab(b, "https://example.com/", false);
+        actions::open_tab(b, "volant://history", false);
+    }));
+    let o = spaces_ok.clone();
+    step(52.0, Box::new(move |b| {
+        check(&o, "Work", spaces::places(b).len() == 3 && b.tabs.space() == b.spaces.list[1].id && b.ui.rows.len() == 3 && switcher::is_right(b));
+        j3("14-space");
+        spaces::step(b, 1);
+    }));
+    let o = spaces_ok.clone();
+    step(54.0, Box::new(move |b| {
+        check(&o, "private", b.tabs.is_private() && b.ui.rows.len() == 1 && switcher::is_right(b));
+        k0("15-private");
+    }));
+    step(54.3, Box::new(look("in private")));
+    let o = spaces_ok.clone();
+    step(54.6, Box::new(move |b| {
+        spaces::go(b, 0);
+        check(&o, "back", b.tabs.space() == 0 && switcher::is_right(b));
+    }));
+    let o = spaces_ok.clone();
+    step(55.6, Box::new(move |b| {
+        check(&o, "private stays open", spaces::places(b).last().is_some_and(|p| p.open));
+        k1("16-private-open");
+        spaces::close_private(b);
+        let work = b.spaces.list[1].id;
+        if let Some(id) = b.tabs.active {
+            spaces::send(b, id, work);
+            check(&o, "a tab moved", b.tabs.space() == work && b.ui.rows.len() == 4);
+        }
+        spaces::go(b, 0);
+        spaces::remove(b, work);
+        check(&o, "gone", spaces::places(b).len() == 2 && !spaces::places(b)[1].open && b.tabs.list.iter().all(|t| t.space == 0) && switcher::is_right(b));
+    }));
+    let r = report.clone();
+    step(56.5, Box::new(move |_b| {
+        let bad = spaces_ok.lock().unwrap().join(", ");
+        r.lock().unwrap().push_str(&if bad.is_empty() { "spaces and private tabs came and went as they should\n".to_string() } else { format!("SPACES WENT WRONG: {bad}\n") });
+    }));
+    step(57.0, Box::new(move |_b| {
         let mut all = rep.lock().unwrap();
-        let bad = ["NOT LEVEL", "IS MISSING", "DIDN'T FLY", "DIDN'T GLIDE"].iter().any(|w| all.contains(w));
+        let bad = ["NOT LEVEL", "SPACES WENT WRONG", "DIDN'T FLY", "DIDN'T GLIDE"].iter().any(|w| all.contains(w));
         all.push_str(if bad { "FAIL\n" } else { "PASS\n" });
         let _ = std::fs::write(format!("{dir2}/report.txt"), all.as_str());
         drop(all);

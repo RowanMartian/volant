@@ -3,7 +3,7 @@
 
 use super::command::{self, Mode};
 use super::ffi::*;
-use super::{actions, blocking, find, help, system, ui, with, Browser};
+use super::{actions, blocking, find, help, switcher, system, ui, with, Browser};
 use crate::shared::{import, spaces};
 use std::ffi::{c_int, c_uint};
 
@@ -65,6 +65,10 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
         }
         return true;
     }
+    if switcher::is_naming(b) && key == ESCAPE {
+        switcher::named(b);
+        return true;
+    }
     if find::is_open(b) && find::has_focus(b) {
         match (mods, key) {
             (_, ESCAPE) => find::close(b),
@@ -117,6 +121,8 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
         (CTRL, 'q') => super::quit(),
         (CTRL | ALT, '1'..='9') => actions::select_index(b, ch as usize - '1' as usize),
         _ => match (mods, key) {
+            (CS, PAGE_DOWN) => spaces::step(b, 1),
+            (CS, PAGE_UP) => spaces::step(b, -1),
             (CTRL, TAB | PAGE_DOWN) => actions::cycle(b, 1),
             (CS, TAB | LEFT_TAB) | (CTRL, PAGE_UP) => actions::cycle(b, -1),
             (ALT, LEFT) => actions::back(b),

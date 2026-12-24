@@ -3,8 +3,9 @@
 //! $VOLANT_SMOKE_DIR, then quits. CI runs this under Xvfb.
 
 use super::command::{self, Mode};
-use super::{actions, find, theme, web, with, Browser};
-use std::cell::Cell;
+use super::{actions, find, switcher, theme, web, with, Browser};
+use crate::shared::spaces;
+use std::cell::{Cell, RefCell};
 use volant_core::bookmarks::Bookmark;
 use volant_core::store::Appearance;
 
@@ -13,12 +14,23 @@ type Step = (f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>);
 thread_local! {
     /// Pages GTK didn't have there.
     static MISSING: Cell<Vec<&'static str>> = const { Cell::new(Vec::new()) };
-    /// The jet flew when something was looked for, and was gone after.
-    static FLEW: Cell<bool> = const { Cell::new(false) };
+    /// What didn't go as it should, of the jet and the spaces.
+    static WRONG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     /// Every tab had its row, in order, and there were no others.
     static ROWS: Cell<bool> = const { Cell::new(false) };
     /// What the page on the web was called.
     static TITLE: Cell<String> = const { Cell::new(String::new()) };
+}
+
+/// Notes it if that isn't so.
+fn check(what: &'static str, good: bool) {
+    if !good {
+        WRONG.with(|w| w.borrow_mut().push(what));
+    }
+}
+
+fn flying(b: &Browser) -> bool {
+    b.ui.sky.as_ref().is_some_and(|s| s.is_flying())
 }
 
 /// Goes to one of Volant's pages. GTK should have it there at once.
@@ -150,11 +162,19 @@ pub fn run() {
             actions::open_tab(b, actions::NEWTAB, true);
         })),
         (3.0, Some("7-newtab-dark"), Box::new(|b| native(b, "newtab"))),
-        // The jet, off over the page that's coming.
-        (0.5, None, Box::new(|b| crate::shared::pages::handle(b, None, "go", "example.com"))),
-        (0.35, Some("7-jet-off"), Box::new(|_| {})),
-        (0.45, Some("7-jet-away"), Box::new(|b| FLEW.with(|f| f.set(b.ui.sky.as_ref().is_some_and(|s| s.is_flying()))))),
-        (1.5, Some("7-jet-gone"), Box::new(|b| if b.ui.sky.as_ref().is_some_and(|s| s.is_flying()) { FLEW.with(|f| f.set(false)) })),
+        // The jet: past the page, and in a flash over the one that's asked for.
+        (0.2, None, Box::new(|b| {
+            check("a flight is on its way", crate::shared::flights::is_waiting(b) || !super::jet::in_view(b));
+            super::jet::pass(b, &mut volant_core::jet::Dice::new(2));
+        })),
+        (0.6, Some("7-jet-passes"), Box::new(|b| check("the jet passes", flying(b)))),
+        (2.0, None, Box::new(|b| {
+            check("the jet is gone again", !flying(b));
+            crate::shared::pages::handle(b, None, "go", "example.com");
+        })),
+        (0.12, Some("7-jet-dash"), Box::new(|b| check("the jet dashes", flying(b)))),
+        (0.7, None, Box::new(|b| check("the dash is over in a flash", !flying(b) && b.ui.sky.as_ref().is_some_and(|s| s.flown.get() >= 2)))),
+        (0.8, None, Box::new(|_| {})),
         page("settings"),
         (1.2, Some("7-settings-dark"), Box::new(|_| {})),
         page("welcome"),
@@ -196,22 +216,71 @@ pub fn run() {
         (0.6, Some("8-narrow-bookmarks"), Box::new(|_| {})),
         (1.0, None, Box::new(|b| {
             unsafe { super::ffi::gtk_window_set_default_size(b.window, 1320, 860) };
-            crate::shared::spaces::private(b);
+            spaces::private(b);
         })),
-        (2.5, Some("9-private"), Box::new(|b| native(b, "newtab"))),
+        (2.5, Some("9-private"), Box::new(|b| {
+            native(b, "newtab");
+            check("private", b.tabs.is_private() && b.tabs.here().count() == 1 && switcher::is_right(b));
+        })),
+        // Spaces: a new one, its tabs, and back.
+        (0.5, None, Box::new(|b| {
+            spaces::go(b, 0);
+            b.settings.appearance = Appearance::Light;
+            theme::refresh(b);
+        })),
+        (0.6, None, Box::new(|b| {
+            check("back from private", b.tabs.space() == 0 && spaces::places(b)[1].open && switcher::is_right(b));
+            switcher::name(b, None);
+        })),
+        (0.6, Some("9-new-space"), Box::new(|b| check("naming", switcher::is_naming(b)))),
+        (0.6, None, Box::new(|b| {
+            switcher::type_name(b, "Work");
+            switcher::finish(b);
+            actions::open_tab(b, "https://example.com/", false);
+            actions::open_tab(b, "volant://history", false);
+        })),
+        (1.5, Some("9-space"), Box::new(|b| {
+            check("Work", spaces::places(b).len() == 3 && b.tabs.space() == b.spaces.list[1].id && b.tabs.here().count() == 3 && super::ui::rows_match(b) && switcher::is_right(b));
+        })),
+        (0.5, None, Box::new(|b| {
+            for name in ["Holidays", "Reading", "Side project"] {
+                spaces::add(b, name);
+            }
+        })),
+        (0.8, Some("9-many-spaces"), Box::new(|b| check("many spaces", switcher::is_right(b)))),
+        (0.5, None, Box::new(|b| {
+            for id in b.spaces.list.iter().skip(2).map(|s| s.id).collect::<Vec<_>>() {
+                spaces::remove(b, id);
+            }
+            spaces::close_private(b);
+            let work = b.spaces.list[1].id;
+            spaces::go(b, 0);
+            if let Some(id) = b.tabs.active {
+                spaces::send(b, id, work);
+            }
+            check("a tab moved", b.tabs.space() == work && b.tabs.here().count() == 4 && super::ui::rows_match(b));
+        })),
+        (0.6, None, Box::new(|b| {
+            check("back in Work", switcher::is_right(b));
+            let work = b.spaces.list[1].id;
+            spaces::go(b, 0);
+            spaces::remove(b, work);
+        })),
+        (0.6, None, Box::new(|b| check("all gone", spaces::places(b).len() == 2 && b.tabs.list.iter().all(|t| t.space == 0) && super::ui::rows_match(b) && switcher::is_right(b)))),
         (1.0, None, Box::new(move |b| {
             let title = TITLE.with(|t| t.take());
             let live = b.webs.values().filter(|w| !web::uri(w).is_empty()).count();
             let rss = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
             let kb = rss.lines().find_map(|l| l.strip_prefix("Pss:")).unwrap_or("?").trim().to_string();
             let missing = MISSING.with(|m| m.take()).join(" ");
-            let flew = FLEW.with(|f| f.get());
+            let wrong = WRONG.with(|w| w.take()).join(", ");
             let rows = ROWS.with(|r| r.get());
-            let verdict = if !flew || !rows || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
+            let verdict = if !wrong.is_empty() || !rows || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
-                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nthe jet flew by, and was gone after: {flew}\na row for each tab after some came and went: {rows}\n{verdict}\n",
+                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nwhat went wrong with the jet and spaces: {}\na row for each tab after some came and went: {rows}\n{verdict}\n",
                 b.tabs.len(),
-                if missing.is_empty() { "none" } else { &missing }
+                if missing.is_empty() { "none" } else { &missing },
+                if wrong.is_empty() { "nothing" } else { &wrong }
             );
             eprint!("{report}");
             let _ = std::fs::write(format!("{dir}/report.txt"), report);

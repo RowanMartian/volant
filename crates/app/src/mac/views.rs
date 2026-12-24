@@ -9,7 +9,7 @@ use objc2::runtime::NSObjectProtocol;
 use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSEvent, NSFont, NSFontWeight, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSScrollView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
     NSView,
 };
 use objc2_foundation::{NSPoint, NSRect};
@@ -42,16 +42,20 @@ pub enum Kind {
     Shield,
     /// A waking tab's picture.
     Cover,
-    /// The switcher beside New Tab.
+    /// One of the places in the switcher.
     Space,
     /// Fills in a password.
     Key,
+    /// The switcher's plus.
+    AddSpace,
+    /// Closes the private tabs.
+    ClosePrivate,
 }
 
 impl Kind {
     fn from(v: u32) -> Self {
         use Kind::*;
-        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover, Space, Key]
+        [None, Tab, CloseTab, NewTab, Address, Back, Forward, Reload, Settings, Sidebar, Suggestion, Scrim, Downloads, FindPrev, FindNext, FindClose, Panel, Reader, Update, ShowSidebar, Shield, Cover, Space, Key, AddSpace, ClosePrivate]
             .get(v as usize)
             .copied()
             .unwrap_or(None)
@@ -149,6 +153,7 @@ define_class!(
             match Kind::from(self.ivars().kind.get()) {
                 Kind::Tab => actions::tab_menu(self.ivars().data.get()),
                 Kind::Shield => actions::shield_menu(),
+                Kind::Space => actions::space_menu(self.ivars().data.get()),
                 _ => None,
             }
         }
@@ -276,6 +281,13 @@ define_class!(
             true
         }
 
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            if !super::switcher::swiped(e) {
+                unsafe { msg_send![super(self), scrollWheel: e] }
+            }
+        }
+
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance_changed(&self) {
             // Only the window's root view reacts; it is the one tagged 1.
@@ -285,6 +297,31 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    /// A list that scrolls. Having a say in it keeps AppKit from following fingers
+    /// on its own, so that a swipe to the side can be told from scrolling.
+    // SAFETY: NSScrollView can be subclassed; Scroller does not implement Drop.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    pub struct Scroller;
+
+    impl Scroller {
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            if !super::switcher::swiped(e) {
+                unsafe { msg_send![super(self), scrollWheel: e] }
+            }
+        }
+    }
+);
+
+impl Scroller {
+    pub fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
 
 impl Flipped {
     pub fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {

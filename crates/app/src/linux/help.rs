@@ -13,6 +13,8 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         ("Next tab", "&lt;Control&gt;Tab"),
         ("Previous tab", "&lt;Control&gt;&lt;Shift&gt;Tab"),
         ("Go to a tab by its place", "&lt;Control&gt;1...9"),
+        ("Next space", "&lt;Control&gt;&lt;Shift&gt;Page_Down"),
+        ("Previous space", "&lt;Control&gt;&lt;Shift&gt;Page_Up"),
     ]),
     ("Pages", &[
         ("Edit the address", "&lt;Control&gt;l"),

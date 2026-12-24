@@ -166,6 +166,21 @@ pub fn widen(v: &NSView, to: NSRect) {
     layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
 }
 
+/// `v` goes to another place in its line, and to another width with it.
+pub fn slide(v: &NSView, to: NSRect) {
+    let from = v.frame();
+    if from == to {
+        return;
+    }
+    v.setFrame(to);
+    glide(v, from.origin.x - to.origin.x, 0.0);
+    let Some(layer) = v.layer().filter(|_| on()) else { return };
+    let a = CABasicAnimation::animationWithKeyPath(Some(&ns("bounds.size.width")));
+    unsafe { a.setFromValue(Some(&NSNumber::new_f64(from.size.width))) };
+    ease(&a, 0.24);
+    layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
+}
+
 /// How far down `root` the top of `v` looks to be this moment, on the way or there (for the smoke test).
 pub fn seen_at(v: &NSView, root: &NSView) -> f64 {
     let (Some(l), Some(r)) = (v.layer(), root.layer()) else { return -1.0 };

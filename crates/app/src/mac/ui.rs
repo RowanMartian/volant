@@ -3,14 +3,15 @@
 
 use super::delegate::Delegate;
 use super::theme::{self, Rgba};
-use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Weight};
+use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Scroller, Weight};
+use super::switcher::{self, Switcher};
 use super::{anim, ns, rect, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use std::cell::Cell;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollView, NSScrollerStyle, NSTextField,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField,
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
@@ -18,7 +19,7 @@ use crate::shared::palette::{tile, TILE_COLORS};
 use crate::shared::{logins, spaces};
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
-use volant_core::tabs::TabId;
+use volant_core::tabs::{SpaceId, TabId};
 
 pub const SIDEBAR_W: f64 = 252.0;
 pub const INSET: f64 = 8.0;
@@ -30,7 +31,10 @@ pub const INSET: f64 = 8.0;
 const STRIP_H: f64 = 50.0;
 const ROW_H: f64 = 34.0;
 const ROW_GAP: f64 = 2.0;
-const LIST_TOP: f64 = 136.0;
+/// Below the switcher.
+const NEW_TAB: f64 = 130.0;
+const LIST_TOP: f64 = 168.0;
+const CLOSE_ALL: f64 = 66.0;
 const FOOTER_H: f64 = 46.0;
 /// The shield's glyph is drawn smaller than Reader's page glyph at the same
 /// point size, so it gets a point more to look the same size beside it.
@@ -126,10 +130,12 @@ pub struct Ui {
     pub new_tab_icon: Retained<NSImageView>,
     pub new_tab_label: Retained<NSTextField>,
     /// Which space is in front, and the way to the others.
-    pub space: Retained<Hit>,
-    space_icon: Retained<NSImageView>,
-    space_name: Retained<NSTextField>,
-    pub scroll: Retained<NSScrollView>,
+    pub switcher: Switcher,
+    /// The space the tabs that are listed belong to.
+    listed: Cell<SpaceId>,
+    close_private: Retained<Hit>,
+    close_private_label: Retained<NSTextField>,
+    pub scroll: Retained<Scroller>,
     pub list: Retained<Flipped>,
     pub rows: Vec<Row>,
     pub settings: IconButton,
@@ -210,7 +216,7 @@ impl Ui {
         address.setToolTip(Some(&ns("Search or enter an address (⌘L)")));
         sidebar.addSubview(&address);
 
-        let new_tab = Hit::new(Kind::NewTab, 0, rect(10.0, 94.0, SIDEBAR_W - 20.0, 32.0), true, mtm);
+        let new_tab = Hit::new(Kind::NewTab, 0, rect(10.0, NEW_TAB, SIDEBAR_W - 20.0, 32.0), true, mtm);
         let new_tab_icon = views::image_view(symbol("plus", 13.0, Weight::Medium).as_deref(), rect(10.0, 8.0, 16.0, 16.0), None, mtm);
         let new_tab_label = label("New Tab", 13.0, Weight::Regular, theme::current().text2, mtm);
         new_tab_label.setFrame(rect(34.0, 7.0, 160.0, 18.0));
@@ -218,18 +224,20 @@ impl Ui {
         new_tab.addSubview(&new_tab_label);
         new_tab.setToolTip(Some(&ns("New Tab (⌘T)")));
         sidebar.addSubview(&new_tab);
-        let space = Hit::new(Kind::Space, 0, rect(SIDEBAR_W - 10.0 - 28.0, 98.0, 28.0, 24.0), true, mtm);
-        if let Some(l) = space.layer() {
+        let switcher = Switcher::new(&sidebar, mtm);
+        let close_private = Hit::new(Kind::ClosePrivate, 0, rect(SIDEBAR_W - 10.0 - CLOSE_ALL, NEW_TAB + 4.0, CLOSE_ALL, 24.0), true, mtm);
+        if let Some(l) = close_private.layer() {
             l.setCornerRadius(7.0);
         }
-        let space_icon = views::image_view(symbol("square.on.square", 12.0, Weight::Medium).as_deref(), rect(0.0, 0.0, 28.0, 24.0), None, mtm);
-        let space_name = label("", 11.5, Weight::Medium, theme::current().text2, mtm);
-        space.addSubview(&space_icon);
-        space.addSubview(&space_name);
-        space.setToolTip(Some(&ns("Spaces and private tabs")));
-        sidebar.addSubview(&space);
+        let close_private_label = label("Close All", 11.5, Weight::Medium, theme::current().text2, mtm);
+        close_private_label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        close_private_label.setFrame(rect(0.0, 4.0, CLOSE_ALL, 16.0));
+        close_private.addSubview(&close_private_label);
+        close_private.setToolTip(Some(&ns("Close every private tab")));
+        close_private.setHidden(true);
+        sidebar.addSubview(&close_private);
 
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H));
+        let scroll = Scroller::new(rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H), mtm);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
@@ -283,9 +291,10 @@ impl Ui {
             new_tab,
             new_tab_icon,
             new_tab_label,
-            space,
-            space_icon,
-            space_name,
+            switcher,
+            listed: Cell::new(0),
+            close_private,
+            close_private_label,
             scroll,
             list,
             rows: Vec::new(),
@@ -419,6 +428,10 @@ pub fn sync_tabs(b: &mut Browser) {
         let mut old = std::mem::take(&mut b.ui.rows);
         // Another space's tabs: they're all others.
         let others = !ids.iter().any(|id| have.contains(id));
+        // To the right of the last one, or to the left: that's where they come from.
+        let space = b.tabs.space();
+        let before = b.ui.listed.replace(space);
+        let aside = if before == space { 0.0 } else if spaces::is_after(b, space, before) { 36.0 } else { -36.0 };
         let mut was = Vec::with_capacity(ids.len());
         let mut rows = Vec::with_capacity(ids.len());
         for &id in &ids {
@@ -441,7 +454,10 @@ pub fn sync_tabs(b: &mut Browser) {
         for (r, was) in b.ui.rows.iter().zip(was) {
             match was {
                 Some(y) => anim::glide(&r.hit, 0.0, y - r.hit.frame().origin.y),
-                None if others => anim::fade(&r.hit, 0.0, 0.16),
+                None if others => {
+                    anim::fade(&r.hit, 0.0, 0.2);
+                    anim::glide(&r.hit, aside, 0.0);
+                }
                 None => {
                     anim::fade(&r.hit, 0.0, 0.16);
                     anim::glide(&r.hit, -14.0, 0.0);
@@ -549,20 +565,15 @@ pub fn update_chrome(b: &Browser) {
         anim::press(&ui.reload.img, anim::Press::Quarter);
     }
     ui.reload.hit.setToolTip(Some(&ns(if loading { "Stop (⌘.)" } else { "Reload (⌘R)" })));
-    let space = spaces::label(b);
-    ui.space_icon.setHidden(space.is_some());
-    ui.space_name.setHidden(space.is_none());
-    ui.space.set_fill(space.is_some().then_some(t.fill));
-    set_text(&ui.space_name, &space.clone().unwrap_or_default());
-    let wide = if space.is_some() { ui.space_name.intrinsicContentSize().width.ceil().min(104.0) + 16.0 } else { 28.0 };
-    ui.space.setFrame(rect(SIDEBAR_W - 10.0 - wide, 98.0, wide, 24.0));
-    ui.space_name.setFrame(rect(8.0, 4.0, wide - 16.0, 16.0));
-    ui.new_tab.setFrame(rect(10.0, 94.0, SIDEBAR_W - 24.0 - wide, 32.0));
+    let private = b.tabs.is_private();
+    ui.close_private.setHidden(!private);
+    set_text(&ui.new_tab_label, if private { "New Private Tab" } else { "New Tab" });
+    ui.new_tab.setFrame(rect(10.0, NEW_TAB, SIDEBAR_W - 20.0 - if private { CLOSE_ALL + 4.0 } else { 0.0 }, 32.0));
+    switcher::update(b);
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     if b.window.title().to_string() != title {
         b.window.setTitle(&ns(&title));
     }
-    super::jet::settle(b);
 }
 
 /// Asks the person something. `then` gets the number of the word that was
@@ -694,9 +705,9 @@ pub fn repaint(b: &mut Browser) {
         btn.hit.restyle();
     }
     views::tint(&ui.new_tab_icon, t.text2);
-    views::tint(&ui.space_icon, t.text2);
-    views::recolor(&ui.space_name, t.text2);
-    ui.space.restyle();
+    super::switcher::repaint(b);
+    views::recolor(&ui.close_private_label, t.text2);
+    ui.close_private.set_fill(Some(t.fill));
     views::recolor(&ui.new_tab_label, t.text2);
     views::recolor(&ui.downloads_label, t.text2);
     views::recolor(&ui.update_label, t.accent);

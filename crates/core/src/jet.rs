@@ -1,6 +1,7 @@
-//! Volant's jet: the 3D model from the website, how it hangs over the new tab
-//! page, and how it flies off when you search. This works out what to draw, a
-//! list of flat shapes a frame; each system's window only has to fill them in.
+//! Volant's jet: the 3D model from the website, and how it flies past: now and
+//! then over the new tab page, each time another way, and in a flash when you
+//! search. This works out what to draw, a list of flat shapes a frame; each
+//! system's window only has to fill them in.
 //!
 //! The model is flat facets in a BSP tree, so parts that cut through each other
 //! are drawn right from any side without a depth buffer. x points to the nose,
@@ -54,10 +55,6 @@ impl Pose {
         let ((sr, cr), (sp, cp), (sy, cy)) = (self.roll.sin_cos(), (-self.pitch).sin_cos(), self.yaw.sin_cos());
         let m = [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, -sp, cp * sr, cp * cr];
         Placed { m, at: self.at }
-    }
-
-    fn toward(&self, to: &Pose, t: f64) -> Pose {
-        Pose { roll: lerp(self.roll, to.roll, t), pitch: lerp(self.pitch, to.pitch, t), yaw: lerp(self.yaw, to.yaw, t), at: lerp3(self.at, to.at, t) }
     }
 }
 
@@ -495,10 +492,12 @@ fn grow(shape: &mut [[f64; 2]], by: f64) {
 
 // ---------------------------------------------------------------- the eye
 
-/// How far the eye is from where the jet hangs.
+/// How far the eye is from the middle of where the jet flies.
 const AWAY: f64 = 26.0;
 /// How long the jet is, near enough.
 const LONG: f64 = 11.1;
+/// And how much it can take at the edge of the page, where it's seen from the side.
+const REACH: f64 = 11.0;
 const NEAR: f64 = 1.0;
 
 /// The eye looks along y, from -y, with x to the right: straight at the point (x, y) on screen.
@@ -517,72 +516,76 @@ impl Eye {
         let far = (v[1] + AWAY).max(NEAR);
         ([self.x + v[0] * self.k / far, self.y - v[2] * self.k / far], far)
     }
-}
-
-// ---------------------------------------------------------------- how it moves
-
-/// Where the jet hangs: the middle of its place, and how long it is there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Perch {
-    pub x: f64,
-    pub y: f64,
-    pub long: f64,
-}
-
-/// How long it hangs there moving after the last sign of anyone.
-const AWAKE: f64 = 40.0;
-/// How long the way off the screen takes, and how long what's left behind shows after.
-const FLIGHT: f64 = 1.05;
-const PASS: f64 = 1.05;
-const LINGER: f64 = 0.4;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Doing {
-    /// Not there.
-    Nothing,
-    Hanging,
-    /// Fading from its place.
-    Leaving,
-    /// Off, from its place, for this long.
-    Off(f64),
-    /// By, from one side to the other, for this long.
-    By(f64),
-}
-
-pub struct Show {
-    node: Option<Box<Node>>,
-    /// How far the canard is turned in the model as it is, and how far it's meant to be.
-    built: f64,
-    canard: f64,
-    turning: f64,
-    look: Look,
-    /// The person would rather nothing moved: it hangs still, and doesn't fly.
-    calm: bool,
-    perch: Perch,
-    /// How much room there is, for a flight.
-    room: (f64, f64),
-    doing: Doing,
-    time: f64,
-    /// How there it is, how much it's moving, and for how long yet.
-    here: f64,
-    alive: f64,
-    left: f64,
-    /// Which way the pointer is, and how far it has leaned that way.
-    pointer: (f64, f64),
-    lean: (f64, f64),
-}
-
-impl Default for Show {
-    fn default() -> Self {
-        let perch = Perch { x: 0.0, y: 0.0, long: 180.0 };
-        Self { node: None, built: 0.0, canard: 0.0, turning: 0.0, look: Look::Day, calm: false, perch, room: (0.0, 0.0), doing: Doing::Nothing, time: 0.0, here: 0.0, alive: 0.0, left: 0.0, pointer: (0.0, 0.0), lean: (0.0, 0.0) }
+    /// The point that shows there, that far away.
+    fn find(&self, x: f64, y: f64, far: f64) -> V {
+        [(x - self.x) * far / self.k, far - AWAY, (self.y - y) * far / self.k]
     }
 }
 
-/// Always the same "random" numbers.
-fn noise(n: usize) -> f64 {
-    let x = (n as f64 * 127.1 + 311.7).sin() * 43758.5453;
-    x - x.floor()
+// ---------------------------------------------------------------- how it flies
+
+/// Chance: a different number each time, from 0 to 1.
+pub struct Dice(u64);
+
+impl Dice {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// Thrown now: nobody knows how they'll fall.
+    pub fn now() -> Self {
+        Self(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64))
+    }
+
+    pub fn roll(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    pub fn between(&mut self, least: f64, most: f64) -> f64 {
+        lerp(least, most, self.roll())
+    }
+}
+
+/// How long the flight takes when you search.
+const DASH: f64 = 0.40;
+/// The most that's left of any other when you do.
+const HURRY: f64 = 0.24;
+
+/// From one place out of sight to another.
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    /// Where it shows at the ends, and how far away it is there.
+    from: V,
+    to: V,
+    /// How far its way bends to the side in the middle.
+    bow: f64,
+    /// How it's banked at the ends, and whether it rolls over once on the way.
+    bank: [f64; 2],
+    over: bool,
+    secs: f64,
+    t: f64,
+    /// How much faster than planned it goes.
+    rate: f64,
+}
+
+impl Flight {
+    /// How long what it leaves behind shows after it's gone.
+    fn linger(&self) -> f64 {
+        (self.secs * 0.3).min(0.4)
+    }
+}
+
+#[derive(Default)]
+pub struct Show {
+    node: Option<Box<Node>>,
+    look: Look,
+    /// How much room there is.
+    room: (f64, f64),
+    flight: Option<Flight>,
 }
 
 impl Show {
@@ -590,251 +593,126 @@ impl Show {
         self.look = look;
     }
 
-    pub fn set_calm(&mut self, calm: bool) {
-        self.calm = calm;
-        if calm {
-            (self.left, self.alive, self.lean, self.canard, self.turning) = (0.0, 0.0, (0.0, 0.0), 0.0, 0.0);
-        }
-    }
-
-    /// Hangs the jet there, or moves it there.
-    pub fn hang(&mut self, perch: Perch) {
-        self.perch = perch;
-        if self.node.is_none() {
-            self.node = model(0.0);
-        }
-        if !matches!(self.doing, Doing::Hanging) {
-            self.doing = Doing::Hanging;
-            self.here = if self.calm { 1.0 } else { 0.0 };
-        }
-        self.stir();
-    }
-
-    pub fn is_hanging(&self) -> bool {
-        self.doing == Doing::Hanging
-    }
-
     pub fn is_flying(&self) -> bool {
-        matches!(self.doing, Doing::Off(_) | Doing::By(_))
-    }
-
-    /// Someone's there: it moves for a while.
-    pub fn stir(&mut self) {
-        if !self.calm {
-            self.left = AWAKE;
-        }
-    }
-
-    /// The pointer is there, from the jet's place. It leans that way a little.
-    pub fn point(&mut self, x: f64, y: f64) {
-        let reach = |v: f64| (v / 420.0).clamp(-1.0, 1.0);
-        if self.calm {
-            return;
-        }
-        let to = (reach(x - self.perch.x), reach(y - self.perch.y));
-        if (to.0 - self.pointer.0).abs() + (to.1 - self.pointer.1).abs() > 0.01 {
-            self.pointer = to;
-            self.stir();
-        }
-    }
-
-    /// Something was typed: the canard twitches.
-    pub fn twitch(&mut self) {
-        if self.calm {
-            return;
-        }
-        self.turning += if self.canard > 0.0 { -2.6 } else { 2.6 };
-        self.stir();
-    }
-
-    /// It fades from its place.
-    pub fn leave(&mut self) {
-        if self.is_hanging() {
-            self.doing = Doing::Leaving;
-        }
+        self.flight.is_some()
     }
 
     /// Gone, at once.
     pub fn end(&mut self) {
-        self.doing = Doing::Nothing;
+        self.flight = None;
     }
 
-    /// The same place, for someone whose corner is that far away.
-    pub fn carry(&mut self, dx: f64, dy: f64) {
-        self.perch.x += dx;
-        self.perch.y += dy;
-    }
-
-    /// Its place is there.
-    pub fn place(&mut self, x: f64, y: f64) {
-        (self.perch.x, self.perch.y) = (x, y);
-    }
-
-    /// Off it goes, from its place, or by from the left if it wasn't in one. `room`: how wide and high the page is.
-    pub fn fly(&mut self, room: (f64, f64)) {
-        if self.is_flying() {
-            return;
-        }
-        if self.calm {
-            return self.leave();
-        }
+    fn start(&mut self, room: (f64, f64)) {
         if self.node.is_none() {
             self.node = model(0.0);
         }
-        self.room = room;
-        self.doing = if self.is_hanging() {
-            Doing::Off(0.0)
-        } else {
-            self.perch = Perch { x: room.0 / 2.0, y: room.1 * 0.36, long: 170.0 };
-            self.time = 0.0;
-            self.alive = 0.0;
-            self.here = 1.0;
-            Doing::By(0.0)
-        };
+        self.room = (room.0.max(1.0), room.1.max(1.0));
     }
 
-    /// Goes on by `dt` seconds. False once nothing moves any more.
-    pub fn step(&mut self, dt: f64) -> bool {
-        let dt = dt.clamp(0.0, 0.1);
-        let ease = |speed: f64| 1.0 - (-dt * speed).exp();
-        self.left = (self.left - dt).max(0.0);
-        match &mut self.doing {
-            Doing::Nothing => return false,
-            Doing::Hanging => {
-                self.here = (self.here + dt / 0.7).min(1.0);
-                let to = (self.left > 0.0) as u8 as f64;
-                self.alive += (to - self.alive) * ease(1.4);
-                if to == 0.0 && self.alive < 0.004 {
-                    self.alive = 0.0;
-                }
-                let pull = ease(3.0);
-                self.lean.0 += (self.pointer.0 - self.lean.0) * pull;
-                self.lean.1 += (self.pointer.1 - self.lean.1) * pull;
-            }
-            Doing::Leaving => {
-                self.here -= dt / 0.18;
-                if self.here <= 0.0 {
-                    self.doing = Doing::Nothing;
-                    return false;
-                }
-            }
-            Doing::Off(t) | Doing::By(t) => *t += dt,
+    /// Past it goes, in from anywhere around the page and out at the other side, as the dice fall.
+    pub fn pass(&mut self, room: (f64, f64), dice: &mut Dice) {
+        if self.is_flying() {
+            return;
         }
-        if matches!(self.doing, Doing::Off(t) if t > FLIGHT + LINGER) || matches!(self.doing, Doing::By(t) if t > PASS + LINGER) {
-            self.doing = Doing::Nothing;
-            return false;
-        }
-        // Slower and slower as it comes to rest, so it never stops short.
-        self.time += dt * if self.is_hanging() { self.alive } else { 1.0 };
-        // A spring holds the canard level.
-        self.turning += (-self.canard * 150.0 - self.turning * 11.0) * dt;
-        self.canard = (self.canard + self.turning * dt).clamp(-0.4, 0.4);
-        if (self.canard - self.built).abs() > 0.03 {
-            self.built = self.canard;
-            self.node = model(self.built);
-        }
-        self.is_flying() || self.doing == Doing::Leaving || self.here < 1.0 || self.alive > 0.0
-    }
-
-    /// How clear the whole picture is, from 0 to 1.
-    pub fn opacity(&self) -> f64 {
-        if self.is_flying() { 1.0 } else { smooth(self.here) }
-    }
-
-    /// The jet in its place, now.
-    fn hanging(&self) -> Pose {
-        let (t, a) = (self.time, 1.0);
-        let come = 1.0 - (1.0 - self.here.clamp(0.0, 1.0)).powi(3);
-        Pose {
-            roll: 0.56 + a * 0.075 * (t * 0.83).sin() + 0.10 * self.lean.0 * a,
-            pitch: 0.13 + a * 0.035 * (t * 0.67 + 1.9).sin() - 0.09 * self.lean.1 * a,
-            yaw: -0.40 + a * 0.05 * (t * 0.47 + 0.8).sin() - 0.10 * self.lean.0 * a,
-            at: [a * 0.12 * (t * 0.41).sin() - 3.5 * (1.0 - come), 0.0, a * 0.24 * (t * 1.07).sin() + 0.05],
-        }
-    }
-
-    /// Where it is `t` seconds after it left its place.
-    fn off(&self, t: f64) -> Pose {
-        let from = self.hanging();
-        if t <= 0.0 {
-            return from;
-        }
+        self.start(room);
+        let (w, h) = self.room;
+        // It goes through some point of the page, to one side or the other, level or climbing or diving.
+        let (x, y) = (w * dice.between(0.15, 0.85), h * dice.between(0.15, 0.85));
+        let way = if dice.roll() < 0.5 { -1.0 } else { 1.0 };
+        let slope = dice.between(-0.95, 0.95);
+        let (dx, dy) = (way * slope.cos(), slope.sin());
         let k = self.eye().k;
-        // Far enough that the tail is out too, where it's that much nearer.
-        let near = AWAY - 12.5;
-        let right = (self.room.0 - self.perch.x).max(100.0) * near / k + 11.0;
-        let path = |t: f64| {
-            let u = ((t - 0.10) / (FLIGHT - 0.10)).max(0.0);
-            let back = -0.75 * (std::f64::consts::PI * (t / 0.34).min(1.0)).sin();
-            [from.at[0] + back + right * u.powf(2.3), from.at[1] - 12.5 * u.min(1.0).powi(2), from.at[2] + 6.4 * u.powf(2.6)]
+        let end = |out: f64, far: f64| {
+            let clear = REACH * k / far;
+            let until = |at: f64, by: f64, room: f64| if by.abs() < 1e-9 { f64::MAX } else if by > 0.0 { (room + clear - at) / by } else { (-clear - at) / by };
+            let s = until(x, out * dx, w).min(until(y, out * dy, h));
+            [x + out * dx * s, y + out * dy * s, far]
         };
-        let (at, soon) = (path(t), path(t + 0.01));
-        let go = sub(soon, at);
-        let u = (t / FLIGHT).min(1.2);
-        let ahead = Pose {
-            roll: from.roll + 0.62 * smooth(u * 1.25),
-            pitch: go[2].atan2(go[0].hypot(go[1])),
-            yaw: go[1].atan2(go[0].max(0.001)),
-            at,
-        };
-        let turned = smooth((t - 0.12) / 0.5);
-        let mut p = from.toward(&ahead, turned);
-        p.roll = ahead.roll;
-        // It sits back on its tail first.
-        p.pitch += 0.16 * (std::f64::consts::PI * (t / 0.42).min(1.0)).sin();
-        p.at = at;
-        p
+        let (from, to) = (end(-1.0, dice.between(17.0, 40.0)), end(1.0, dice.between(17.0, 40.0)));
+        let bank = dice.between(0.35, 0.95);
+        self.flight = Some(Flight {
+            from,
+            to,
+            bow: dice.between(-0.12, 0.12) * h,
+            bank: [bank, bank + dice.between(-0.35, 0.45)],
+            over: dice.roll() < 0.25,
+            secs: dice.between(1.25, 1.9),
+            t: 0.0,
+            rate: 1.0,
+        });
     }
 
-    /// Where it is `t` seconds after it came into view on the left.
-    fn by(&self, t: f64) -> Pose {
-        let (k, u) = (self.eye().k, t / PASS);
-        let near = |u: f64| -9.0 * (std::f64::consts::PI * u.clamp(0.0, 1.0)).sin();
-        let half = self.room.0 / 2.0 * AWAY / k + 7.0;
-        let path = |u: f64| [half * (2.0 * u - 1.0), near(u), 2.4 * u * u - 0.6];
+    /// Something was asked for: straight across, near and fast. One that's on its way gets out of the way.
+    pub fn dash(&mut self, room: (f64, f64)) {
+        if let Some(f) = &mut self.flight {
+            f.rate = f.rate.max((f.secs - f.t) / HURRY);
+            return;
+        }
+        self.start(room);
+        let (w, h) = self.room;
+        let k = self.eye().k;
+        let clear = |far: f64| LONG / 1.5 * k / far;
+        self.flight = Some(Flight {
+            from: [-clear(18.0), h * 0.56, 18.0],
+            to: [w + clear(15.0), h * 0.30, 15.0],
+            bow: h * 0.03,
+            bank: [0.55, 1.0],
+            over: false,
+            secs: DASH,
+            t: 0.0,
+            rate: 1.0,
+        });
+    }
+
+    /// Goes on by `dt` seconds. False once there's nothing left to see.
+    pub fn step(&mut self, dt: f64) -> bool {
+        let Some(f) = &mut self.flight else { return false };
+        f.t += dt.clamp(0.0, 0.1) * f.rate;
+        if f.t >= f.secs + f.linger() * f.rate {
+            self.flight = None;
+        }
+        self.is_flying()
+    }
+
+    /// Where it is `t` seconds after it set out.
+    fn pose(&self, f: &Flight, t: f64) -> Pose {
+        let eye = self.eye();
+        let (dx, dy) = (f.to[0] - f.from[0], f.to[1] - f.from[1]);
+        let l = dx.hypot(dy).max(1.0);
+        let path = |u: f64| {
+            let (p, side) = (lerp3(f.from, f.to, u), f.bow * (std::f64::consts::PI * u.clamp(0.0, 1.0)).sin());
+            eye.find(p[0] - dy / l * side, p[1] + dx / l * side, p[2])
+        };
+        let u = t / f.secs;
         let go = sub(path(u + 0.01), path(u));
-        Pose { roll: 0.55 + 0.5 * smooth(u), pitch: go[2].atan2(go[0].hypot(go[1])) + 0.05, yaw: go[1].atan2(go[0]), at: path(u) }
+        // Its back is to the eye, whichever way it goes.
+        let bank = lerp(f.bank[0], f.bank[1], smooth(u)) + if f.over { std::f64::consts::TAU * smooth((u - 0.25) / 0.45) } else { 0.0 };
+        Pose { roll: bank * dx.signum(), pitch: go[2].atan2(go[0].hypot(go[1])) + 0.04, yaw: go[1].atan2(go[0]), at: path(u) }
     }
 
     fn eye(&self) -> Eye {
-        Eye { x: self.perch.x, y: self.perch.y, k: self.perch.long / LONG * AWAY }
+        let (w, h) = self.room;
+        Eye { x: w / 2.0, y: h / 2.0, k: (w * 0.15).clamp(120.0, 210.0) / LONG * AWAY }
     }
 
     /// Draws it as it is now into `out`.
     pub fn draw(&self, out: &mut Picture) {
         out.points.clear();
         out.shapes.clear();
+        let Some(f) = &self.flight else { return };
         let eye = self.eye();
-        match self.doing {
-            Doing::Nothing => {}
-            Doing::Hanging | Doing::Leaving => {
-                self.air(&eye, 1.0, out);
-                self.jet(&eye, &self.hanging(), 0.9, out);
-            }
-            Doing::Off(t) => {
-                self.wake(&eye, t, FLIGHT, |t| self.off(t), out);
-                if t < 0.35 {
-                    self.air(&eye, 1.0 - t / 0.35, out);
-                }
-                if t < FLIGHT {
-                    self.jet(&eye, &self.off(t), 0.9 + 3.4 * smooth(t / 0.4), out);
-                }
-            }
-            Doing::By(t) => {
-                self.wake(&eye, t, PASS, |t| self.by(t), out);
-                if t < PASS {
-                    self.jet(&eye, &self.by(t), 4.3, out);
-                }
-            }
+        self.wake(&eye, f, out);
+        if f.t < f.secs {
+            self.jet(&eye, &self.pose(f, f.t), f.t, out);
         }
     }
 
-    fn jet(&self, eye: &Eye, pose: &Pose, burn: f64, out: &mut Picture) {
+    fn jet(&self, eye: &Eye, pose: &Pose, t: f64, out: &mut Picture) {
         let p = pose.place();
-        // What the engine leaves, right behind it: longer and brighter as it's lit.
-        let flicker = 1.0 + 0.10 * (self.time * 31.0).sin() + 0.06 * (self.time * 53.0).sin();
+        // What the engine leaves, right behind it.
+        let flicker = 4.3 * (1.0 + 0.10 * (t * 31.0).sin() + 0.06 * (t * 53.0).sin());
         let (outer, inner) = if self.look == Look::Night { (0x0088fe, 0x9ccfff) } else { (0x4aa6ff, 0x0088fe) };
-        for (long, wide, color) in [(burn, 0.25, outer), (burn * 0.55, 0.13, inner)] {
+        for (long, wide, color) in [(1.0, 0.25, outer), (0.55, 0.13, inner)] {
             let line: Vec<(V, f64)> = (0..=8).map(|i| i as f64 / 8.0).map(|t| (p.turn([-5.2 - long * flicker * t, 0.0, 0.04]), wide * (1.0 - t).powf(0.75))).collect();
             ribbon(eye, &line, color, 1.0, out);
         }
@@ -853,38 +731,18 @@ impl Show {
     }
 
     /// Two lines from the wing tips and one from the engine, thinning out behind, along the way it came.
-    fn wake(&self, eye: &Eye, t: f64, whole: f64, at: impl Fn(f64) -> Pose, out: &mut Picture) {
-        let clear = 1.0 - ((t - whole) / LINGER).clamp(0.0, 1.0);
+    fn wake(&self, eye: &Eye, f: &Flight, out: &mut Picture) {
+        let clear = 1.0 - ((f.t - f.secs) / (f.linger() * f.rate)).clamp(0.0, 1.0);
         let color = if self.look == Look::Night { 0x0088fe } else { 0x4aa6ff };
         const N: usize = 26;
-        for (part, wide, back, clear) in [([-3.9, 3.76, -0.2], 0.035, 0.42, 0.75), ([-3.9, -3.76, -0.2], 0.035, 0.42, 0.75), ([-5.3, 0.0, 0.04], 0.17, 0.34, 0.9)].map(|(p, w, b, c)| (p, w, b, c * clear)) {
+        for (part, wide, back, bright) in [([-3.9, 3.76, -0.2], 0.035, 0.40, 0.75), ([-3.9, -3.76, -0.2], 0.035, 0.40, 0.75), ([-5.3, 0.0, 0.04], 0.17, 0.32, 0.9)] {
             let line: Vec<(V, f64)> = (0..=N)
                 .map(|i| i as f64 / N as f64)
-                .map(|f| (t - f * back, f))
+                .map(|along| (f.t - along * back * f.secs, along))
                 .take_while(|(t, _)| *t > 0.0)
-                .map(|(t, f)| (at(t).place().turn(part), wide * (1.0 - f).powf(0.8) * smooth(t / 0.3)))
+                .map(|(t, along)| (self.pose(f, t).place().turn(part), wide * (1.0 - along).powf(0.8)))
                 .collect();
-            ribbon(eye, &line, color, clear, out);
-        }
-    }
-
-    /// A few streaks of air going by.
-    fn air(&self, eye: &Eye, clear: f64, out: &mut Picture) {
-        let color = if self.look == Look::Night { 0x5c5d68 } else { 0xb9bac2 };
-        let half = LONG * 1.05;
-        for i in 0..7 {
-            let [a, b, c, d] = [0, 500, 900, 1400].map(|k| noise(i + k + 3));
-            let (y, z) = (lerp(-4.0, 9.0, a), lerp(-2.7, 2.9, (i as f64 + b) / 7.0));
-            let speed = 4.5 + 5.0 * d;
-            let x = half - (c * half * 2.0 + self.time * speed) % (half * 2.0);
-            // None pops in or out: they thin towards the ends of the way.
-            let edge = smooth((half - x.abs()) / (half * 0.45)) * self.alive;
-            if edge < 0.02 {
-                continue;
-            }
-            let long = (2.2 + 2.6 * d) * edge;
-            let w = 0.03 * edge;
-            ribbon(eye, &[([x, y, z], w), ([x - long * 0.5, y, z], w * 0.75), ([x - long, y, z], w * 0.1)], color, clear * 0.8, out);
+            ribbon(eye, &line, color, clear * bright, out);
         }
     }
 }
@@ -933,112 +791,86 @@ mod tests {
         assert!(s[1][0] < 103.0, "{s:?}");
     }
 
-    fn hanging() -> Show {
-        let mut s = Show::default();
-        s.hang(Perch { x: 500.0, y: 160.0, long: 190.0 });
-        s
-    }
-
-    fn run(s: &mut Show, secs: f64) -> bool {
-        (0..(secs * 60.0) as usize).fold(true, |_, _| s.step(1.0 / 60.0))
-    }
-
-    #[test]
-    fn hangs_in_its_place_and_comes_to_rest() {
-        let mut s = hanging();
-        let mut p = Picture::default();
-        for _ in 0..600 {
-            assert!(s.step(1.0 / 30.0));
+    /// Everything of it that showed on the way, a sixtieth of a second at a time.
+    fn frames(s: &mut Show) -> Vec<Option<[f64; 4]>> {
+        let (mut all, mut p) = (Vec::new(), Picture::default());
+        while s.step(1.0 / 60.0) {
             s.draw(&mut p);
-            assert!(p.shapes.len() > 100);
-            let b = p.bounds().unwrap();
-            assert!(b[0] > 500.0 - 230.0 && b[2] < 500.0 + 230.0 && b[1] > 160.0 - 85.0 && b[3] < 160.0 + 85.0, "{b:?}");
+            all.push(p.bounds());
         }
-        // It keeps to a place a good deal wider than high.
-        let mut most = [0.0f64; 2];
-        for i in 0..4000 {
-            s.point(500.0 + 600.0 * noise(i / 90) - 300.0, 160.0 + 900.0 * noise(i / 70 + 50) - 300.0);
-            s.step(1.0 / 30.0);
-            s.draw(&mut p);
-            let b = p.bounds().unwrap();
-            most = [most[0].max(160.0 - b[1]), most[1].max(b[3] - 160.0)];
-        }
-        assert!(most[0] < 45.0 && most[1] < 65.0, "{most:?}");
-        // Nobody there: it stops, exactly.
-        assert!(!run(&mut s, 45.0));
         s.draw(&mut p);
-        let before = p.points.clone();
-        assert!(!s.step(0.1));
-        s.draw(&mut p);
-        assert_eq!(before, p.points);
-        s.point(900.0, 700.0);
-        assert!(s.step(0.1));
+        assert!(p.shapes.is_empty());
+        all
+    }
+
+    const ROOM: (f64, f64) = (1060.0, 844.0);
+
+    /// Whether all of the jet itself is out of the page then.
+    fn out_of_sight(s: &Show, f: &Flight, t: f64) -> bool {
+        let (eye, p) = (s.eye(), s.pose(f, t).place());
+        let ends = [[6.0, 0.0, 0.0], [-5.35, 0.0, 0.0], [-3.9, 3.8, 0.0], [-3.9, -3.8, 0.0]].map(|v| eye.see(p.turn(v)).0);
+        let all = |f: fn([f64; 2]) -> bool| ends.iter().all(|e| f(*e));
+        all(|e| e[0] <= 0.0) || all(|e| e[0] >= ROOM.0) || all(|e| e[1] <= 0.0) || all(|e| e[1] >= ROOM.1)
     }
 
     #[test]
-    fn flies_off_without_a_jump_and_ends() {
-        for perched in [true, false] {
-            let mut s = if perched { hanging() } else { Show::default() };
-            run(&mut s, 3.0);
-            let mut p = Picture::default();
-            let middle = |s: &Show| s.eye().see(match s.doing { Doing::Off(t) => s.off(t).at, Doing::By(t) => s.by(t).at, _ => s.hanging().at }).0;
-            let mut was = perched.then(|| middle(&s));
-            let mut speed = 0.0;
-            s.fly((1000.0, 800.0));
-            let mut frames = 0;
-            while s.step(1.0 / 60.0) {
-                frames += 1;
-                s.draw(&mut p);
-                let now = middle(&s);
-                if let Some(was) = was {
-                    let moved = f64::hypot(now[0] - was[0], now[1] - was[1]);
-                    // It gathers speed: no frame leaps ahead of the one before.
-                    let there = matches!(s.doing, Doing::Off(t) | Doing::By(t) if t < PASS);
-                    assert!(!there || frames < 3 || moved < speed * 1.4 + 5.0, "{frames}: {speed} then {moved}");
-                    speed = moved;
-                }
-                was = Some(now);
-            }
-            assert!((60..110).contains(&frames), "{frames}");
-            // The jet was all the way out of the page before it went.
-            assert!(!s.is_flying() && !s.is_hanging());
-        }
-    }
-
-    #[test]
-    fn is_out_of_the_page_at_the_end() {
-        for (x, w) in [(500.0, 1000.0), (1250.0, 2500.0), (180.0, 360.0)] {
+    fn passes_come_from_anywhere_and_go_all_the_way() {
+        // In from the left, the right, the top and the bottom.
+        let mut from = [0; 4];
+        let mut ways = std::collections::HashSet::new();
+        for seed in 0..300 {
             let mut s = Show::default();
-            s.hang(Perch { x, y: 160.0, long: 190.0 });
-            run(&mut s, 2.0);
-            s.fly((w, 900.0));
-            let (eye, p) = (s.eye(), s.off(FLIGHT).place());
-            for end in [[-5.35, 0.0, 0.0], [-3.9, 3.8, 0.0], [-3.9, -3.8, 0.0]] {
-                assert!(eye.see(p.turn(end)).0[0] > w, "{x} {w}");
+            s.pass(ROOM, &mut Dice::new(seed));
+            let f = s.flight.unwrap();
+            assert!(out_of_sight(&s, &f, 0.0) && out_of_sight(&s, &f, f.secs), "{seed}: {f:?}");
+            let [x, y, _] = f.from;
+            from[if x < 0.0 && (0.0..ROOM.1).contains(&y) { 0 } else if x > ROOM.0 && (0.0..ROOM.1).contains(&y) { 1 } else if y < 0.0 { 2 } else { 3 }] += 1;
+            ways.insert((x as i64 / 50, y as i64 / 50));
+            // No frame leaps ahead of the others.
+            let at = |t: f64| s.eye().see(s.pose(&f, t).at).0;
+            let mut seen = 0;
+            for i in 0..(f.secs * 60.0) as usize {
+                let (a, b) = (at(i as f64 / 60.0), at((i + 1) as f64 / 60.0));
+                assert!((b[0] - a[0]).hypot(b[1] - a[1]) < 40.0, "{seed}");
+                seen += ((0.0..ROOM.0).contains(&a[0]) && (0.0..ROOM.1).contains(&a[1])) as usize;
             }
+            assert!(seen > 20, "{seed}: {seen}");
         }
-    }
-
-    #[test]
-    fn keeps_still_for_who_wants_that() {
+        assert!(from.iter().all(|n| *n > 15), "{from:?}");
+        assert!(ways.len() > 60, "{}", ways.len());
         let mut s = Show::default();
-        s.set_calm(true);
-        s.hang(Perch { x: 500.0, y: 160.0, long: 190.0 });
-        s.point(900.0, 700.0);
-        s.twitch();
-        assert!(!s.step(0.1) && s.opacity() == 1.0);
-        s.fly((1000.0, 800.0));
-        assert!(!s.is_flying());
+        s.pass(ROOM, &mut Dice::new(1));
+        assert!((75..145).contains(&frames(&mut s).len()));
     }
 
     #[test]
-    fn typing_moves_the_canard_and_it_settles() {
-        let mut s = hanging();
-        run(&mut s, 1.0);
-        s.twitch();
-        run(&mut s, 0.1);
-        assert!(s.canard.abs() > 0.05);
-        run(&mut s, 2.0);
-        assert!(s.canard.abs() < 0.01);
+    fn a_search_is_over_in_a_flash() {
+        for room in [ROOM, (2500.0, 1300.0), (344.0, 700.0)] {
+            let mut s = Show::default();
+            s.dash(room);
+            let f = s.flight.unwrap();
+            let eye = s.eye();
+            let nose = eye.see(s.pose(&f, 0.0).place().turn([6.0, 0.0, 0.0])).0[0];
+            let tail = eye.see(s.pose(&f, f.secs).place().turn([-5.35, 0.0, 0.0])).0[0];
+            assert!(nose <= 0.0 && tail >= room.0, "{nose} {tail}");
+            let n = frames(&mut s).len();
+            assert!((25..33).contains(&n), "{n}");
+        }
+        // One that's passing by already hurries off, and there's no second.
+        let mut s = Show::default();
+        s.pass(ROOM, &mut Dice::new(5));
+        (0..12).for_each(|_| assert!(s.step(1.0 / 60.0)));
+        s.dash(ROOM);
+        s.dash(ROOM);
+        let n = frames(&mut s).len();
+        assert!((12..42).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn dice_fall_evenly() {
+        let mut d = Dice::new(9);
+        let mut n = [0; 10];
+        (0..10000).for_each(|_| n[(d.roll() * 10.0) as usize] += 1);
+        assert!(n.iter().all(|n| (850..1150).contains(n)), "{n:?}");
     }
 }

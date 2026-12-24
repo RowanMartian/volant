@@ -2,7 +2,7 @@
 //! all show up in menus and work the way Mac shortcuts are expected to.
 
 use super::command::{self, Mode};
-use crate::shared::pages;
+use crate::shared::{pages, spaces};
 use super::{actions, find, ns, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -47,6 +47,9 @@ pub enum Cmd {
     Bookmark,
     Bookmarks,
     Import,
+    NewSpace,
+    NextSpace,
+    PrevSpace,
     Tab1 = 100,
 }
 
@@ -54,7 +57,7 @@ const CMDS: &[Cmd] = &[
     Cmd::Settings, Cmd::MakeDefault, Cmd::NewTab, Cmd::OpenLocation, Cmd::ReopenTab, Cmd::CloseTab, Cmd::Print, Cmd::Find, Cmd::FindNext,
     Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
     Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings, Cmd::PrivateTab,
-    Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import,
+    Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import, Cmd::NewSpace, Cmd::NextSpace, Cmd::PrevSpace,
 ];
 
 const CMD: u8 = 1;
@@ -159,6 +162,7 @@ pub fn install(b: &Browser) {
         .cmd("New Tab", "t", CMD, Cmd::NewTab)
         .alt("n", CMD, Cmd::NewTab)
         .cmd("New Private Tab", "n", CMD | SHIFT, Cmd::PrivateTab)
+        .cmd("New Space…", "n", CMD | OPT, Cmd::NewSpace)
         .cmd("Open Location…", "l", CMD, Cmd::OpenLocation)
         .cmd("Reopen Closed Tab", "t", CMD | SHIFT, Cmd::ReopenTab)
         .sep()
@@ -220,6 +224,9 @@ pub fn install(b: &Browser) {
         .alt("\t", CTRL, Cmd::NextTab)
         .cmd("Show Previous Tab", "[", CMD | SHIFT, Cmd::PrevTab)
         .alt("\u{19}", CTRL | SHIFT, Cmd::PrevTab)
+        .sep()
+        .cmd("Show Next Space", "\u{f703}", CMD | CTRL, Cmd::NextSpace)
+        .cmd("Show Previous Space", "\u{f702}", CMD | CTRL, Cmd::PrevSpace)
         .sep();
     for i in 0..9isize {
         let title = if i == 8 { "Last Tab".to_string() } else { format!("Tab {}", i + 1) };
@@ -308,6 +315,13 @@ pub fn run(b: &mut Browser, tag: isize) {
         Cmd::Bookmarks => actions::open_or_switch(b, "volant://bookmarks"),
         Cmd::Import => actions::open_or_switch(b, "volant://import"),
         Cmd::PrivateTab => crate::shared::spaces::private(b),
+        Cmd::NewSpace => {
+            if spaces::can_add(b) {
+                super::switcher::name(b, None);
+            }
+        }
+        Cmd::NextSpace => spaces::step(b, 1),
+        Cmd::PrevSpace => spaces::step(b, -1),
         Cmd::Tab1 => {}
     }
 }

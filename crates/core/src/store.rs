@@ -74,7 +74,7 @@ pub struct Settings {
     pub reader_font: String,
     /// Canard's speed-ups for the system's engine (the `canard` crate).
     pub canard: bool,
-    /// The jet that hangs over the new tab page, and whether it flies by when you search.
+    /// Whether the jet flies past the new tab page now and then, and by when you search.
     pub jet: bool,
     pub flyby: bool,
     /// Whether things in the window move into place, or are just there.

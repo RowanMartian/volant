@@ -28,10 +28,8 @@ form.search input:focus,form.search input:focus-visible{outline:none}
 .site .site-ic{transition:transform .22s cubic-bezier(.3,1.4,.5,1)}
 .site:hover .site-ic{transform:translateY(-3px) scale(1.05)}
 .site:active .site-ic{transform:scale(.95);transition-duration:.08s}
-/* The jet's place, just above the name. The jet itself is the browser's: it can fly on over the next page. */
-.perch{width:min(420px,100%);height:122px;margin-top:-122px;flex:none;pointer-events:none}
 /* Something was asked for: the page gives way to it. */
-.brand,.sites,.private,form.search{transition:opacity .3s,transform .3s cubic-bezier(.4,0,.8,.4),background .16s}
+.brand,.sites,.private,form.search{transition:opacity .16s,transform .16s cubic-bezier(.4,0,.8,.4),background .16s}
 .off .brand,.off .sites,.off .private{opacity:0;transform:translateY(10px)}
 .off form.search{opacity:.5}
 
@@ -101,7 +99,6 @@ form.search input:focus,form.search input:focus-visible{outline:none}
 <script src="volant://app/volant.js"></script>
 
 <div class="weather" id="weather" hidden></div>
-<div class="perch" id="perch"></div>
 <h1 class="brand" id="brand" aria-label="Volant"></h1>
 <form class="search" id="search" autocomplete="off">
   <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 11l3.2 3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -151,27 +148,8 @@ $('#q').oninput = () => volant.send('typing', $('#q').value.trim());
 // ⌘T on an existing new tab focuses the field.
 window.volantFocus = () => { $('#q').focus(); $('#q').select(); };
 
-/* ---------- the jet's place ---------- */
-// Where the middle of it is, or nothing if the panel or the weather is in the way.
-let perched;
-function tellPerch() {
-  const r = $('#perch').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + 48;
-  const over = [$('#pop'), $('#weather')].some((el) => {
-    const o = el.getBoundingClientRect();
-    return o.width && o.left < x + 112 && o.right > x - 112 && o.top < y + 66 && o.bottom > y - 46;
-  });
-  const at = over || r.top < -20 ? '' : `${x.toFixed(1)},${y.toFixed(1)}`;
-  if (at !== perched) volant.send('perch', perched = at);
-}
-addEventListener('resize', tellPerch);
-addEventListener('scroll', tellPerch, { passive: true });
-addEventListener('pageshow', () => { document.body.classList.remove('off'); perched = undefined; tellPerch(); });
-let stirred = 0;
-addEventListener('pointermove', (e) => {
-  if (e.timeStamp - stirred < 3000) return;
-  stirred = e.timeStamp;
-  volant.send('stir');
-}, { passive: true });
+// Back to a page that gave way.
+addEventListener('pageshow', () => document.body.classList.remove('off'));
 
 /* ---------- favourites ---------- */
 let favs = V.favorites || [];
@@ -228,7 +206,6 @@ $('#favs').addEventListener('dragend', () => { dragFrom = -1; $$('.fav').forEach
 /* ---------- the pencil ---------- */
 function openPop(on) {
   $('#pop').hidden = !on;
-  tellPerch();
   $('#edit').classList.toggle('on', on);
   if (on) $('#add-url').focus(); else $('#q').focus();
 }
@@ -264,7 +241,7 @@ function renderWeather(raw) {
   const el = $('#weather');
   let d = null;
   try { d = JSON.parse(raw); } catch {}
-  if (!W.on || !W.place || !d || !d.current) { el.hidden = true; tellPerch(); return; }
+  if (!W.on || !W.place || !d || !d.current) { el.hidden = true; return; }
   const [label, icon] = describe(d.current.weather_code, d.current.is_day);
   const r = Math.round;
   const daily = d.daily || {};
@@ -273,7 +250,6 @@ function renderWeather(raw) {
   el.innerHTML = `<div class="ic">${WX[icon]}</div><div><div class="t">${r(d.current.temperature_2m)}°</div>
     <div class="d">${esc(label)}${hi !== null ? ` · H ${hi}° L ${lo}°` : ''}</div><div class="p">${esc(W.place)}</div></div>`;
   el.hidden = false;
-  tellPerch();
 }
 window.volantWeather = (raw, err) => {
   if (err) $('#wx-err').textContent = err;

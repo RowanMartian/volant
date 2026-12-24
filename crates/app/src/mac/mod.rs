@@ -13,6 +13,7 @@ pub mod command;
 mod delegate;
 mod find;
 pub mod jet;
+pub mod switcher;
 pub mod lights;
 mod menu;
 pub mod system;
@@ -110,6 +111,7 @@ pub struct Browser {
     pub downloads: Vec<Download>,
     pub blocking: blocking::State,
     pub sleep: sleep::State,
+    pub flights: crate::shared::flights::Flights,
     pub instant: instant::State,
     pub logins: logins::State,
     pub session_dirty: bool,
@@ -262,6 +264,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         downloads: Vec::new(),
         blocking: Default::default(),
         sleep: Default::default(),
+        flights: Default::default(),
         instant: Default::default(),
         logins: Default::default(),
         session_dirty: false,
@@ -273,6 +276,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     with(|b| {
         command::attach(b);
         find::attach(b);
+        switcher::attach(b);
         menu::install(b);
         anim::refresh(b);
         theme::refresh(b);

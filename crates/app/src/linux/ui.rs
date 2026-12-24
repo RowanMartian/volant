@@ -4,6 +4,7 @@
 use super::command::{self, Mode};
 use super::ffi::*;
 use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_changed, when_clicked, CENTER, START};
+use super::switcher::{self, Switcher};
 use super::{actions, blocking, find, help, later, system, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
 use crate::shared::{import, logins, palette::tile, sleep, spaces};
@@ -11,9 +12,9 @@ use std::cell::Cell;
 use std::ffi::{c_double, c_int};
 use std::time::Instant;
 use volant_core::omnibox;
-use volant_core::tabs::{Kept, TabId};
+use volant_core::tabs::{Kept, SpaceId, TabId};
 
-const SIDEBAR_W: c_double = 260.0;
+pub const SIDEBAR_W: c_double = 260.0;
 
 struct Row {
     id: TabId,
@@ -44,7 +45,7 @@ pub struct Ui {
     cover: P,
     progress: P,
     line: Line,
-    /// Where the jet flies: over the page, once it's needed.
+    /// Where the jet flies: over the page, once it has.
     pub sky: Option<std::rc::Rc<super::jet::Sky>>,
     back: P,
     forward: P,
@@ -59,9 +60,11 @@ pub struct Ui {
     shield_icon: P,
     reader: P,
     /// Which space is in front, and the way to the others.
-    space: P,
-    space_icon: P,
-    space_name: P,
+    pub switcher: Switcher,
+    /// The space the tabs that are listed belong to.
+    listed: Cell<SpaceId>,
+    new_tab_text: P,
+    close_private: P,
     scroll: P,
     list: P,
     rows: Vec<Row>,
@@ -167,6 +170,7 @@ fn main_menu(app: P) -> P {
     let on = |name: &str, f: fn(&mut Browser)| gtk::action(app, name, f);
     on("new-tab", actions::new_tab);
     on("private", spaces::private);
+    on("new-space", |b| switcher::name(b, None));
     on("reopen", actions::reopen_closed);
     on("bookmark", import::toggle);
     on("bookmarks", |b| actions::open_or_switch(b, "volant://bookmarks"));
@@ -182,7 +186,7 @@ fn main_menu(app: P) -> P {
     on("shortcuts", help::shortcuts);
     on("about", help::about);
     gtk::menu_model(&[
-        &[("New _Tab", "app.new-tab", "<Control>t"), ("New _Private Tab", "app.private", "<Control><Shift>n"), ("_Reopen Closed Tab", "app.reopen", "<Control><Shift>t")],
+        &[("New _Tab", "app.new-tab", "<Control>t"), ("New _Private Tab", "app.private", "<Control><Shift>n"), ("New _Space…", "app.new-space", ""), ("_Reopen Closed Tab", "app.reopen", "<Control><Shift>t")],
         &[("_Bookmark This Page", "app.bookmark", "<Control><Shift>d"), ("B_ookmarks", "app.bookmarks", "<Control><Shift>o"), ("_History", "app.history", "<Control>h"), ("Pass_words", "app.passwords", "")],
         &[("_Find on Page…", "app.find", "<Control>f"), ("Show R_eader", "app.reader", "<Control><Alt>r"), ("_Print…", "app.print", "<Control>p")],
         &[("Zoom _In", "app.zoom-in", "<Control>plus"), ("Zoom Ou_t", "app.zoom-out", "<Control>minus"), ("_Normal Size", "app.zoom-normal", "<Control>0")],
@@ -267,21 +271,20 @@ impl Ui {
             }
             add(pill, &[address, key, shield, reader]);
 
+            let switcher = Switcher::new();
+            switcher::listen(side);
             let inner = row(9);
-            add(inner, &[icon("list-add", 16), label("New Tab")]);
+            let new_tab_text = label("New Tab");
+            add(inner, &[icon("list-add", 16), new_tab_text]);
             let new_tab = hook(gtk::button(inner, "New Tab (Ctrl+T)"), actions::new_tab);
             class(new_tab, "flat plus");
             gtk_widget_set_hexpand(new_tab, 1);
-            let inner = row(0);
-            let (space_icon, space_name) = (icon("view-paged", 16), label(""));
-            gtk_label_set_max_width_chars(space_name, 14);
-            gtk_widget_set_hexpand(space_name, 0);
-            add(inner, &[space_icon, space_name]);
-            let space = hook(gtk::button(inner, "Spaces and private tabs"), space_menu);
-            class(space, "flat");
+            let close_private = gtk::word_button("Close All", "flat named", spaces::close_private);
+            tip(close_private, "Close every private tab");
+            show(close_private, false);
             let line = row(4);
             class(line, "newtabline");
-            add(line, &[new_tab, space]);
+            add(line, &[new_tab, close_private]);
 
             let scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(scroll, 2, 1);
@@ -295,7 +298,7 @@ impl Ui {
             gtk_viewport_set_scroll_to_focus(view, 0);
             gtk_scrolled_window_set_child(scroll, view);
             let col = gtk::column(0);
-            add(col, &[pill, line, scroll]);
+            add(col, &[pill, switcher.root, line, scroll]);
             adw_toolbar_view_set_content(side, col);
 
             let footer = row(4);
@@ -391,9 +394,10 @@ impl Ui {
                 shield,
                 shield_icon,
                 reader,
-                space,
-                space_icon,
-                space_name,
+                switcher,
+                listed: Cell::new(0),
+                new_tab_text,
+                close_private,
                 scroll,
                 list,
                 rows: Vec::new(),
@@ -442,6 +446,13 @@ pub fn toggle_sidebar(b: &mut Browser) {
     b.settings.sidebar = !b.settings.sidebar;
     b.settings.save(&b.paths.settings);
     layout(b);
+}
+
+/// Has it there, for something in it.
+pub fn show_sidebar(b: &mut Browser) {
+    if unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) == 0 } {
+        toggle_sidebar(b);
+    }
 }
 
 /// It was swiped in or out.
@@ -552,6 +563,10 @@ pub fn sync_tabs(b: &mut Browser) {
         let kept: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).filter(|id| ids.contains(id)).collect();
         // Moved around, or another space's tabs: they're all put in again.
         let again = kept.is_empty() || !ids.iter().filter(|id| kept.contains(id)).eq(kept.iter());
+        // To the right of the last one, or to the left: that's where they come from.
+        let space = b.tabs.space();
+        let before = b.ui.listed.replace(space);
+        let come = if before == space { "new" } else if spaces::is_after(b, space, before) { "from-right" } else { "from-left" };
         let (mut old, mut rows) = (std::mem::take(&mut b.ui.rows), Vec::<Row>::with_capacity(ids.len()));
         for r in if again { std::mem::take(&mut old) } else { Vec::new() } {
             unsafe { gtk_list_box_remove(b.ui.list, r.root) };
@@ -570,7 +585,7 @@ pub fn sync_tabs(b: &mut Browser) {
                         gtk_list_box_insert(b.ui.list, r.root, at);
                         gtk_revealer_set_reveal_child(r.fold, 1);
                     }
-                    set_class(r.root, "new", !kept.contains(&id));
+                    set_class(r.root, come, !kept.contains(&id));
                     r
                 }
             };
@@ -667,6 +682,7 @@ fn tab_menu(b: &mut Browser, id: TabId) {
                     others.into_iter().for_each(|o| actions::close_tab(b, o));
                 }),
             ],
+            spaces::elsewhere(b, id).into_iter().map(|(to, words)| gtk::item(words, move |b| spaces::send(b, id, to))).collect(),
         ],
     );
 }
@@ -678,12 +694,6 @@ fn key_pressed(b: &mut Browser) {
         return logins::fill(b, 0);
     }
     gtk::menu(b.ui.key, vec![all.iter().enumerate().map(|(i, l)| gtk::item(logins::words(l), move |b| logins::fill(b, i))).collect()]);
-}
-
-fn space_menu(b: &mut Browser) {
-    let (there, more): (Vec<_>, Vec<_>) = spaces::menu(b).into_iter().partition(|s| s.here.is_some());
-    let items = |all: Vec<spaces::Choice>| all.into_iter().map(|s| gtk::Item { ticked: s.here, ..gtk::item(s.words, move |b| spaces::chosen(b, s.n)) }).collect();
-    gtk::menu(b.ui.space, vec![items(there), items(more)]);
 }
 
 fn shield_menu(b: &mut Browser) {
@@ -729,11 +739,10 @@ pub fn update_chrome(b: &Browser) {
         set_icon(ui.reload_icon, if loading { "process-stop" } else { "view-refresh" });
         set_class(ui.reload, "stops", loading);
         gtk_widget_set_tooltip_text(ui.reload, if loading { c"Stop".as_ptr() } else { c"Reload (Ctrl+R)".as_ptr() });
-        let space = spaces::label(b);
-        show(ui.space_icon, space.is_none());
-        show(ui.space_name, space.is_some());
-        set_class(ui.space, "named", space.is_some());
-        gtk_label_set_text(ui.space_name, c(&space.unwrap_or_default()).as_ptr());
+        let private = b.tabs.is_private();
+        show(ui.close_private, private);
+        gtk::set_text(ui.new_tab_text, if private { "New Private Tab" } else { "New Tab" });
+        switcher::update(b);
         let title = b.tabs.active_tab().map_or("Volant".into(), tab_title);
         gtk_window_set_title(ui.window, c(&title).as_ptr());
     }

@@ -37,7 +37,10 @@ pub fn start(b: &mut Browser) {
             when_changed(look, what, repaint);
         }
         // (The desktop's own setting, while it's running.)
-        when_changed(gtk_settings_get_default(), "gtk-enable-animations", |b| set_class(b.window, "lively", lively(b)));
+        when_changed(gtk_settings_get_default(), "gtk-enable-animations", |b| {
+            set_class(b.window, "lively", lively(b));
+            crate::shared::flights::look(b);
+        });
     }
     // What the desktop says first.
     let on = std::mem::replace(&mut b.settings.motion, true);
@@ -79,7 +82,7 @@ pub fn lively(b: &Browser) -> bool {
 }
 
 /// Things move into place, or are just there: GTK's own, and Volant's.
-pub fn apply_motion(b: &Browser) {
+pub fn apply_motion(b: &mut Browser) {
     unsafe {
         let all = gtk_settings_get_default();
         if b.settings.motion {
@@ -89,13 +92,14 @@ pub fn apply_motion(b: &Browser) {
         }
     }
     set_class(b.window, "lively", lively(b));
+    crate::shared::flights::look(b);
 }
 
 /// Works out the look and repaints everything in it.
 pub fn refresh(b: &mut Browser) {
     let private = b.tabs.is_private();
     PRIVATE.with(|p| p.set(private));
-    let css = if private { PRIVATE_COLORS.to_string() + CSS } else { CSS.to_string() } + &tile_css();
+    let css = if private { PRIVATE_COLORS } else { "@define-color raised shade(@view_bg_color, 2.6);" }.to_string() + CSS + &tile_css();
     unsafe {
         gtk_css_provider_load_from_data(PROVIDER.with(|p| p.get()), c(&css).as_ptr(), -1);
         // Whatever the desktop says (0), light (1) or dark (4). Pages follow it too.
@@ -115,7 +119,6 @@ fn repaint(b: &mut Browser) {
     for w in b.webs.values() {
         web::paint_background(b, w.view.ptr());
     }
-    super::jet::woke(b);
 }
 
 /// The colours of the letter tiles, which are the same in light and dark.
@@ -134,6 +137,7 @@ const PRIVATE_COLORS: &str = "
 @define-color sidebar_bg_color #2a2440;
 @define-color popover_bg_color #3a3357;
 @define-color dialog_bg_color #352e50;
+@define-color raised #5b4f8a;
 ";
 
 /// (GTK gives an overlay's children classes like "top" and "left": not names for ours.)
@@ -151,6 +155,15 @@ const CSS: &str = "
 .volant .address button.go { min-height: 36px; padding: 0 4px 0 10px; border-radius: 9px; font-weight: normal; background: none; }
 .volant .address button.go.dim label, .volant .address button.off { opacity: .55; }
 .volant .address button.on { color: @accent_color; }
+.volant .switcher { margin: 0 8px 6px 8px; }
+.volant .switcher .track { background-color: alpha(currentColor, .08); border-radius: 9px; min-height: 30px; padding: 2px; }
+.volant .switcher .plate { background-color: @raised; border-radius: 7px; }
+.volant .switcher button.place { font-weight: 500; font-size: .92em; min-height: 26px; min-width: 0; padding: 0; margin: 2px 0; border-radius: 7px; background: none; }
+.volant .switcher button.place label, .volant .switcher button.place image { opacity: .65; }
+.volant .switcher button.place:hover label, .volant .switcher button.place:hover image, .volant .switcher button.place.on label, .volant .switcher button.place.on image { opacity: 1; }
+.volant .switcher .dot { background-color: @accent_color; border-radius: 3px; min-width: 6px; min-height: 6px; }
+.volant .switcher button.plus { min-width: 30px; min-height: 30px; padding: 0; }
+.volant .switcher entry { min-height: 30px; padding: 0 10px; border-radius: 9px; }
 .volant .newtabline { margin: 0 8px 4px 8px; }
 .volant .newtabline button { font-weight: normal; padding: 0 10px; min-height: 34px; }
 .volant .newtabline button.named { background-color: alpha(currentColor, .08); font-size: .9em; min-height: 26px; }
@@ -221,6 +234,8 @@ const CSS: &str = "
 @keyframes appear-too { from { opacity: 0; } }
 @keyframes drop-in { from { opacity: 0; transform: translateY(-10px); } }
 @keyframes slide-in { from { opacity: 0; transform: translateX(-14px); } }
+@keyframes from-right { from { opacity: 0; transform: translateX(36px); } }
+@keyframes from-left { from { opacity: 0; transform: translateX(-36px); } }
 @keyframes go { to { opacity: 0; } }
 @keyframes turn { from { transform: rotate(-90deg); } }
 @keyframes turn-too { from { transform: rotate(-90deg); } }
@@ -228,6 +243,9 @@ const CSS: &str = "
 .lively .opens.scrim { animation: appear 160ms ease-out; }
 .lively .goes { animation: go 120ms ease-in forwards; }
 .lively .tabs > row.new { animation: slide-in 180ms ease-out; }
+.lively .tabs > row.from-right { animation: from-right 220ms ease-out; }
+.lively .tabs > row.from-left { animation: from-left 220ms ease-out; }
+.lively .switcher .place label, .lively .switcher .place image { transition: opacity 130ms ease-out; }
 .lively .tabs > row { transition: background-color 130ms ease-out; }
 .lively .tabs > row button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
 .lively .address button.go.one label { animation: appear 180ms ease-out; }

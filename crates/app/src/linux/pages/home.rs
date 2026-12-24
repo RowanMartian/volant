@@ -3,7 +3,6 @@
 use super::{News, Page};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, add, clamp, class, column, icon, icon_button, label, on_press, row, set_text, show, tip, when, word_button, words, CENTER, END, START};
-use crate::os::jet::Sky as Air;
 use crate::os::{actions, after, theme, ui, with, Browser};
 use crate::shared::pages::handle;
 use crate::shared::{favicons, spaces, weather};
@@ -22,8 +21,6 @@ const TILE: c_int = 48;
 
 struct Home {
     root: P,
-    /// Where the jet hangs.
-    air: Rc<Air>,
     /// It shows less: nothing that says whose it is.
     private: bool,
     field: P,
@@ -58,12 +55,8 @@ impl Page for Rc<Home> {
         self.focus();
         true
     }
-    fn sky(&self) -> Option<Rc<Air>> {
-        Some(self.air.clone())
-    }
     fn hear(&self, b: &Browser, news: &News) {
         match news {
-            News::Motion => self.air.settle(b),
             News::Favorites(why) => {
                 set_text(self.add_error, why);
                 show(self.add_error, !why.is_empty());
@@ -315,7 +308,6 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         gtk_widget_set_halign(mark, CENTER);
         gtk_widget_set_margin_bottom(mark, 30);
         class(mark, "come");
-        let air = Air::perch(b, root);
         let field = gtk_entry_new();
         gtk_entry_set_placeholder_text(field, c(&format!("Search {} or enter an address", search::engine(&b.settings.engine).name)).as_ptr());
         gtk_entry_set_icon_from_icon_name(field, 0, c"system-search-symbolic".as_ptr());
@@ -336,7 +328,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         let search = clamp(field, 560);
         class(search, "come second");
         class(sites, "come third");
-        add(col, &[air.area, mark, search]);
+        add(col, &[mark, search]);
         if private {
             let said = words("These tabs keep no history, and their cookies and site data go when the last one closes. Downloads and favourites stay. Your network and the sites you visit can still see you.", "dim-label");
             gtk_label_set_justify(said, 2);
@@ -447,7 +439,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         show(edit, !private);
         show(sites, !private);
 
-        let home = Rc::new(Home { root, air, private, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
+        let home = Rc::new(Home { root, private, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
         *me.borrow_mut() = Rc::downgrade(&home);
         // It lives as long as its widgets.
         let kept = home.clone();

@@ -70,9 +70,9 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 
   <h2>MOTION</h2>
   <div class="group">
-    <div class="row"><div class="tx"><b>Jet on the new tab page</b><small>It hangs above the search field, and comes to rest when you're away</small></div>
+    <div class="row"><div class="tx"><b>Jet over the new tab page</b><small>It flies past now and then, every 15 to 60 seconds, each time another way</small></div>
       <label class="switch"><input type="checkbox" id="jet"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet takes off over the page while your results load</small></div>
+    <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet streaks across while your results load</small></div>
       <label class="switch"><input type="checkbox" id="flyby"><i></i></label></div>
     <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, all of this keeps still.</small></div>
       <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
@@ -206,7 +206,7 @@ $('#space-list').onclick = (e) => {
 $('#space-add').onsubmit = (e) => {
   e.preventDefault();
   const name = $('#space-name').value.trim();
-  if (name) { volant.send('spaceAdd', name); $('#space-name').value = ''; toast('Space added. Switch beside New Tab.'); }
+  if (name) { volant.send('spaceAdd', name); $('#space-name').value = ''; toast('Space added. It’s in the row above your tabs.'); }
 };
 renderSpaces();
 if (location.hash === '#spaces') $('#spaces').scrollIntoView();

@@ -3,8 +3,8 @@
 
 use super::command::{self, Mode};
 use super::views::{Click, Kind};
-use super::{anim, find, jet, ns, theme, ui, web, with, Browser};
-use crate::shared::{instant, logins, sleep, spaces};
+use super::{anim, find, jet, ns, switcher, theme, ui, web, with, Browser};
+use crate::shared::{flights, instant, logins, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -13,7 +13,7 @@ use objc2_app_kit::{NSMenu, NSMenuItem, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSURL};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use volant_core::store::Session;
-use volant_core::tabs::TabId;
+use volant_core::tabs::{SpaceId, TabId, PRIVATE};
 
 pub const NEWTAB: &str = "volant://newtab";
 
@@ -71,8 +71,9 @@ fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
             }
         }
         (Kind::Key, _) => super::later(use_key),
-        // A menu runs a loop of its own, so not while the state is in use.
-        (Kind::Space, _) => super::later(show_space_menu),
+        (Kind::Space, Click::Primary) => spaces::go(b, data as SpaceId),
+        (Kind::AddSpace, _) => switcher::name(b, None),
+        (Kind::ClosePrivate, _) => spaces::close_private(b),
         (Kind::Cover, _) => sleep::uncover(b),
         (Kind::FindPrev, _) => find::step(b, true),
         (Kind::FindNext, _) => find::step(b, false),
@@ -103,7 +104,14 @@ pub fn tab_menu(id: TabId) -> Option<Retained<NSMenu>> {
             }
             let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(title), Some(sel!(tabMenu:)), &ns("")) };
             unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag((id * 8 + op) as isize);
+            item.setTag((id * 32 + op) as isize);
+            menu.addItem(&item);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(b.mtm));
+        for (i, (_, words)) in spaces::elsewhere(b, id).into_iter().enumerate() {
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&words), Some(sel!(tabMenu:)), &ns("")) };
+            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
+            item.setTag((id * 32 + 8 + i as u64) as isize);
             menu.addItem(&item);
         }
         Some(menu)
@@ -152,21 +160,34 @@ fn pop_up(menu: &NSMenu, under: &objc2_app_kit::NSView) {
     menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(under));
 }
 
-/// The menu of spaces, under its button beside New Tab.
-fn show_space_menu() {
-    let made = super::try_with(|b| {
+/// Right-click on one of the switcher's places.
+pub fn space_menu(space: u64) -> Option<Retained<NSMenu>> {
+    super::try_with(|b| {
         let menu = NSMenu::new(b.mtm);
-        for spaces::Choice { words, n, here } in spaces::menu(b) {
-            let title = if here == Some(true) { format!("{words}  ✓") } else { words };
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&title), Some(sel!(spaceMenu:)), &ns("")) };
+        let open = b.tabs.list.iter().any(|t| t.space == PRIVATE);
+        let items: &[(&str, u64)] = match space as SpaceId {
+            PRIVATE if open => &[("New Private Tab", 0), ("Close Private Tabs", 1)],
+            PRIVATE => &[("New Private Tab", 0)],
+            0 => &[("Rename…", 2)],
+            _ => &[("Rename…", 2), ("Delete…", 3)],
+        };
+        for (title, op) in items {
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(title), Some(sel!(spaceMenu:)), &ns("")) };
             unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag(n as isize);
+            item.setTag((space * 8 + op) as isize);
             menu.addItem(&item);
         }
-        (menu, b.ui.space.clone())
-    });
-    if let Some((menu, under)) = made {
-        pop_up(&menu, &under);
+        menu
+    })
+}
+
+pub fn space_menu_action(b: &mut Browser, tag: isize) {
+    let (id, op) = ((tag as u64 / 8) as SpaceId, tag as u64 % 8);
+    match op {
+        0 => spaces::private(b),
+        1 => spaces::close_private(b),
+        2 => switcher::name(b, Some(id)),
+        _ => spaces::ask_remove(b, id),
     }
 }
 
@@ -178,7 +199,7 @@ pub fn shield_menu_action(b: &mut Browser, tag: isize) {
 }
 
 pub fn tab_menu_action(b: &mut Browser, tag: isize) {
-    let (id, op) = ((tag as u64) / 8, (tag as u64) % 8);
+    let (id, op) = ((tag as u64) / 32, (tag as u64) % 32);
     match op {
         0 => toggle_pin(b, id),
         1 => sleep::duplicate(b, id),
@@ -192,6 +213,11 @@ pub fn tab_menu_action(b: &mut Browser, tag: isize) {
         4 => {
             if let Some(url) = b.tabs.get(id).map(|t| t.url.clone()) {
                 super::system::copy_text(b, &url);
+            }
+        }
+        i @ 8.. => {
+            if let Some((to, _)) = spaces::elsewhere(b, id).get(i as usize - 8) {
+                spaces::send(b, id, *to);
             }
         }
         _ => {}
@@ -267,6 +293,7 @@ pub fn select(b: &mut Browser, id: TabId) {
     if b.tabs.get(id).is_none() {
         return;
     }
+    let changes = b.tabs.active != Some(id);
     if let Some(prev) = b.tabs.active.filter(|&p| p != id) {
         if let Some(w) = b.webs.get(&prev) {
             w.web.removeFromSuperview();
@@ -276,6 +303,9 @@ pub fn select(b: &mut Browser, id: TabId) {
     let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
     let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return };
     b.tabs.select(id, super::now());
+    if changes {
+        flights::front_changed(b);
+    }
     theme::follow(b);
     web.setFrame(b.ui.content.bounds());
     b.ui.content.addSubview(&web);
@@ -299,7 +329,6 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
     let was_front = b.tabs.active == Some(id);
     sleep::closing(b, id);
     web::release(b, id);
-    jet::closed(b, id);
     let next = b.tabs.close(id);
     match next {
         // Closing a background tab leaves the front one exactly as it is.
@@ -365,6 +394,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
     b.window.makeFirstResponder(Some(&web));
     ui::update_row(b, id);
     ui::update_chrome(b);
+    flights::look(b);
 }
 
 /// Is this tab showing Reader mode?

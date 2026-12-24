@@ -57,13 +57,18 @@ pub fn follow(b: &mut Browser) {
     // The system's own parts, and pages, are dark along with it.
     let dark = if b.tabs.is_private() { NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) } else { None };
     b.window.setAppearance(dark.as_deref());
+    let was = current();
     refresh(b);
+    // The one colour turns into the other.
+    super::anim::refill(&b.ui.root, &cg(was.side));
+    super::anim::refill(&b.ui.content, &cg(was.content));
+    super::switcher::refill(b, was.fill);
 }
 
 /// Things move into place, or are just there.
-pub fn apply_motion(b: &Browser) {
+pub fn apply_motion(b: &mut Browser) {
     super::anim::refresh(b);
-    super::jet::settle(b);
+    crate::shared::flights::look(b);
 }
 
 /// Recomputes the theme from the current appearance and repaints everything.
@@ -71,5 +76,4 @@ pub fn refresh(b: &mut Browser) {
     let t = if b.tabs.is_private() { PRIVATE } else if is_dark(b.mtm) { DARK } else { LIGHT };
     CURRENT.with(|c| c.set(t));
     ui::repaint(b);
-    super::jet::settle(b);
 }

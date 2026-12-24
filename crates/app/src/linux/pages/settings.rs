@@ -182,8 +182,8 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let motion = group("Motion");
     unsafe { adw_preferences_group_set_description(motion, c"When the desktop is set to reduce animation, all of it keeps still.".as_ptr()) };
     add_rows(motion, &[
-        toggle("Jet on the New Tab Page", "It hangs above the search field, and comes to rest when you’re away", "jet", s.jet),
-        toggle("Fly-By When You Search", "The jet takes off over the page while your results load", "flyby", s.flyby),
+        toggle("Jet Over the New Tab Page", "It flies past now and then, every 15 to 60 seconds, each time another way", "jet", s.jet),
+        toggle("Fly-By When You Search", "The jet streaks across while your results load", "flyby", s.flyby),
         toggle("Animate the Window", "Tabs, panels and buttons move into place", "motion", s.motion),
     ]);
 
@@ -232,7 +232,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         if !name.is_empty() {
             gtk::set_entry(new_space, "");
             handle(b, None, "spaceAdd", &name);
-            toast(b, "Space added. Switch beside New Tab.");
+            toast(b, "Space added. It’s in the row above your tabs.");
         }
     });
     add_rows(spaces, &[new_space]);

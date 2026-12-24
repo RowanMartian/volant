@@ -261,6 +261,7 @@ extern "C" {
     pub fn gtk_widget_get_height(w: P) -> c_int;
     pub fn gtk_widget_compute_bounds(w: P, of: P, out: *mut [f32; 4]) -> c_int;
     pub fn gtk_widget_grab_focus(w: P) -> c_int;
+    pub fn gtk_widget_has_focus(w: P) -> c_int;
     pub fn gtk_widget_is_ancestor(w: P, ancestor: P) -> c_int;
     pub fn gtk_widget_queue_draw(w: P);
     pub fn gtk_widget_add_controller(w: P, c: P);
@@ -278,11 +279,7 @@ extern "C" {
     pub fn gtk_css_provider_load_from_data(p: P, css: Str, len: isize);
     pub fn gtk_settings_get_default() -> P;
     pub fn gtk_settings_reset_property(s: P, name: Str);
-    pub fn gtk_event_controller_motion_new() -> P;
-    pub fn gtk_event_controller_get_widget(c: P) -> P;
     pub fn gtk_widget_get_parent(w: P) -> P;
-    pub fn gtk_widget_get_root(w: P) -> P;
-    pub fn gtk_widget_set_opacity(w: P, to: c_double);
     pub fn gtk_widget_add_tick_callback(w: P, f: unsafe extern "C" fn(P, P, P) -> c_int, data: P, destroy: Option<unsafe extern "C" fn(P)>) -> c_uint;
     pub fn gtk_revealer_new() -> P;
     pub fn gtk_revealer_set_child(r: P, w: P);
@@ -292,6 +289,9 @@ extern "C" {
     pub fn gtk_event_controller_set_propagation_phase(c: P, phase: c_int);
     pub fn gtk_event_controller_get_current_event_state(c: P) -> c_uint;
     pub fn gtk_event_controller_scroll_new(flags: c_uint) -> P;
+    pub fn gtk_event_controller_scroll_get_unit(c: P) -> c_int;
+    pub fn gtk_event_controller_focus_new() -> P;
+    pub fn gtk_editable_get_delegate(e: P) -> P;
     pub fn gtk_gesture_click_new() -> P;
     pub fn gtk_gesture_single_set_button(g: P, button: c_uint);
     pub fn gtk_gesture_single_get_current_button(g: P) -> c_uint;

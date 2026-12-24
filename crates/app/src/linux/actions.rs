@@ -4,7 +4,7 @@
 use super::ffi::*;
 use super::{command, find, pages, system, theme, ui, web, with, Browser};
 use crate::shared::pages::{reader_page, stand_in};
-use crate::shared::{instant, sleep, spaces};
+use crate::shared::{flights, instant, sleep, spaces};
 use volant_core::store::Session;
 use volant_core::tabs::TabId;
 
@@ -77,13 +77,15 @@ pub fn select(b: &mut Browser, id: TabId) {
         return;
     }
     let woken = if b.webs.contains_key(&id) { None } else { sleep::wake(b, id) };
-    if b.tabs.active != Some(id) {
+    let changes = b.tabs.active != Some(id);
+    if changes {
         find::close(b);
-    }
-    if b.tabs.active != Some(id) {
         super::jet::front_changed(b);
     }
     b.tabs.select(id, super::now());
+    if changes {
+        flights::front_changed(b);
+    }
     theme::follow(b);
     pages::open(b, id);
     ui::bring(b);
@@ -150,7 +152,6 @@ pub fn navigate(b: &mut Browser, url: &str) {
         open_tab(b, url, true);
         return;
     };
-    super::jet::leave(b);
     if instant::take(b, url) {
         return;
     }
@@ -166,6 +167,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
     ui::focus_page(b);
     ui::update_row(b, id);
     ui::update_chrome(b);
+    flights::look(b);
 }
 
 /// Is this tab showing Reader mode?
