@@ -1,21 +1,19 @@
 //! The window: a sidebar with the address, tabs and buttons, and the page
-//! beside it. The same layout as on the Mac, made of GTK widgets.
+//! beside it. The same layout as on the Mac, made of GNOME's own widgets.
 
 use super::command::{self, Mode};
 use super::ffi::*;
-use super::icons::{self, Icon};
-use super::{actions, blocking, later, system, web, with, Browser};
-use crate::shared::palette::{tile, TILE_COLORS};
-use crate::shared::{logins, sleep, spaces};
+use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_changed, when_clicked, CENTER, START};
+use super::{actions, blocking, find, help, later, system, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
+use crate::shared::{import, logins, palette::tile, sleep, spaces};
 use std::ffi::{c_double, c_int};
 use volant_core::omnibox;
 use volant_core::tabs::{Kept, TabId};
 
-const SIDEBAR_W: i32 = 252;
-const START: c_int = 1;
+const SIDEBAR_W: c_double = 260.0;
 
-pub struct Row {
+struct Row {
     id: TabId,
     root: P,
     icon: SiteIcon,
@@ -25,11 +23,16 @@ pub struct Row {
 
 pub struct Ui {
     window: P,
-    /// Everything, with the command bar over it.
+    /// What's said for a moment shows over everything.
+    pub toasts: P,
+    /// Everything else, with the command bar over it.
     pub root: P,
-    sidebar: P,
-    /// The row across the top while the sidebar is hidden.
+    /// The sidebar beside the page, or over it in a narrow window.
+    split: P,
+    /// The bar across the top while the sidebar is hidden.
     strip: P,
+    /// The window's buttons in the sidebar. (In a narrow window the strip has them.)
+    controls: [P; 2],
     /// The page's place, with the find bar and questions over it.
     pub stage: P,
     pub stack: P,
@@ -55,6 +58,7 @@ pub struct Ui {
     scroll: P,
     list: P,
     rows: Vec<Row>,
+    menu: P,
     downloads: P,
     downloads_text: P,
     question: P,
@@ -72,103 +76,6 @@ struct Question {
     then: Box<dyn FnOnce(&mut Browser, usize)>,
 }
 
-/// What a button in the window does.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum Do {
-    Back,
-    Forward,
-    Reload,
-    Address,
-    Shield,
-    Reader,
-    NewTab,
-    Space,
-    Settings,
-    Sidebar,
-    Downloads,
-    Key,
-}
-const DOS: [Do; 12] =
-    [Do::Back, Do::Forward, Do::Reload, Do::Address, Do::Shield, Do::Reader, Do::NewTab, Do::Space, Do::Settings, Do::Sidebar, Do::Downloads, Do::Key];
-
-unsafe extern "C" fn clicked(_: P, data: P) {
-    let what = DOS[data as usize];
-    with(move |b| match what {
-        Do::Back => actions::back(b),
-        Do::Forward => actions::forward(b),
-        Do::Reload => actions::reload_or_stop(b),
-        Do::Address => {
-            let url = actions::current_url(b);
-            command::open(b, Mode::Current, &url);
-        }
-        Do::Shield if b.settings.ublock => blocking::toggle_site(b),
-        Do::Shield => actions::open_or_switch(b, "volant://blocker"),
-        Do::Reader => actions::toggle_reader(b),
-        Do::NewTab => actions::new_tab(b),
-        Do::Space => {
-            let items = spaces::menu(b);
-            let items: Vec<(&str, u64)> = items.iter().map(|(s, n)| (s.as_str(), *n)).collect();
-            menu(b.ui.space, &items, space_chosen, 0);
-        }
-        Do::Settings => actions::open_or_switch(b, "volant://settings"),
-        Do::Sidebar => actions::toggle_sidebar(b),
-        Do::Downloads => actions::reveal_download(b),
-        Do::Key => {
-            let all = logins::choices(b);
-            if all.len() == 1 {
-                return logins::fill(b, 0);
-            }
-            let words: Vec<String> = all.iter().map(logins::words).collect();
-            let items: Vec<(&str, u64)> = words.iter().enumerate().map(|(i, w)| (w.as_str(), i as u64)).collect();
-            menu(b.ui.key, &items, login_chosen, 0);
-        }
-    });
-}
-
-pub fn class(w: P, name: &str) {
-    unsafe { gtk_widget_add_css_class(w, c(name).as_ptr()) };
-}
-
-fn set_class(w: P, name: &str, on: bool) {
-    unsafe { if on { gtk_widget_add_css_class(w, c(name).as_ptr()) } else { gtk_widget_remove_css_class(w, c(name).as_ptr()) } }
-}
-
-pub fn show(w: P, on: bool) {
-    unsafe { gtk_widget_set_visible(w, on as c_int) };
-}
-
-/// A button holding `child`. It doesn't take the focus from the page when clicked.
-fn button(child: P, tip: &str) -> P {
-    unsafe {
-        let b = gtk_button_new();
-        gtk_button_set_child(b, child);
-        gtk_widget_set_focus_on_click(b, 0);
-        gtk_widget_set_valign(b, icons::CENTER);
-        if !tip.is_empty() {
-            gtk_widget_set_tooltip_text(b, c(tip).as_ptr());
-        }
-        b
-    }
-}
-
-pub fn icon_button(icon: P, tip: &str) -> P {
-    let b = button(icon, tip);
-    class(b, "icon");
-    b
-}
-
-/// A line of text that ends in … where it doesn't fit.
-pub fn label(t: &str) -> P {
-    unsafe {
-        let l = gtk_label_new(c(t).as_ptr());
-        gtk_label_set_ellipsize(l, 3);
-        gtk_label_set_xalign(l, 0.0);
-        gtk_widget_set_hexpand(l, 1);
-        l
-    }
-}
-
 /// A site's icon, or a coloured tile with its first letter.
 pub struct SiteIcon {
     pub root: P,
@@ -177,10 +84,10 @@ pub struct SiteIcon {
 }
 
 impl SiteIcon {
-    pub fn new(px: i32) -> Self {
+    pub fn new(px: c_int) -> Self {
         unsafe {
             let root = gtk_overlay_new();
-            gtk_widget_set_valign(root, icons::CENTER);
+            gtk_widget_set_valign(root, CENTER);
             let image = gtk_image_new();
             gtk_image_set_pixel_size(image, px);
             let letter = gtk_label_new(c"".as_ptr());
@@ -194,197 +101,232 @@ impl SiteIcon {
     pub fn set(&self, b: &Browser, url: &str) {
         let host = omnibox::host(url);
         let icon = if omnibox::is_internal(url) { app_icon() } else { b.icons.get(host).map(|i| i.0) };
-        unsafe {
-            gtk_image_set_from_paintable(self.image, icon.unwrap_or(NULL));
-            show(self.letter, icon.is_none());
-            if icon.is_none() {
-                let ch = host.chars().find(|c| c.is_alphanumeric()).map_or("•".into(), |c| c.to_uppercase().to_string());
-                gtk_label_set_text(self.letter, c(&ch).as_ptr());
-                // One class per tile colour (see `tile_css`).
-                for i in 0..8 {
-                    set_class(self.letter, &format!("tile{i}"), i == tile(host));
-                }
+        if icon.is_none() {
+            web::look_for_icon(b, url);
+        }
+        self.put(host, icon);
+    }
+
+    /// Shows `picture`, or a letter if there's none.
+    pub fn put(&self, host: &str, picture: Option<P>) {
+        unsafe { gtk_image_set_from_paintable(self.image, picture.unwrap_or(NULL)) };
+        show(self.letter, picture.is_none());
+        if picture.is_none() {
+            let ch = host.chars().find(|c| c.is_alphanumeric()).map_or("•".into(), |c| c.to_uppercase().to_string());
+            gtk::set_text(self.letter, &ch);
+            // One class per tile colour (see `theme`).
+            for i in 0..8 {
+                set_class(self.letter, &format!("tile{i}"), i == tile(host));
             }
         }
     }
-}
 
-/// The colours of the letter tiles, which are the same in light and dark.
-fn tile_css() -> String {
-    TILE_COLORS.iter().enumerate().map(|(i, c)| format!("window.volant .letter.tile{i} {{ background-color: #{c:06x}; }}\n")).collect()
-}
-
-fn app_icon() -> Option<P> {
-    thread_local!(static ICON: Option<Obj> = unsafe {
-        let png = include_bytes!("../../../../assets/icon-64.png");
-        let bytes = g_bytes_new(png.as_ptr(), png.len());
-        let t = gdk_texture_new_from_bytes(bytes, std::ptr::null_mut());
-        g_bytes_unref(bytes);
-        Obj::take(t)
-    });
-    ICON.with(|i| i.as_ref().map(|i| i.0))
-}
-
-/// The window's own buttons, wherever the desktop puts them.
-fn window_controls(row: P) {
-    unsafe {
-        gtk_box_append(row, gtk_window_controls_new(0));
-        gtk_box_append(row, gtk_window_controls_new(1));
+    pub fn size(&self, px: c_int) {
+        unsafe { gtk_image_set_pixel_size(self.image, px) };
     }
 }
 
+/// A picture out of a file's bytes.
+pub fn picture(png: &[u8]) -> Option<Obj> {
+    unsafe {
+        let mut err = std::ptr::null_mut();
+        let bytes = g_bytes_new(png.as_ptr(), png.len());
+        let t = Obj::take(gdk_texture_new_from_bytes(bytes, &mut err));
+        g_bytes_unref(bytes);
+        if t.is_none() {
+            take_error(err);
+        }
+        t
+    }
+}
+
+fn app_icon() -> Option<P> {
+    thread_local!(static ICON: Option<Obj> = picture(include_bytes!("../../../../assets/icon-64.png")));
+    ICON.with(|i| i.as_ref().map(|i| i.0))
+}
+
+/// The menu every GNOME app has. Everything in it has a key too (see `keys`).
+fn main_menu(app: P) -> P {
+    let on = |name: &str, f: fn(&mut Browser)| gtk::action(app, name, f);
+    on("new-tab", actions::new_tab);
+    on("private", spaces::private);
+    on("reopen", actions::reopen_closed);
+    on("bookmark", import::toggle);
+    on("bookmarks", |b| actions::open_or_switch(b, "volant://bookmarks"));
+    on("history", |b| actions::open_or_switch(b, "volant://history"));
+    on("passwords", |b| actions::open_or_switch(b, "volant://passwords"));
+    on("find", find::open);
+    on("print", actions::print);
+    on("reader", actions::toggle_reader);
+    on("zoom-in", |b| actions::zoom(b, 1));
+    on("zoom-out", |b| actions::zoom(b, -1));
+    on("zoom-normal", |b| actions::zoom(b, 0));
+    on("settings", |b| actions::open_or_switch(b, "volant://settings"));
+    on("shortcuts", help::shortcuts);
+    on("about", help::about);
+    gtk::menu_model(&[
+        &[("New _Tab", "app.new-tab", "<Control>t"), ("New _Private Tab", "app.private", "<Control><Shift>n"), ("_Reopen Closed Tab", "app.reopen", "<Control><Shift>t")],
+        &[("_Bookmark This Page", "app.bookmark", "<Control><Shift>d"), ("B_ookmarks", "app.bookmarks", "<Control><Shift>o"), ("_History", "app.history", "<Control>h"), ("Pass_words", "app.passwords", "")],
+        &[("_Find on Page…", "app.find", "<Control>f"), ("Show R_eader", "app.reader", "<Control><Alt>r"), ("_Print…", "app.print", "<Control>p")],
+        &[("Zoom _In", "app.zoom-in", "<Control>plus"), ("Zoom Ou_t", "app.zoom-out", "<Control>minus"), ("_Normal Size", "app.zoom-normal", "<Control>0")],
+        &[("_Settings", "app.settings", "<Control>comma"), ("_Keyboard Shortcuts", "app.shortcuts", "<Control>question"), ("_About Volant", "app.about", "")],
+    ])
+}
+
 impl Ui {
-    pub fn build(window: P) -> Self {
+    pub fn build(app: P, window: P) -> Self {
         unsafe {
-            let p = gtk_css_provider_new();
-            gtk_css_provider_load_from_data(p, c(&tile_css()).as_ptr(), -1);
-            gtk_style_context_add_provider_for_display(gdk_display_get_default(), p, 701);
             class(window, "volant");
             gtk_window_set_title(window, c"Volant".as_ptr());
             gtk_window_set_icon_name(window, c(super::APP_ID).as_ptr());
             gtk_window_set_default_size(window, 1320, 860);
-            // No title bar: the sidebar's top row does its work.
-            let none = gtk_box_new(0, 0);
-            show(none, false);
-            gtk_window_set_titlebar(window, none);
-            let hook = |w: P, what: Do| {
-                on(w, "clicked", clicked as *const (), what as u64);
+            gtk_widget_set_size_request(window, 360, 300);
+            let hook = |w: P, f: fn(&mut Browser)| {
+                when(w, "clicked", f);
                 w
             };
 
+            let toasts = adw_toast_overlay_new();
+            adw_application_window_set_content(window, toasts);
             let root = gtk_overlay_new();
-            let across = gtk_box_new(0, 0);
-            gtk_overlay_set_child(root, across);
-            gtk_window_set_child(window, root);
+            adw_toast_overlay_set_child(toasts, root);
+            let split = adw_overlay_split_view_new();
+            adw_overlay_split_view_set_min_sidebar_width(split, SIDEBAR_W);
+            adw_overlay_split_view_set_max_sidebar_width(split, SIDEBAR_W);
+            adw_overlay_split_view_set_pin_sidebar(split, 1);
+            gtk_overlay_set_child(root, split);
+            // In a narrow window the sidebar slides over the page.
+            let narrow = adw_breakpoint_new(adw_breakpoint_condition_parse(c"max-width: 800sp".as_ptr()));
+            when(narrow, "apply", |b| narrowed(b, true));
+            when(narrow, "unapply", |b| narrowed(b, false));
+            adw_application_window_add_breakpoint(window, narrow);
+            when_changed(split, "show-sidebar", sidebar_moved);
 
-            let sidebar = gtk_box_new(1, 0);
-            class(sidebar, "side");
-            // As wide as it is, whatever the labels in it would like.
-            gtk_widget_set_hexpand(sidebar, 0);
-            gtk_widget_set_size_request(sidebar, SIDEBAR_W, -1);
-            gtk_box_append(across, sidebar);
-
-            // The top row moves the window, like a title bar.
-            let handle = gtk_window_handle_new();
-            let top = gtk_box_new(0, 2);
-            class(top, "toprow");
-            window_controls(top);
-            let gap = gtk_box_new(0, 0);
-            gtk_widget_set_hexpand(gap, 1);
-            gtk_box_append(top, gap);
-            let back = hook(icon_button(icons::new(Icon::Back, 16), "Back (Alt+Left)"), Do::Back);
-            let forward = hook(icon_button(icons::new(Icon::Forward, 16), "Forward (Alt+Right)"), Do::Forward);
-            let reload_icon = icons::new(Icon::Reload, 15);
-            let reload = hook(icon_button(reload_icon, "Reload (Ctrl+R)"), Do::Reload);
-            for w in [back, forward, reload] {
-                gtk_box_append(top, w);
+            // ---- the sidebar
+            let side = adw_toolbar_view_new();
+            adw_overlay_split_view_set_sidebar(split, side);
+            let head = adw_header_bar_new();
+            adw_header_bar_set_show_title(head, 0);
+            // The window's own buttons, whichever side the desktop likes them on.
+            adw_header_bar_set_show_start_title_buttons(head, 0);
+            adw_header_bar_set_show_end_title_buttons(head, 0);
+            let controls = [0, 1].map(|side| gtk_window_controls_new(side));
+            for w in controls {
+                adw_header_bar_pack_start(head, w);
             }
-            gtk_window_handle_set_child(handle, top);
-            gtk_box_append(sidebar, handle);
+            let back = hook(icon_button(icon("go-previous", 16), "Back (Alt+Left)"), actions::back);
+            let forward = hook(icon_button(icon("go-next", 16), "Forward (Alt+Right)"), actions::forward);
+            let reload_icon = icon("view-refresh", 16);
+            let reload = hook(icon_button(reload_icon, "Reload (Ctrl+R)"), actions::reload_or_stop);
+            for w in [reload, forward, back] {
+                adw_header_bar_pack_end(head, w);
+            }
+            adw_toolbar_view_add_top_bar(side, head);
 
-            let pill = gtk_box_new(0, 0);
+            let pill = row(0);
             class(pill, "address");
-            let inner = gtk_box_new(0, 8);
-            let address_icon = icons::new(Icon::Search, 14);
+            let inner = row(9);
+            let address_icon = icon("system-search", 16);
             let address_text = label("");
             // It takes the room there is, and asks for none: the sidebar keeps its width.
             gtk_label_set_max_width_chars(address_text, 1);
-            gtk_box_append(inner, address_icon);
-            gtk_box_append(inner, address_text);
-            let address = hook(button(inner, "Search or enter an address (Ctrl+L)"), Do::Address);
-            class(address, "go");
+            add(inner, &[address_icon, address_text]);
+            let address = hook(gtk::button(inner, "Search or enter an address (Ctrl+L)"), |b| {
+                let url = actions::current_url(b);
+                command::open(b, Mode::Current, &url);
+            });
+            class(address, "flat go");
             gtk_widget_set_hexpand(address, 1);
-            let shield_icon = icons::new(Icon::ShieldOn, 16);
-            let shield = hook(icon_button(shield_icon, ""), Do::Shield);
-            on_right_click(shield, 0, shield_pressed);
-            let reader = hook(icon_button(icons::new(Icon::Reader, 14), "Show Reader (Ctrl+Alt+R)"), Do::Reader);
-            let key = hook(icon_button(icons::new(Icon::Key, 16), "Fill in your password"), Do::Key);
-            for w in [address, key, shield, reader] {
-                gtk_box_append(pill, w);
-            }
-            gtk_box_append(sidebar, pill);
+            let shield_icon = icon("security-high", 16);
+            let shield = hook(icon_button(shield_icon, ""), |b| if b.settings.ublock { blocking::toggle_site(b) } else { actions::open_or_switch(b, "volant://blocker") });
+            on_press(shield, 3, |b, _, _| shield_menu(b));
+            let reader = hook(icon_button(icon("view-dual", 16), "Show Reader (Ctrl+Alt+R)"), actions::toggle_reader);
+            let key = hook(icon_button(icon("dialog-password", 16), "Fill in your password"), key_pressed);
+            add(pill, &[address, key, shield, reader]);
 
-            let row = gtk_box_new(0, 9);
-            gtk_box_append(row, icons::new(Icon::Plus, 15));
-            gtk_box_append(row, label("New Tab"));
-            let new_tab = hook(button(row, "New Tab (Ctrl+T)"), Do::NewTab);
-            class(new_tab, "newtab");
+            let inner = row(9);
+            add(inner, &[icon("list-add", 16), label("New Tab")]);
+            let new_tab = hook(gtk::button(inner, "New Tab (Ctrl+T)"), actions::new_tab);
+            class(new_tab, "flat");
             gtk_widget_set_hexpand(new_tab, 1);
-            let inner = gtk_box_new(0, 0);
-            let (space_icon, space_name) = (icons::new(Icon::Spaces, 15), label(""));
+            let inner = row(0);
+            let (space_icon, space_name) = (icon("view-paged", 16), label(""));
             gtk_label_set_max_width_chars(space_name, 14);
             gtk_widget_set_hexpand(space_name, 0);
-            gtk_box_append(inner, space_icon);
-            gtk_box_append(inner, space_name);
-            let space = hook(button(inner, "Spaces and private tabs"), Do::Space);
-            class(space, "space");
-            let line = gtk_box_new(0, 0);
-            gtk_box_append(line, new_tab);
-            gtk_box_append(line, space);
-            gtk_box_append(sidebar, line);
+            add(inner, &[space_icon, space_name]);
+            let space = hook(gtk::button(inner, "Spaces and private tabs"), space_menu);
+            class(space, "flat");
+            let line = row(4);
+            class(line, "newtabline");
+            add(line, &[new_tab, space]);
 
             let scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(scroll, 2, 1);
             gtk_widget_set_vexpand(scroll, 1);
             let view = gtk_viewport_new(NULL, NULL);
-            let list = gtk_box_new(1, 0);
+            let list = gtk_list_box_new();
+            class(list, "navigation-sidebar tabs");
+            gtk_list_box_set_selection_mode(list, 1);
+            on(list, "row-activated", row_activated as *const (), 0);
             gtk_viewport_set_child(view, list);
             gtk_viewport_set_scroll_to_focus(view, 0);
             gtk_scrolled_window_set_child(scroll, view);
-            gtk_box_append(sidebar, scroll);
+            let col = gtk::column(0);
+            add(col, &[pill, line, scroll]);
+            adw_toolbar_view_set_content(side, col);
 
-            let footer = gtk_box_new(0, 4);
+            let footer = row(4);
             class(footer, "footer");
-            gtk_box_append(footer, hook(icon_button(icons::new(Icon::Gear, 16), "Settings (Ctrl+,)"), Do::Settings));
+            let menu = gtk_menu_button_new();
+            gtk_menu_button_set_icon_name(menu, c"open-menu-symbolic".as_ptr());
+            let model = Obj(main_menu(app));
+            gtk_menu_button_set_menu_model(menu, model.0);
+            gtk_menu_button_set_direction(menu, 0);
+            gtk_menu_button_set_primary(menu, 1);
+            class(menu, "flat");
+            tip(menu, "Main Menu (F10)");
             let downloads_text = label("");
-            let downloads = hook(button(downloads_text, "Show in folder"), Do::Downloads);
-            class(downloads, "downloads");
-            let middle = gtk_box_new(0, 0);
-            gtk_widget_set_hexpand(middle, 1);
-            gtk_box_append(middle, downloads);
+            let downloads = hook(gtk::button(downloads_text, "Show in folder"), actions::reveal_download);
+            class(downloads, "flat downloads");
             gtk_widget_set_hexpand(downloads, 1);
             show(downloads, false);
-            gtk_box_append(footer, middle);
-            gtk_box_append(footer, hook(icon_button(icons::new(Icon::Sidebar, 16), "Hide Sidebar (Ctrl+S)"), Do::Sidebar));
-            gtk_box_append(sidebar, footer);
+            let middle = gtk::spring();
+            add(middle, &[downloads]);
+            let settings = hook(icon_button(icon("emblem-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
+            let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
+            add(footer, &[settings, menu, middle, hide]);
+            adw_toolbar_view_add_bottom_bar(side, footer);
 
-            let right = gtk_box_new(1, 0);
-            gtk_widget_set_hexpand(right, 1);
-            gtk_box_append(across, right);
-            let strip = gtk_window_handle_new();
-            let bar = gtk_box_new(0, 4);
-            class(bar, "toprow");
-            gtk_widget_set_valign(bar, icons::CENTER);
-            gtk_box_append(bar, hook(icon_button(icons::new(Icon::Sidebar, 16), "Show Sidebar (Ctrl+S)"), Do::Sidebar));
-            let gap = gtk_box_new(0, 0);
-            gtk_widget_set_hexpand(gap, 1);
-            gtk_box_append(bar, gap);
-            window_controls(bar);
-            gtk_window_handle_set_child(strip, bar);
-            class(strip, "strip");
-            gtk_box_append(right, strip);
+            // ---- the page
+            let main = adw_toolbar_view_new();
+            adw_overlay_split_view_set_content(split, main);
+            let strip = adw_header_bar_new();
+            adw_header_bar_pack_start(strip, hook(icon_button(icon("sidebar-show", 16), "Show Sidebar (Ctrl+S)"), actions::toggle_sidebar));
+            show(strip, false);
+            adw_toolbar_view_add_top_bar(main, strip);
 
             let stage = gtk_overlay_new();
             class(stage, "stage");
             gtk_widget_set_overflow(stage, 1);
             gtk_widget_set_vexpand(stage, 1);
-            gtk_box_append(right, stage);
+            gtk_widget_set_hexpand(stage, 1);
+            adw_toolbar_view_set_content(main, stage);
             let stack = gtk_stack_new();
+            // A tab in the back has no say in how narrow the window can be.
+            gtk_stack_set_hhomogeneous(stack, 0);
+            gtk_stack_set_vhomogeneous(stack, 0);
             gtk_overlay_set_child(stage, stack);
             let cover = gtk_picture_new();
             gtk_picture_set_can_shrink(cover, 1);
             gtk_picture_set_content_fit(cover, 0);
             // Whatever's done to it is meant for the page: that's shown then.
-            let click = gtk_gesture_click_new();
-            gtk_gesture_single_set_button(click, 0);
-            on(click, "pressed", cover_pressed as *const (), 0);
-            gtk_widget_add_controller(cover, click);
+            on_press(cover, 0, |b, _, _| sleep::uncover(b));
             let wheel = gtk_event_controller_scroll_new(3);
             on(wheel, "scroll", cover_scrolled as *const (), 0);
             gtk_widget_add_controller(cover, wheel);
             show(cover, false);
             gtk_overlay_add_overlay(stage, cover);
-            let progress = gtk_box_new(0, 0);
+            let progress = row(0);
             class(progress, "loadbar");
             gtk_widget_set_halign(progress, START);
             gtk_widget_set_valign(progress, START);
@@ -392,21 +334,22 @@ impl Ui {
             show(progress, false);
             gtk_overlay_add_overlay(stage, progress);
 
-            let question = gtk_box_new(0, 0);
+            let question = row(6);
             class(question, "bar");
-            gtk_widget_set_halign(question, icons::CENTER);
+            gtk_widget_set_halign(question, CENTER);
             gtk_widget_set_valign(question, START);
             let question_text = label("");
-            class(question_text, "ask");
-            gtk_box_append(question, question_text);
+            add(question, &[question_text]);
             show(question, false);
             gtk_overlay_add_overlay(stage, question);
 
             Self {
                 window,
+                toasts,
                 root,
-                sidebar,
+                split,
                 strip,
+                controls,
                 stage,
                 stack,
                 cover,
@@ -428,6 +371,7 @@ impl Ui {
                 scroll,
                 list,
                 rows: Vec::new(),
+                menu,
                 downloads,
                 downloads_text,
                 question,
@@ -440,13 +384,46 @@ impl Ui {
     }
 }
 
+// ---------------------------------------------------------------- the sidebar
+
+pub fn is_narrow(b: &Browser) -> bool {
+    unsafe { adw_overlay_split_view_get_collapsed(b.ui.split) != 0 }
+}
+
 /// Shows what should be showing: the sidebar, or the strip in its place, or just the page.
 pub fn layout(b: &mut Browser) {
-    let (full, side) = (b.ui.page_full, b.settings.sidebar);
-    show(b.ui.sidebar, side && !full);
-    show(b.ui.strip, !side && !full);
-    set_class(b.ui.stage, "alone", !side);
+    let (full, side, narrow) = (b.ui.page_full, b.settings.sidebar, is_narrow(b));
+    unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, (side && !full && !narrow) as c_int) };
+    let strip = (narrow || !side) && !full;
+    show(b.ui.strip, strip);
+    b.ui.controls.iter().for_each(|w| show(*w, !narrow));
+    set_class(b.ui.stage, "alone", strip);
     set_class(b.ui.stage, "full", full);
+}
+
+fn narrowed(b: &mut Browser, narrow: bool) {
+    unsafe { adw_overlay_split_view_set_collapsed(b.ui.split, narrow as c_int) };
+    b.webs.values().filter_map(|w| w.page.as_ref()).for_each(|p| p.narrow(narrow));
+    layout(b);
+}
+
+/// Shows or hides the sidebar. In a narrow window that's for now, not for good.
+pub fn toggle_sidebar(b: &mut Browser) {
+    if is_narrow(b) {
+        unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, (adw_overlay_split_view_get_show_sidebar(b.ui.split) == 0) as c_int) };
+        return;
+    }
+    b.settings.sidebar = !b.settings.sidebar;
+    b.settings.save(&b.paths.settings);
+    layout(b);
+}
+
+/// It was swiped in or out.
+fn sidebar_moved(b: &mut Browser) {
+    let shown = unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) != 0 };
+    if !is_narrow(b) && !b.ui.page_full && shown != b.settings.sidebar {
+        toggle_sidebar(b);
+    }
 }
 
 pub fn set_fullscreen_page(b: &mut Browser, on: bool) {
@@ -458,51 +435,67 @@ pub fn toggle_fullscreen(b: &Browser) {
     unsafe { if gtk_window_is_fullscreen(b.window) != 0 { gtk_window_unfullscreen(b.window) } else { gtk_window_fullscreen(b.window) } }
 }
 
-pub fn focus_page(b: &Browser) {
-    if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
-        unsafe { gtk_widget_grab_focus(w.view.0) };
+pub fn open_menu(b: &Browser) {
+    let menu = b.ui.menu;
+    if !is_narrow(b) && !b.settings.sidebar {
+        return;
     }
+    later(move || unsafe { gtk_menu_button_popup(menu) });
+}
+
+/// Puts the tab in front on the stage: its web view, or the page of Volant's it's on.
+pub fn bring(b: &Browser) {
+    if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
+        unsafe { gtk_stack_set_visible_child(b.ui.stack, w.page.as_ref().map_or(w.view.0, |p| p.root())) };
+    }
+}
+
+pub fn focus_page(b: &Browser) {
+    let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) else { return };
+    match &w.page {
+        Some(p) => p.focus(),
+        None => unsafe {
+            gtk_widget_grab_focus(w.view.0);
+        },
+    }
+}
+
+/// Says something for a moment.
+pub fn say(b: &Browser, what: &str) {
+    gtk::toast(b, what);
 }
 
 // ---------------------------------------------------------------- tabs
 
 fn make_row(id: TabId) -> Row {
     unsafe {
-        let root = gtk_box_new(0, 8);
-        class(root, "tab");
+        let root = gtk_list_box_row_new();
+        let line = row(9);
+        gtk_list_box_row_set_child(root, line);
         let icon = SiteIcon::new(16);
         let title = label("");
-        let pin = icons::new(Icon::Pin, 12);
+        class(title, "title");
+        let pin = gtk::icon("view-pin", 14);
         class(pin, "pin");
-        let close = button(icons::new(Icon::Close, 11), "Close Tab (Ctrl+W)");
-        on(close, "clicked", row_closed as *const (), id);
-        for w in [icon.root, title, pin, close] {
-            gtk_box_append(root, w);
-        }
-        let click = gtk_gesture_click_new();
-        gtk_gesture_single_set_button(click, 0);
-        on(click, "pressed", row_pressed as *const (), id);
-        gtk_widget_add_controller(root, click);
+        let close = icon_button(gtk::icon("window-close", 16), "Close Tab (Ctrl+W)");
+        class(close, "circular");
+        when_clicked(close, move |b| actions::close_tab(b, id));
+        add(line, &[icon.root, title, pin, close]);
+        on_press(root, 2, move |b, _, _| actions::close_tab(b, id));
+        on_press(root, 3, move |b, _, _| tab_menu(b, id));
         Row { id, root, icon, title, pin }
     }
 }
 
-unsafe extern "C" fn row_closed(_: P, data: P) {
-    let id = data as usize as TabId;
-    // Not while the button being clicked is still in use.
-    later(move || with(move |b| actions::close_tab(b, id)));
-}
-
-unsafe extern "C" fn row_pressed(gesture: P, _n: c_int, x: c_double, _y: c_double, data: P) {
-    let id = data as usize as TabId;
-    let button = gtk_gesture_single_get_current_button(gesture);
+unsafe extern "C" fn row_activated(_: P, row: P, _: P) {
+    let row = row as usize;
     later(move || {
-        with(move |b| match button {
-            // The close button at the end is a click of its own.
-            1 if b.tabs.get(id).is_some_and(|t| t.pinned) || x < (SIDEBAR_W - 20 - 30) as f64 => actions::select(b, id),
-            2 => actions::close_tab(b, id),
-            3 => tab_menu(b, id),
-            _ => {}
+        with(move |b| {
+            let Some(id) = b.ui.rows.iter().find(|r| r.root as usize == row).map(|r| r.id) else { return };
+            actions::select(b, id);
+            if is_narrow(b) {
+                unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, 0) };
+            }
         })
     });
 }
@@ -510,29 +503,27 @@ unsafe extern "C" fn row_pressed(gesture: P, _n: c_int, x: c_double, _y: c_doubl
 fn fill_row(b: &Browser, r: &Row) {
     let Some(tab) = b.tabs.get(r.id) else { return };
     let title = tab_title(tab);
-    unsafe {
-        gtk_label_set_text(r.title, c(&title).as_ptr());
-        gtk_widget_set_tooltip_text(r.root, c(&format!("{title}\n{}", omnibox::display(&tab.url))).as_ptr());
-    }
+    gtk::set_text(r.title, &title);
+    tip(r.root, &format!("{title}\n{}", omnibox::display(&tab.url)));
     r.icon.set(b, &tab.url);
     show(r.pin, tab.pinned);
     set_class(r.root, "pinned", tab.pinned);
     set_class(r.root, "asleep", tab.asleep);
-    set_class(r.root, "front", b.tabs.active == Some(r.id));
+    if b.tabs.active == Some(r.id) {
+        unsafe { gtk_list_box_select_row(b.ui.list, r.root) };
+    }
 }
 
 /// Rebuilds the tab list when tabs were added, removed or moved; otherwise just refreshes it.
 pub fn sync_tabs(b: &mut Browser) {
     let same = b.ui.rows.len() == b.tabs.here().count() && b.ui.rows.iter().zip(b.tabs.here()).all(|(r, t)| r.id == t.id);
     if !same {
-        unsafe {
-            for r in &b.ui.rows {
-                gtk_box_remove(b.ui.list, r.root);
-            }
-            b.ui.rows = b.tabs.here().map(|t| make_row(t.id)).collect();
-            for r in &b.ui.rows {
-                gtk_box_append(b.ui.list, r.root);
-            }
+        for r in &b.ui.rows {
+            unsafe { gtk_list_box_remove(b.ui.list, r.root) };
+        }
+        b.ui.rows = b.tabs.here().map(|t| make_row(t.id)).collect();
+        for r in &b.ui.rows {
+            unsafe { gtk_list_box_append(b.ui.list, r.root) };
         }
     }
     let pinned = b.tabs.here().filter(|t| t.pinned).count();
@@ -553,13 +544,17 @@ pub fn update_row(b: &Browser, id: TabId) {
 
 /// Scrolls the tab list so the one in front shows, once it has been laid out.
 pub fn scroll_to_active(_: &Browser) {
-    later(|| {
+    super::after(0.05, || {
         with(|b| {
-            let Some(i) = b.ui.rows.iter().position(|r| Some(r.id) == b.tabs.active) else { return };
+            let Some(r) = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active) else { return };
             unsafe {
                 let a = gtk_scrolled_window_get_vadjustment(b.ui.scroll);
                 let (top, page) = (gtk_adjustment_get_value(a), gtk_adjustment_get_page_size(a));
-                let (y, h) = (i as f64 * 36.0, 36.0);
+                let mut at = [0f32; 4];
+                if gtk_widget_compute_bounds(r.root, b.ui.list, &mut at) == 0 {
+                    return;
+                }
+                let (y, h) = (at[1] as f64, at[3] as f64);
                 if y < top {
                     gtk_adjustment_set_value(a, y);
                 } else if y + h > top + page {
@@ -572,95 +567,49 @@ pub fn scroll_to_active(_: &Browser) {
 
 // ---------------------------------------------------------------- menus
 
-type Pressed = unsafe extern "C" fn(P, c_int, c_double, c_double, P);
-
-fn on_right_click(w: P, data: u64, f: Pressed) {
-    unsafe {
-        let click = gtk_gesture_click_new();
-        gtk_gesture_single_set_button(click, 3);
-        on(click, "pressed", f as *const (), data);
-        gtk_widget_add_controller(w, click);
-    }
-}
-
-/// A menu of words under `parent`. `f` gets the item's number and `data`.
-fn menu(parent: P, items: &[(&str, u64)], f: unsafe extern "C" fn(P, P), data: u64) {
-    unsafe extern "C" fn closed(menu: P, _: P) {
-        let menu = Obj(g_object_ref(menu));
-        // Once the click that closed it has been dealt with.
-        super::after(0.1, move || gtk_widget_unparent(menu.0));
-    }
-    unsafe extern "C" fn chosen(button: P, _: P) {
-        let mut w = button;
-        while !w.is_null() && text(g_type_name_from_instance(w)) != "GtkPopover" {
-            w = gtk_widget_get_parent(w);
-        }
-        if !w.is_null() {
-            gtk_popover_popdown(w);
-        }
-    }
-    unsafe {
-        let pop = gtk_popover_new();
-        class(pop, "menu");
-        gtk_popover_set_has_arrow(pop, 0);
-        gtk_popover_set_position(pop, 3);
-        let col = gtk_box_new(1, 0);
-        for (word, n) in items {
-            let item = button(label(word), "");
-            on(item, "clicked", f as *const (), data * 8 + n);
-            on(item, "clicked", chosen as *const (), 0);
-            gtk_box_append(col, item);
-        }
-        gtk_popover_set_child(pop, col);
-        gtk_widget_set_parent(pop, parent);
-        on(pop, "closed", closed as *const (), 0);
-        gtk_popover_popup(pop);
-    }
-}
-
-fn tab_menu(b: &Browser, id: TabId) {
+fn tab_menu(b: &mut Browser, id: TabId) {
     let (Some(r), Some(t)) = (b.ui.rows.iter().find(|r| r.id == id), b.tabs.get(id)) else { return };
     let pin = if t.pinned { "Unpin Tab" } else { "Pin Tab" };
-    menu(r.root, &[(pin, 0), ("Duplicate Tab", 1), ("Copy Link", 4), ("Bookmarks", 5), ("Close Tab", 2), ("Close Other Tabs", 3)], tab_chosen, id);
-}
-
-unsafe extern "C" fn tab_chosen(_: P, data: P) {
-    let (id, op) = (data as usize as u64 / 8, data as usize % 8);
-    super::after(0.15, move || {
-        with(move |b| {
-            let url = b.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
-            match op {
-                0 => actions::toggle_pin(b, id),
-                1 => sleep::duplicate(b, id),
-                2 => actions::close_tab(b, id),
-                3 => {
+    gtk::menu(
+        r.root,
+        vec![
+            vec![
+                gtk::item(pin, move |b| actions::toggle_pin(b, id)),
+                gtk::item("Duplicate Tab", move |b| sleep::duplicate(b, id)),
+                gtk::item("Copy Link", move |b| {
+                    let url = b.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
+                    system::copy_text(b, &url);
+                }),
+                gtk::item("Bookmarks", |b| actions::open_or_switch(b, "volant://bookmarks")),
+            ],
+            vec![
+                gtk::item("Close Tab", move |b| actions::close_tab(b, id)),
+                gtk::item("Close Other Tabs", move |b| {
                     let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
                     others.into_iter().for_each(|o| actions::close_tab(b, o));
-                }
-                5 => actions::open_or_switch(b, "volant://bookmarks"),
-                _ => system::copy_text(b, &url),
-            }
-        })
-    });
+                }),
+            ],
+        ],
+    );
 }
 
-unsafe extern "C" fn login_chosen(_: P, data: P) {
-    let i = data as usize;
-    super::after(0.15, move || with(move |b| logins::fill(b, i)));
+/// The key beside the address: the one password there is, or a choice of them.
+fn key_pressed(b: &mut Browser) {
+    let all = logins::choices(b);
+    if all.len() == 1 {
+        return logins::fill(b, 0);
+    }
+    gtk::menu(b.ui.key, vec![all.iter().enumerate().map(|(i, l)| gtk::item(logins::words(l), move |b| logins::fill(b, i))).collect()]);
 }
 
-unsafe extern "C" fn space_chosen(_: P, data: P) {
-    let n = data as usize as u64;
-    super::after(0.15, move || with(move |b| spaces::chosen(b, n)));
+fn space_menu(b: &mut Browser) {
+    let (there, more): (Vec<_>, Vec<_>) = spaces::menu(b).into_iter().partition(|s| s.here.is_some());
+    let items = |all: Vec<spaces::Choice>| all.into_iter().map(|s| gtk::Item { ticked: s.here, ..gtk::item(s.words, move |b| spaces::chosen(b, s.n)) }).collect();
+    gtk::menu(b.ui.space, vec![items(there), items(more)]);
 }
 
-unsafe extern "C" fn shield_pressed(_: P, _: c_int, _: c_double, _: c_double, _: P) {
-    later(|| with(|b| menu(b.ui.shield, &[("Block Element…", 0), ("Blocker Settings…", 1)], shield_chosen, 0)));
-}
-
-unsafe extern "C" fn shield_chosen(_: P, data: P) {
-    let op = data as usize;
-    super::after(0.15, move || with(move |b| if op == 0 { blocking::pick_element(b) } else { actions::open_or_switch(b, "volant://blocker") }));
+fn shield_menu(b: &mut Browser) {
+    gtk::menu(b.ui.shield, vec![vec![gtk::item("Block Element…", |b| blocking::pick_element(b)), gtk::item("Blocker Settings…", |b| actions::open_or_switch(b, "volant://blocker"))]]);
 }
 
 // ---------------------------------------------------------------- the address and buttons
@@ -672,11 +621,11 @@ pub fn update_chrome(b: &Browser) {
     let w = b.tabs.active.and_then(|id| b.webs.get(&id));
     unsafe {
         gtk_label_set_text(ui.address_text, c(&a.text).as_ptr());
-        icons::set(ui.address_icon, match a.mark {
-            Mark::Search => Icon::Search,
-            Mark::Secure => Icon::Lock,
-            Mark::NotSecure => Icon::Warning,
-            Mark::Page => Icon::Page,
+        set_icon(ui.address_icon, match a.mark {
+            Mark::Search => "system-search",
+            Mark::Secure => "channel-secure",
+            Mark::NotSecure => "dialog-warning",
+            Mark::Page => "text-x-generic",
         });
         set_class(ui.address, "dim", a.dim);
         let reading = b.tabs.active.is_some_and(|id| actions::in_reader(b, id));
@@ -685,7 +634,7 @@ pub fn update_chrome(b: &Browser) {
         show(ui.key, !logins::choices(b).is_empty());
         show(ui.shield, a.web && !reading);
         let on = w.is_some_and(|w| blocking::site_on(b, &w.host));
-        icons::set(ui.shield_icon, if on { Icon::ShieldOn } else { Icon::ShieldOff });
+        set_icon(ui.shield_icon, if on { "security-high" } else { "security-low" });
         set_class(ui.shield, "off", !on);
         let tip = if !b.settings.ublock { "Blocking is off. Click for its settings." } else if on { "Blocking is on for this site. Click to turn it off here." } else { "Blocking is off for this site. Click to turn it on." };
         gtk_widget_set_tooltip_text(ui.shield, c(tip).as_ptr());
@@ -693,7 +642,7 @@ pub fn update_chrome(b: &Browser) {
         gtk_widget_set_sensitive(ui.back, can(webkit_web_view_can_go_back));
         gtk_widget_set_sensitive(ui.forward, can(webkit_web_view_can_go_forward));
         let loading = can(webkit_web_view_is_loading) != 0;
-        icons::set(ui.reload_icon, if loading { Icon::Stop } else { Icon::Reload });
+        set_icon(ui.reload_icon, if loading { "process-stop" } else { "view-refresh" });
         gtk_widget_set_tooltip_text(ui.reload, if loading { c"Stop".as_ptr() } else { c"Reload (Ctrl+R)".as_ptr() });
         let space = spaces::label(b);
         show(ui.space_icon, space.is_none());
@@ -712,14 +661,7 @@ pub fn cover(b: &Browser, kept: &Kept) -> bool {
         if size != kept.size {
             return false;
         }
-        let bytes = g_bytes_new(kept.picture.as_ptr(), kept.picture.len());
-        let mut err = std::ptr::null_mut();
-        let picture = Obj::take(gdk_texture_new_from_bytes(bytes, &mut err));
-        g_bytes_unref(bytes);
-        let Some(picture) = picture else {
-            take_error(err);
-            return false;
-        };
+        let Some(picture) = picture(&kept.picture) else { return false };
         gtk_picture_set_paintable(b.ui.cover, picture.0);
         show(b.ui.cover, true);
         true
@@ -731,9 +673,6 @@ pub fn uncover(b: &Browser) {
     unsafe { gtk_picture_set_paintable(b.ui.cover, NULL) };
 }
 
-unsafe extern "C" fn cover_pressed(_: P, _: c_int, _: c_double, _: c_double, _: P) {
-    super::later(|| super::with(sleep::uncover));
-}
 unsafe extern "C" fn cover_scrolled(_: P, _: c_double, _: c_double, _: P) -> c_int {
     super::later(|| super::with(sleep::uncover));
     0
@@ -786,26 +725,18 @@ fn show_question(b: &mut Browser) {
         let Some(q) = b.ui.asked.first() else { return };
         gtk_label_set_text(b.ui.question_text, c(&q.text).as_ptr());
         for (i, word) in q.words.iter().enumerate() {
-            let w = button(gtk_label_new(c(word).as_ptr()), "");
-            on(w, "clicked", answered as *const (), i as u64);
-            class(w, "word");
-            set_class(w, "yes", i + 1 == q.words.len());
+            let likely = i + 1 == q.words.len();
+            let w = gtk::word_button(word, if likely { "suggested-action" } else { "" }, move |b| answered(b, i));
             gtk_box_append(b.ui.question, w);
             b.ui.answers.push(w);
         }
     }
 }
 
-unsafe extern "C" fn answered(_: P, data: P) {
-    let i = data as usize;
-    // Not while the button being clicked is still in use.
-    later(move || {
-        with(move |b| {
-            if !b.ui.asked.is_empty() {
-                let q = b.ui.asked.remove(0);
-                (q.then)(b, i);
-                show_question(b);
-            }
-        })
-    });
+fn answered(b: &mut Browser, i: usize) {
+    if !b.ui.asked.is_empty() {
+        let q = b.ui.asked.remove(0);
+        (q.then)(b, i);
+        show_question(b);
+    }
 }

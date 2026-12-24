@@ -3,7 +3,7 @@
 
 use super::command::{self, Mode};
 use super::ffi::*;
-use super::{actions, blocking, find, system, ui, with, Browser};
+use super::{actions, blocking, find, help, system, ui, with, Browser};
 use crate::shared::{import, spaces};
 use std::ffi::{c_int, c_uint};
 
@@ -48,6 +48,10 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
     const CS: u32 = CTRL | SHIFT;
     const CA: u32 = CTRL | ALT;
     let ch = char::from_u32(key).filter(char::is_ascii).unwrap_or('\0');
+    // A question comes first.
+    if unsafe { !adw_application_window_get_visible_dialog(b.window).is_null() } {
+        return false;
+    }
     if command::is_open(b) {
         match (mods, key) {
             (_, ESCAPE) => command::close(b),
@@ -109,6 +113,7 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
             let url = actions::current_url(b);
             system::copy_text(b, &url);
         }
+        (CTRL | CS, '?' | '/') => help::shortcuts(b),
         (CTRL, 'q') => super::quit(),
         (CTRL | ALT, '1'..='9') => actions::select_index(b, ch as usize - '1' as usize),
         _ => match (mods, key) {
@@ -121,6 +126,7 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
             (SHIFT, k) if k == f(3) => find::step(b, true),
             (0, k) if k == f(5) => actions::reload(b, false),
             (0, k) if k == f(9) => actions::toggle_sidebar(b),
+            (0, k) if k == f(10) => ui::open_menu(b),
             (0, k) if k == f(11) => ui::toggle_fullscreen(b),
             (0, k) if k == f(12) => actions::inspect(b),
             (0, ESCAPE) if find::is_open(b) => find::close(b),

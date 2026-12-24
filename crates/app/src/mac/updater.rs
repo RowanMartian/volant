@@ -9,7 +9,7 @@
 //! moment the old one quits and opens the new one. Your tabs, history and
 //! settings live outside the app and stay.
 
-use crate::shared::pages;
+use crate::shared::pages::{self, News};
 use super::{later, on_main, ui, web, with, Browser, COMMIT};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
@@ -41,7 +41,7 @@ fn releases_page() -> String {
 
 /// Tells the Settings page what the updater is doing.
 fn status(b: &Browser, what: &str) {
-    pages::notify(b, &format!("window.volantUpdate && volantUpdate({})", json::string(what)));
+    pages::tell(b, News::Update(what));
 }
 
 pub fn state_word(b: &Browser) -> &'static str {

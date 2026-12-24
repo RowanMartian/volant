@@ -3,21 +3,10 @@
 
 use super::ffi::*;
 use super::{with, Browser, APP_ID};
-use crate::shared::pages;
+use crate::shared::pages::{self, News};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use volant_core::tabs::TabId;
-
-/// Volant's pages are written for the Mac. (Longer matches first.)
-pub const WORDS: &[(&str, &str)] = &[
-    ("⇧ ⌘ T", "Ctrl Shift T"),
-    ("⇧ ⌘ D", "Ctrl Shift D"),
-    ("'⌘ ", "'Ctrl "),
-    ("⇧⌘R", "Ctrl+Alt+R"),
-    ("View → Block Element… (⌥⌘B)", "Right-click the shield → Block Element… (Ctrl+Alt+B)"),
-    ("for your Mac", "for Linux"),
-    ("macOS asks you to confirm. You can switch back in System Settings → Desktop &amp; Dock.", "You can switch back in your desktop’s settings, under default applications."),
-];
 
 /// What the store behind `vault` is called here.
 pub const PASSWORD_STORE: &str = "keyring";
@@ -48,7 +37,7 @@ pub fn make_default() {
             }
         }
     }
-    with(|b| pages::notify(b, &format!("window.volantDefaultChanged && volantDefaultChanged({})", is_default())));
+    with(|b| pages::tell(b, News::DefaultBrowser(is_default())));
 }
 
 pub fn clear_website_data(b: &mut Browser) {

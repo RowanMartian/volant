@@ -1,7 +1,7 @@
 //! Volant's place in macOS: the default browser, and website data.
 
 use super::{ns, on_main, with, Browser};
-use crate::shared::pages;
+use crate::shared::pages::{self, News};
 use block2::RcBlock;
 use objc2_app_kit::NSWorkspace;
 use objc2::runtime::{NSObject, NSObjectProtocol, Sel};
@@ -10,9 +10,6 @@ use objc2_foundation::{NSBundle, NSDate, NSError, NSProcessInfo, NSURL};
 use objc2_web_kit::WKWebsiteDataStore;
 use std::collections::HashMap;
 use volant_core::tabs::TabId;
-
-/// Volant's pages are written for the Mac: nothing to change.
-pub const WORDS: &[(&str, &str)] = &[];
 
 /// Is Volant the app that opens web links?
 pub fn is_default() -> bool {
@@ -31,7 +28,7 @@ pub fn make_default() {
             on_main(|| {
                 with(|b| {
                     let yes = is_default();
-                    pages::notify(b, &format!("window.volantDefaultChanged && volantDefaultChanged({yes})"));
+                    pages::tell(b, News::DefaultBrowser(yes));
                 })
             });
         });

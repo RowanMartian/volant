@@ -5,8 +5,8 @@
 //! them. Passwords stay where they are (`logins` takes the file browsers
 //! export those to).
 
-use super::pages;
-use crate::os::{after, on_main, with, Browser};
+use super::pages::{self, News};
+use crate::os::{on_main, with, Browser};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -251,17 +251,13 @@ fn read(s: &Source, scratch: &Path) -> Result<Things, String> {
 
 // ---------------------------------------------------------------- the pages
 
-/// What there is to bring over, for the Import page.
-pub fn json() -> String {
-    json::array(sources(&home()).iter().map(|s| json::string(&s.name)))
-}
-
-pub fn bookmarks_json(b: &Browser) -> String {
-    json::array(b.bookmarks.list.iter().map(|m| json::array([json::string(&m.url), json::string(&m.title), json::string(&m.folder)])))
+/// The browsers there's something to bring over from.
+pub fn sources_here() -> Vec<String> {
+    sources(&home()).into_iter().map(|s| s.name).collect()
 }
 
 fn tell(b: &Browser, note: &str) {
-    pages::notify(b, &format!("window.volantImported && volantImported({})", json::string(note)));
+    pages::tell(b, News::Imported(note));
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -304,8 +300,7 @@ fn take(b: &mut Browser, name: &str, got: Result<Things, String>) {
     }
 }
 
-/// Bookmarks the page in front, or takes its bookmark away. The address pill
-/// says which for a moment.
+/// Bookmarks the page in front, or takes its bookmark away, and says which.
 pub fn toggle(b: &mut Browser) {
     let Some((url, title)) = b.tabs.active_tab().filter(|t| t.url.starts_with("http")).map(|t| (t.url.clone(), t.title.clone())) else { return };
     let says = if b.bookmarks.has(&url) {
@@ -316,14 +311,7 @@ pub fn toggle(b: &mut Browser) {
         "Bookmarked"
     };
     b.bookmarks.save(&b.paths.bookmarks);
-    b.says = Some(says);
-    crate::os::ui::update_chrome(b);
-    after(1.4, || {
-        with(|b| {
-            b.says = None;
-            crate::os::ui::update_chrome(b);
-        })
-    });
+    crate::os::ui::say(b, says);
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //! (`canard::sleep`, `canard::budget`); this carries it out.
 
 use crate::os::{actions, after, now, system, ui, web, with, Browser};
-use super::pages;
+use super::pages::{self, News};
 use canard::budget::{self, Candidate, JUST_LEFT_SECS};
 use canard::sleep::{ready_js, Said, ASK_JS, PICTURE_SECS};
 use std::cell::Cell;
@@ -236,5 +236,5 @@ pub fn look(b: &mut Browser) {
 fn tell(b: &Browser) {
     let asleep = b.tabs.list.iter().filter(|t| !b.webs.contains_key(&t.id)).count();
     let mb = |x: u64| x >> 20;
-    pages::notify(b, &format!("window.volantMemory && volantMemory({}, {}, {}, {asleep})", mb(b.sleep.used), limit(b).map_or(0, mb), b.tabs.len()));
+    pages::tell(b, News::Memory { used: mb(b.sleep.used), limit: limit(b).map_or(0, mb), tabs: b.tabs.len(), asleep });
 }

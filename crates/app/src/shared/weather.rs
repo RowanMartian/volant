@@ -3,9 +3,8 @@
 //! while the widget is on. The forecast is refreshed every 30 minutes while a
 //! new tab page is open, and cached in between.
 
-use super::pages;
+use super::pages::{tell, News};
 use crate::os::{actions, net, on_main, with, Browser};
-use volant_core::json;
 
 const FRESH: u64 = 30 * 60;
 /// After a failed fetch, wait this long before trying again.
@@ -56,9 +55,7 @@ pub fn refresh(b: &mut Browser) {
         return;
     }
     if let Some(raw) = cached(b) {
-        let js = format!("window.volantWeather && volantWeather({})", json::string(raw));
-        pages::notify(b, &js);
-        return;
+        return tell(b, News::Weather(Ok(raw)));
     }
     let (Some((lat, lon)), Some(k)) = (b.settings.weather_at, key(b)) else { return };
     b.weather.asked = volant_core::now();
@@ -71,9 +68,9 @@ pub fn refresh(b: &mut Browser) {
             match text.filter(|t| t.contains("\"current\"")) {
                 Some(raw) => {
                     b.weather = Cache { at: volant_core::now(), key: k, raw: raw.clone(), asked: b.weather.asked };
-                    pages::notify(b, &format!("window.volantWeather && volantWeather({})", json::string(&raw)));
+                    tell(b, News::Weather(Ok(&raw)));
                 }
-                None => pages::notify(b, "window.volantWeather && volantWeather('', 'Couldn’t get the weather right now.')"),
+                None => tell(b, News::Weather(Err("Couldn’t get the weather right now."))),
             }
         })
     });
@@ -85,7 +82,7 @@ pub fn find_place(city: &str) {
     get(url, move |text| {
         with(move |b| {
             let raw = text.unwrap_or_default();
-            pages::notify(b, &format!("window.volantGeo && volantGeo({})", json::string(&raw)));
+            tell(b, News::Place(&raw));
         })
     });
 }

@@ -2,8 +2,9 @@
 //! keyboard shortcuts alike.
 
 use super::ffi::*;
-use super::{command, find, system, theme, ui, web, with, Browser};
-use crate::shared::{instant, pages, sleep, spaces};
+use super::{command, find, pages, system, theme, ui, web, with, Browser};
+use crate::shared::pages::{reader_page, stand_in};
+use crate::shared::{instant, sleep, spaces};
 use volant_core::store::Session;
 use volant_core::tabs::TabId;
 
@@ -52,10 +53,7 @@ pub fn new_tab(b: &mut Browser) {
     command::close(b);
     match active_web(b).filter(|_| b.tabs.active_tab().is_some_and(|t| t.url == NEWTAB)) {
         // Already on a new tab: just put the cursor in its search field.
-        Some(w) => {
-            web::eval(w, "window.volantFocus && volantFocus()");
-            ui::focus_page(b);
-        }
+        Some(_) => ui::focus_page(b),
         None => {
             open_tab(b, NEWTAB, true);
         }
@@ -65,8 +63,8 @@ pub fn new_tab(b: &mut Browser) {
 pub fn open_or_switch(b: &mut Browser, url: &str) {
     if let Some(id) = b.tabs.showing(url) {
         select(b, id);
-        if url.contains('#') {
-            web::load(b, id, url);
+        if let Some((_, place)) = url.split_once('#') {
+            pages::go_to(b, id, place);
         }
     } else {
         open_tab(b, url, true);
@@ -84,7 +82,8 @@ pub fn select(b: &mut Browser, id: TabId) {
     }
     b.tabs.select(id, super::now());
     theme::follow(b);
-    unsafe { gtk_stack_set_visible_child(b.ui.stack, b.webs[&id].view.0) };
+    pages::open(b, id);
+    ui::bring(b);
     sleep::front_changed(b);
     if let Some(kept) = woken {
         sleep::cover(b, id, &kept);
@@ -159,6 +158,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
         return select(b, id);
     }
     web::load(b, id, url);
+    pages::open(b, id);
     ui::focus_page(b);
     ui::update_row(b, id);
     ui::update_chrome(b);
@@ -188,8 +188,8 @@ pub fn toggle_reader(b: &mut Browser) {
                     let Some(a) = article else { return beep(b) };
                     // Only if the person is still on that page.
                     if b.tabs.active == Some(id) && b.tabs.get(id).is_some_and(|t| t.url == url) {
-                        let page = pages::reader_page(b, &a, &url);
-                        web::load_page(b, id, &page, &pages::stand_in("reader", &url));
+                        let page = reader_page(b, &a, &url);
+                        web::load_page(b, id, &page, &stand_in("reader", &url));
                     }
                 })
             });
@@ -197,7 +197,7 @@ pub fn toggle_reader(b: &mut Browser) {
     });
 }
 
-fn beep(b: &Browser) {
+pub fn beep(b: &Browser) {
     unsafe { gtk_widget_error_bell(b.window) };
 }
 
@@ -224,9 +224,12 @@ pub fn reload(b: &mut Browser, hard: bool) {
     let Some(id) = b.tabs.active else { return };
     let Some(w) = b.webs.get(&id) else { return };
     // An error page is tried again at the address it stands in for.
-    if web::uri(w).starts_with("volant://error") {
+    if w.failed.is_some() {
         let url = b.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
         return web::load(b, id, &url);
+    }
+    if w.page.is_some() {
+        return pages::reopen(b, id);
     }
     unsafe { if hard { webkit_web_view_reload_bypass_cache(w.view.0) } else { webkit_web_view_reload(w.view.0) } }
 }
@@ -241,6 +244,9 @@ pub fn zoom(b: &mut Browser, step: i32) {
 }
 
 pub fn print(b: &mut Browser) {
+    if active_web(b).is_some_and(|w| w.page.is_some()) {
+        return beep(b);
+    }
     if let Some(w) = active_web(b) {
         let (op, window) = (Obj(unsafe { webkit_print_operation_new(w.view.0) }), b.window);
         // The dialog runs a loop of its own, so not while the state is in use.
@@ -251,15 +257,16 @@ pub fn print(b: &mut Browser) {
 }
 
 pub fn inspect(b: &mut Browser) {
+    if active_web(b).is_some_and(|w| w.page.is_some()) {
+        return beep(b);
+    }
     if let Some(w) = active_web(b) {
         unsafe { webkit_web_inspector_show(webkit_web_view_get_inspector(w.view.0)) };
     }
 }
 
 pub fn toggle_sidebar(b: &mut Browser) {
-    b.settings.sidebar = !b.settings.sidebar;
-    b.settings.save(&b.paths.settings);
-    ui::layout(b);
+    ui::toggle_sidebar(b);
 }
 
 pub fn toggle_pin(b: &mut Browser, id: TabId) {

@@ -135,7 +135,8 @@ fn pop_up(menu: &NSMenu, under: &objc2_app_kit::NSView) {
 fn show_space_menu() {
     let made = super::try_with(|b| {
         let menu = NSMenu::new(b.mtm);
-        for (title, n) in spaces::menu(b) {
+        for spaces::Choice { words, n, here } in spaces::menu(b) {
+            let title = if here == Some(true) { format!("{words}  ✓") } else { words };
             let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&title), Some(sel!(spaceMenu:)), &ns("")) };
             unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
             item.setTag(n as isize);

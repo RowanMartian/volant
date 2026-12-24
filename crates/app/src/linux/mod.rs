@@ -1,4 +1,4 @@
-//! The Linux shell: GTK 4 around WebKitGTK.
+//! The Linux shell: GTK 4 and libadwaita around WebKitGTK.
 //!
 //! As on macOS, all state lives in one [`Browser`] value owned by the main
 //! thread. GTK and WebKit call back into us from the main loop, sometimes while
@@ -10,14 +10,15 @@ pub mod blocking;
 pub mod command;
 mod ffi;
 mod find;
-mod icons;
+pub mod gtk;
+mod help;
 mod keys;
 pub mod net;
+pub mod pages;
 mod smoke;
 pub mod system;
 pub mod theme;
 pub mod ui;
-pub mod updater;
 pub mod vault;
 pub mod web;
 
@@ -82,8 +83,6 @@ pub struct Browser {
     pub spaces: Spaces,
     pub favorites: volant_core::store::Favorites,
     pub bookmarks: volant_core::bookmarks::Bookmarks,
-    /// What the address pill says for a moment.
-    pub says: Option<&'static str>,
     pub weather: weather::Cache,
     pub paths: Paths,
     /// Site icons for the sidebar, by host.
@@ -184,7 +183,7 @@ pub fn run() {
         g_set_application_name(c("Volant").as_ptr());
         // Handles opening links (4). A test run is its own instance (32).
         let testing = flag("--smoke-test") || flag("--ublock-selftest") || flag("--canard-selftest");
-        let app = gtk_application_new(c(APP_ID).as_ptr(), 4 | if testing { 32 } else { 0 });
+        let app = adw_application_new(c(APP_ID).as_ptr(), 4 | if testing { 32 } else { 0 });
         on(app, "activate", activate as *const (), 0);
         on(app, "open", open as *const (), 0);
         let mut args = vec![c("volant")];
@@ -226,8 +225,8 @@ fn start(app: P) {
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
     let bookmarks = volant_core::bookmarks::Bookmarks::load(&paths.bookmarks);
     let spaces = Spaces::load(&paths.spaces);
-    let window = unsafe { gtk_application_window_new(app) };
-    let ui = ui::Ui::build(window);
+    let window = unsafe { adw_application_window_new(app) };
+    let ui = ui::Ui::build(app, window);
     let command = command::CommandBar::build(ui.root);
     let find = find::FindBar::build(ui.stage);
     let engine = web::Engine::new(settings.canard);
@@ -243,7 +242,6 @@ fn start(app: P) {
         spaces,
         favorites,
         bookmarks,
-        says: None,
         weather: Default::default(),
         icons: HashMap::new(),
         command,
@@ -260,6 +258,7 @@ fn start(app: P) {
     with(|b| {
         keys::install(b);
         theme::start(b);
+        bring_icon(b);
         ui::layout(b);
         unsafe { gtk_window_present(b.window) };
     });
@@ -281,6 +280,22 @@ fn start(app: P) {
             }
         })
     });
+}
+
+/// Volant's icon comes with the installed app. Run from anywhere else, it
+/// brings its own.
+fn bring_icon(b: &Browser) {
+    let dir = b.paths.cache.join("icons");
+    unsafe {
+        let icons = gtk_icon_theme_get_for_display(gdk_display_get_default());
+        if gtk_icon_theme_has_icon(icons, c(APP_ID).as_ptr()) != 0 {
+            return;
+        }
+        let at = dir.join("hicolor/scalable/apps");
+        let _ = std::fs::create_dir_all(&at);
+        let _ = std::fs::write(at.join(format!("{APP_ID}.svg")), include_bytes!("../../../../assets/icon.svg"));
+        gtk_icon_theme_add_search_path(icons, c(&dir.to_string_lossy()).as_ptr());
+    }
 }
 
 /// Puts idle tabs to sleep, and keeps the lists and the weather fresh.

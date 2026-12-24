@@ -2,11 +2,11 @@
 //! open tabs, over the page.
 
 use super::ffi::*;
-use super::icons::{self, Icon};
+use super::gtk::{class, clamp, column, icon, label, on_press, row, show, START, CENTER};
 use super::{actions, keys, ui, Browser};
 use crate::shared::instant;
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
-use std::ffi::{c_double, c_int};
+use std::ffi::c_int;
 use volant_core::{omnibox, search};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,48 +43,43 @@ pub struct CommandBar {
 impl CommandBar {
     pub fn build(root: P) -> Self {
         unsafe {
-            let scrim = gtk_box_new(1, 0);
-            ui::class(scrim, "scrim");
-            let click = gtk_gesture_click_new();
-            on(click, "pressed", outside as *const (), 0);
-            gtk_widget_add_controller(scrim, click);
-            let panel = gtk_box_new(1, 0);
-            ui::class(panel, "panel");
-            gtk_widget_set_size_request(panel, 640, -1);
-            gtk_widget_set_halign(panel, icons::CENTER);
-            gtk_widget_set_valign(panel, 1);
-            g_object_set(panel, c"margin-top".as_ptr(), 120 as c_int, NONE);
+            let scrim = column(0);
+            class(scrim, "scrim");
+            on_press(scrim, 0, |b, _, _| close(b));
+            let inner = column(0);
+            class(inner, "panel");
+            let panel = clamp(inner, 640);
+            gtk_widget_set_valign(panel, START);
+            gtk_widget_set_margin_top(panel, 108);
             let entry = gtk_entry_new();
             gtk_entry_set_placeholder_text(entry, c"Search or enter an address".as_ptr());
             on(entry, "changed", field_changed as *const (), 0);
             on(entry, "activate", entered as *const (), 0);
-            gtk_box_append(panel, entry);
+            gtk_box_append(inner, entry);
             let rows = (0..MAX_ROWS)
                 .map(|i| {
-                    let root = gtk_box_new(0, 12);
-                    ui::class(root, "row");
-                    ui::class(root, "big");
-                    let icon = ui::SiteIcon::new(24);
-                    let glyph = icons::new(Icon::Search, 18);
-                    let words = gtk_box_new(1, 1);
-                    gtk_widget_set_valign(words, icons::CENTER);
-                    let (title, sub) = (ui::label(""), ui::label(""));
-                    ui::class(sub, "sub");
-                    gtk_box_append(words, title);
-                    gtk_box_append(words, sub);
-                    for w in [icon.root, glyph, words] {
+                    let root = row(12);
+                    class(root, "row big");
+                    let site = ui::SiteIcon::new(24);
+                    let glyph = icon("system-search", 16);
+                    gtk_widget_set_size_request(glyph, 24, 24);
+                    let words = column(1);
+                    gtk_widget_set_valign(words, CENTER);
+                    let (title, sub) = (label(""), label(""));
+                    class(sub, "caption dim-label");
+                    for w in [title, sub] {
+                        gtk_box_append(words, w);
+                    }
+                    for w in [site.root, glyph, words] {
                         gtk_box_append(root, w);
                     }
-                    let click = gtk_gesture_click_new();
-                    gtk_gesture_single_set_button(click, 0);
-                    on(click, "pressed", row_pressed as *const (), i as u64);
-                    gtk_widget_add_controller(root, click);
-                    gtk_box_append(panel, root);
-                    Row { root, icon, glyph, title, sub }
+                    on_press(root, 0, move |b, button, _| choose(b, i, button == 2));
+                    gtk_box_append(inner, root);
+                    Row { root, icon: site, glyph, title, sub }
                 })
                 .collect();
             for w in [scrim, panel] {
-                gtk_widget_set_visible(w, 0);
+                show(w, false);
                 gtk_overlay_add_overlay(root, w);
             }
             Self { scrim, panel, entry, rows, suggs: Vec::new(), selected: 0, open: false, typed: String::new(), rest: String::new(), shown: String::new() }
@@ -92,13 +87,6 @@ impl CommandBar {
     }
 }
 
-unsafe extern "C" fn outside(_: P, _: c_int, _: c_double, _: c_double, _: P) {
-    keys::soon(close);
-}
-unsafe extern "C" fn row_pressed(gesture: P, _: c_int, _: c_double, _: c_double, i: P) {
-    let (i, new_tab) = (i as usize, gtk_gesture_single_get_current_button(gesture) == 2);
-    keys::soon(move |b| choose(b, i, new_tab));
-}
 unsafe extern "C" fn entered(_: P, _: P) {
     keys::soon(|b| enter(b, false));
 }
@@ -206,7 +194,7 @@ fn rebuild(b: &mut Browser) {
     let engine = search::engine(&b.settings.engine).name;
     for (i, row) in b.command.rows.iter().enumerate() {
         let s = b.command.suggs.get(i);
-        ui::show(row.root, s.is_some());
+        show(row.root, s.is_some());
         let Some(s) = s else { continue };
         let (title, sub, url) = match s {
             Sugg::Go(u) => (omnibox::display(u), "Open website".to_string(), Some(u)),
@@ -219,9 +207,9 @@ fn rebuild(b: &mut Browser) {
             gtk_label_set_text(row.title, c(&title).as_ptr());
             gtk_label_set_text(row.sub, c(&sub).as_ptr());
         }
-        ui::show(row.sub, !sub.is_empty());
-        ui::show(row.icon.root, url.is_some());
-        ui::show(row.glyph, url.is_none());
+        show(row.sub, !sub.is_empty());
+        show(row.icon.root, url.is_some());
+        show(row.glyph, url.is_none());
         if let Some(url) = url {
             row.icon.set(b, url);
         }

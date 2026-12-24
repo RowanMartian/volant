@@ -463,6 +463,18 @@ pub fn scroll_to_active(b: &Browser) {
     }
 }
 
+/// The address pill says something for a moment.
+pub fn say(b: &mut Browser, what: &'static str) {
+    b.says = Some(what);
+    update_chrome(b);
+    super::after(1.4, || {
+        super::with(|b| {
+            b.says = None;
+            update_chrome(b);
+        })
+    });
+}
+
 /// The address pill and back/forward/reload state for the tab in front.
 pub fn update_chrome(b: &Browser) {
     let t = theme::current();
@@ -470,7 +482,10 @@ pub fn update_chrome(b: &Browser) {
     let tab = b.tabs.active_tab();
     let url = tab.map(|t| t.url.clone()).unwrap_or_default();
     let web = b.tabs.active.and_then(|id| b.webs.get(&id));
-    let suggest::Address { text, mark, dim, web: on_web } = suggest::address(b);
+    let suggest::Address { mut text, mut mark, mut dim, web: on_web } = suggest::address(b);
+    if let Some(says) = b.says {
+        (text, mark, dim) = (says.into(), suggest::Mark::Page, false);
+    }
     let icon = match mark {
         suggest::Mark::Search => "magnifyingglass",
         suggest::Mark::Secure => "lock.fill",

@@ -2,9 +2,8 @@
 //! tabs, which are a space that keeps nothing: no history, no session, and its
 //! cookies and data are gone with its last tab.
 
-use super::pages;
+use super::pages::{tell, News};
 use crate::os::{actions, command, ui, web, Browser};
-use volant_core::json;
 use volant_core::tabs::{SpaceId, TabId, PRIVATE};
 
 /// Goes to a space, to the tab last in front there.
@@ -80,20 +79,29 @@ const NEW_PRIVATE: u64 = 100;
 const CLOSE_PRIVATE: u64 = 101;
 const EDIT: u64 = 102;
 
-/// The switcher's menu: words, and what to give to [`chosen`].
-pub fn menu(b: &Browser) -> Vec<(String, u64)> {
+/// Something in the switcher's menu.
+pub struct Choice {
+    pub words: String,
+    /// What to give to [`chosen`].
+    pub n: u64,
+    /// It's a space, and whether it's the one in front.
+    pub here: Option<bool>,
+}
+
+pub fn menu(b: &Browser) -> Vec<Choice> {
     let mut items = Vec::new();
     if b.spaces.list.len() > 1 || b.tabs.is_private() {
         for (i, s) in b.spaces.list.iter().enumerate() {
-            items.push((if s.id == b.tabs.space() { format!("{}  ✓", s.name) } else { s.name.clone() }, i as u64));
+            items.push(Choice { words: s.name.clone(), n: i as u64, here: Some(s.id == b.tabs.space()) });
         }
     }
-    items.push(("New Private Tab".into(), NEW_PRIVATE));
+    let mut more = |words: &str, n| items.push(Choice { words: words.into(), n, here: None });
+    more("New Private Tab", NEW_PRIVATE);
     if b.tabs.list.iter().any(|t| t.space == PRIVATE) {
-        items.push(("Close Private Tabs".into(), CLOSE_PRIVATE));
+        more("Close Private Tabs", CLOSE_PRIVATE);
     }
     if web::has_spaces() {
-        items.push(("Edit Spaces…".into(), EDIT));
+        more("Edit Spaces…", EDIT);
     }
     items
 }
@@ -113,13 +121,9 @@ pub fn chosen(b: &mut Browser, n: u64) {
 
 // ---------------------------------------------------------------- editing them
 
-pub fn json(b: &Browser) -> String {
-    json::array(b.spaces.list.iter().map(|s| json::array([s.id.to_string(), json::string(&s.name)])))
-}
-
 fn changed(b: &mut Browser) {
     b.spaces.save(&b.paths.spaces);
-    pages::notify(b, &format!("window.volantSpaces && volantSpaces({})", json(b)));
+    tell(b, News::Spaces);
     ui::update_chrome(b);
 }
 

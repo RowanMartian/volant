@@ -1,131 +1,49 @@
-//! Volant's own pages (volant://welcome, newtab, settings, history) and the
-//! messages they send back.
+//! Volant's own pages: what they ask for, and what they're told. How they look
+//! is up to the system they're on (`os::pages`): HTML on the Mac, GTK on Linux.
+//! Reader is the same page on both.
 
 use super::{favicons, import, logins, spaces, weather};
-use crate::os::{actions, blocking, system, theme, ui, updater, web, Browser};
-use volant_core::json::{self, Obj};
-use volant_core::search::{self, ENGINES};
+use crate::os::{actions, blocking, system, theme, ui, Browser};
+pub use crate::os::pages::tell;
+use canard::logins::Login;
+use volant_core::json::Obj;
 use volant_core::tabs::TabId;
 
 const STYLE: &str = include_str!("../../../../assets/pages/style.css");
 const SCRIPT: &str = include_str!("../../../../assets/pages/volant.js");
-const WELCOME: &str = include_str!("../../../../assets/pages/welcome.html");
-const NEWTAB: &str = include_str!("../../../../assets/pages/newtab.html");
-const SETTINGS: &str = include_str!("../../../../assets/pages/settings.html");
-const HISTORY: &str = include_str!("../../../../assets/pages/history.html");
-const BOOKMARKS: &str = include_str!("../../../../assets/pages/bookmarks.html");
-const IMPORT: &str = include_str!("../../../../assets/pages/import.html");
-const PASSWORDS: &str = include_str!("../../../../assets/pages/passwords.html");
-const ERROR: &str = include_str!("../../../../assets/pages/error.html");
 const READER: &str = include_str!("../../../../assets/pages/reader.html");
-const BLOCKER: &str = include_str!("../../../../assets/pages/blocker.html");
 const ICON: &str = include_str!("../../../../assets/icon.svg");
 
-fn engines_json() -> String {
-    json::array(ENGINES.iter().map(|e| json::array([json::string(e.id), json::string(e.name)])))
+/// Something an open page may be showing has changed.
+pub enum News<'a> {
+    /// There's a sharper icon for this site.
+    Icon(&'a str),
+    /// What pages take together and the most they may (0: no limit), in MB; tabs, and those asleep.
+    Memory { used: u64, limit: u64, tabs: usize, asleep: usize },
+    Spaces,
+    /// Passwords there are, and something to say about them.
+    Logins(Vec<&'a Login>, &'a str),
+    /// The forecast as it came, or why there's none.
+    Weather(Result<&'a str, &'a str>),
+    /// What was found when looking for a city.
+    Place(&'a str),
+    Imported(&'a str),
+    /// They changed, or (if it's not empty) this is why not.
+    Favorites(&'a str),
+    #[cfg(target_os = "macos")]
+    Update(&'a str),
+    DefaultBrowser(bool),
+    Blocker,
 }
 
-fn settings_json(b: &Browser) -> String {
-    let s = &b.settings;
-    Obj::new()
-        .str("engine", &s.engine)
-        .bool("ublock", s.ublock)
-        .str("appearance", s.appearance.as_str())
-        .bool("restore_session", s.restore_session)
-        .num("suspend_minutes", s.suspend_minutes)
-        .str("memory_limit", &if s.memory_limit == volant_core::store::AUTO { "auto".into() } else { s.memory_limit.to_string() })
-        .bool("instant", s.instant)
-        .bool("passwords", s.passwords)
-        .bool("embeds", s.embeds)
-        .bool("clean_links", s.clean_links)
-        .bool("canard", s.canard)
-        .done()
-}
-
-fn binary_mb() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let len = std::fs::metadata(exe).ok()?.len() as f64 / 1_048_576.0;
-    Some(if len < 10.0 { format!("{len:.1} MB") } else { format!("{len:.0} MB") })
-}
-
-fn page_data(b: &Browser, page: &str) -> String {
-    match page {
-        "welcome" => {
-            let mut o = Obj::new().raw("engines", &engines_json()).raw("settings", &settings_json(b)).raw("sources", &import::json()).bool("isDefault", system::is_default()).str("version", crate::VERSION);
-            if let Some(mb) = binary_mb() {
-                o = o.str("binaryMB", &mb);
-            }
-            o.done()
-        }
-        "newtab" => {
-            let s = &b.settings;
-            let weather = Obj::new()
-                .bool("on", s.weather)
-                .str("place", &s.weather_place)
-                .str("unit", &s.weather_unit)
-                .str("data", weather::cached(b).unwrap_or(""))
-                .done();
-            Obj::new().raw("favorites", &favorites_json(b)).bool("private", b.tabs.is_private()).raw("weather", &weather).str("engineName", search::engine(&s.engine).name).done()
-        }
-        "settings" => Obj::new()
-            .raw("engines", &engines_json())
-            .raw("settings", &settings_json(b))
-            .raw("blocker", &b.blocking.shield.status_json(&b.settings))
-            .bool("isDefault", system::is_default())
-            .str("version", crate::VERSION)
-            .str("commit", crate::COMMIT.map(|c| &c[..c.len().min(7)]).unwrap_or(""))
-            .num("historyCount", b.history.len())
-            .str("update", updater::state_word(b))
-            .raw("spaces", &if web::has_spaces() { spaces::json(b) } else { "null".into() })
-            .done(),
-        "history" => {
-            let items = b.history.recent(3000).into_iter().map(|p| json::array([json::string(&p.url), json::string(&p.title), p.last.to_string()]));
-            Obj::new().raw("history", &json::array(items)).done()
-        }
-        _ => "{}".into(),
-    }
-}
-
-fn favorites_json(b: &Browser) -> String {
-    json::array(b.favorites.list.iter().map(|f| json::array([json::string(&f.url), json::string(&f.title)])))
-}
-
-fn send_favorites(b: &Browser, err: &str) {
-    notify(b, &format!("window.volantFavorites && volantFavorites({}, {})", favorites_json(b), json::string(err)));
-}
-
-/// A page with its data in, and its words fitted to the system it's on (⌘ or Ctrl).
-fn fill(template: &str, data: &str) -> Vec<u8> {
-    let page = system::WORDS.iter().fold(template.to_string(), |t, (mac, here)| t.replace(mac, here));
-    page.replacen("__VOLANT_DATA__", data, 1).into_bytes()
-}
-
-/// Answers a request for a volant:// URL.
-pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
-    let rest = url.strip_prefix("volant://").unwrap_or("");
-    let path = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    // A favourite's icon, served from the page's own origin (volant://newtab/site-icon/host).
-    if let Some((_, key)) = path.split_once("/site-icon/") {
-        return favicons::serve(b, key).unwrap_or(("image/png", Vec::new()));
-    }
-    match path {
-        "app/style.css" => ("text/css", STYLE.as_bytes().to_vec()),
-        "app/volant.js" => ("text/javascript", SCRIPT.as_bytes().to_vec()),
-        "app/icon.svg" => ("image/svg+xml", ICON.as_bytes().to_vec()),
-        "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome"))),
-        "newtab" | "" => {
-            favicons::ensure(b);
-            ("text/html", fill(NEWTAB, &page_data(b, "newtab")))
-        }
-        "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
-        "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
-        "bookmarks" => ("text/html", fill(BOOKMARKS, &Obj::new().raw("bookmarks", &import::bookmarks_json(b)).done())),
-        "import" => ("text/html", fill(IMPORT, &Obj::new().raw("sources", &import::json()).done())),
-        "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
-        "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
-        "error" | "reader" => ("text/html", real_page(url)),
-        _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
-    }
+/// What Volant's pages in HTML share.
+pub fn asset(path: &str) -> Option<(&'static str, String)> {
+    Some(match path {
+        "app/style.css" => ("text/css", STYLE.to_string() + &crate::os::pages::look()),
+        "app/volant.js" => ("text/javascript", SCRIPT.into()),
+        "app/icon.svg" => ("image/svg+xml", ICON.into()),
+        _ => return None,
+    })
 }
 
 /// The address of a page Volant shows in place of `url`: an error, or Reader.
@@ -136,7 +54,7 @@ pub fn stand_in(kind: &str, url: &str) -> String {
 }
 
 /// A page that goes straight on to the one that `stand_in` stood in for.
-fn real_page(url: &str) -> Vec<u8> {
+pub fn real_page(url: &str) -> Vec<u8> {
     let real = url.split_once('?').map(|(_, q)| volant_core::search::decode_query(q)).filter(|u| u.starts_with("http")).unwrap_or("volant://newtab".into());
     format!("<!doctype html><meta name=color-scheme content='light dark'><script>location.replace({})</script>", volant_core::json::string(&real)).into_bytes()
 }
@@ -155,20 +73,6 @@ pub fn reader_page(b: &Browser, a: &volant_core::reader::Article, url: &str) -> 
         .str("html", &a.html)
         .done();
     READER.replacen("__VOLANT_DATA__", &data, 1)
-}
-
-pub fn error_page(url: &str, message: &str, code: isize) -> String {
-    let data = Obj::new().str("url", url).str("host", volant_core::omnibox::host(url)).str("message", message).num("code", code).done();
-    ERROR.replacen("__VOLANT_DATA__", &data, 1)
-}
-
-/// Runs a script in every open Volant page (to tell Settings about changes).
-pub fn notify(b: &Browser, js: &str) {
-    for (id, w) in &b.webs {
-        if b.tabs.get(*id).map(|t| t.url.starts_with("volant://")).unwrap_or(false) {
-            web::eval(w, js);
-        }
-    }
 }
 
 /// A message from one of Volant's pages.
@@ -219,14 +123,14 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             let (url, title) = value.split_once('\t').unwrap_or((value, ""));
             if b.favorites.add(url, title) {
                 b.favorites.save(&b.paths.favorites);
-                send_favorites(b, "");
+                tell(b, News::Favorites(""));
                 favicons::ensure(b);
             } else if volant_core::omnibox::as_url(url).is_none() {
-                send_favorites(b, "That doesn’t look like a web address.");
+                tell(b, News::Favorites("That doesn’t look like a web address."));
             } else if b.favorites.list.len() >= volant_core::store::MAX_FAVORITES {
-                send_favorites(b, "That’s the most favourites the page can show.");
+                tell(b, News::Favorites("That’s the most favourites the page can show."));
             } else {
-                send_favorites(b, "That site is already a favourite.");
+                tell(b, News::Favorites("That site is already a favourite."));
             }
         }
         "favRemove" => {
@@ -255,8 +159,10 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         "weatherPlace" => weather::find_place(value),
         "memory" => super::sleep::look(b),
         "weatherFetch" => weather::refresh(b),
-        "checkUpdates" => updater::check(b, true),
-        "installUpdate" => updater::install(b),
+        #[cfg(target_os = "macos")]
+        "checkUpdates" => crate::os::updater::check(b, true),
+        #[cfg(target_os = "macos")]
+        "installUpdate" => crate::os::updater::install(b),
         "open" => {
             if !value.is_empty() {
                 actions::navigate(b, value);

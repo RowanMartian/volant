@@ -126,9 +126,6 @@ pub struct Address {
 pub fn address(b: &Browser) -> Address {
     let tab = b.tabs.active_tab();
     let url = tab.map_or("", |t| t.url.as_str());
-    if let Some(says) = b.says {
-        return Address { text: says.into(), mark: Mark::Page, dim: false, web: url.starts_with("http") };
-    }
     let host = || omnibox::host(url).to_string();
     let (text, mark, dim) = if url.is_empty() || url == "volant://newtab" {
         ("Search or enter an address".to_string(), Mark::Search, true)

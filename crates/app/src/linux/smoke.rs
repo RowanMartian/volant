@@ -4,7 +4,47 @@
 
 use super::command::{self, Mode};
 use super::{actions, find, theme, web, with, Browser};
+use std::cell::Cell;
+use volant_core::bookmarks::Bookmark;
 use volant_core::store::Appearance;
+
+type Step = (f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>);
+
+thread_local! {
+    /// Pages GTK didn't have there.
+    static MISSING: Cell<Vec<&'static str>> = const { Cell::new(Vec::new()) };
+    /// What the page on the web was called.
+    static TITLE: Cell<String> = const { Cell::new(String::new()) };
+}
+
+/// Goes to one of Volant's pages. GTK should have it there at once.
+fn page(name: &'static str) -> Step {
+    (0.4, None, Box::new(move |b| {
+        actions::navigate(b, &format!("volant://{name}"));
+        native(b, name);
+    }))
+}
+
+/// Notes it if the tab in front isn't showing GTK's page.
+fn native(b: &Browser, name: &'static str) {
+    let shown = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()).is_some_and(|p| unsafe { super::ffi::gtk_stack_get_visible_child(b.ui.stack) == p.root() } && p.name == name);
+    // It should fit the least room there can be, too: beside the sidebar, and in a narrow window.
+    let room = if super::ui::is_narrow(b) { 344 } else { 530 };
+    let mut least = 0;
+    if let Some(p) = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()) {
+        unsafe { super::ffi::gtk_widget_measure(p.root(), 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    }
+    if least > room {
+        eprintln!("smoke: {name} needs {least} px");
+    }
+    if !shown || least > room {
+        MISSING.with(|m| {
+            let mut all = m.take();
+            all.push(name);
+            m.set(all);
+        });
+    }
+}
 
 pub fn run() {
     let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_else(|_| "/tmp/volant-smoke".into());
@@ -19,7 +59,6 @@ pub fn run() {
             std::thread::spawn(move || std::process::Command::new("import").args(["-window", "root", &path]).status());
         }
     };
-    type Step = (f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>);
     let steps: Vec<Step> = vec![
         (4.0, Some("1-welcome"), Box::new(|_| {})),
         (1.5, None, Box::new(move |b| {
@@ -32,7 +71,7 @@ pub fn run() {
         (9.0, Some("2-browsing"), Box::new(|_| {})),
         (1.0, None, Box::new(|b| command::open(b, Mode::Current, ""))),
         (0.5, None, Box::new(|b| command::type_text(b, "gnu"))),
-        (1.5, Some("3-command-bar"), Box::new(|_| {})),
+        (1.2, Some("3-command-bar"), Box::new(|_| {})),
         (1.0, None, Box::new(|b| {
             command::close(b);
             find::open(b);
@@ -42,28 +81,81 @@ pub fn run() {
             find::close(b);
             actions::toggle_reader(b);
         })),
-        (3.0, Some("5-reader"), Box::new(|_| {})),
-        (1.0, None, Box::new(|b| actions::open_or_switch(b, "volant://settings"))),
-        (3.0, Some("6-settings"), Box::new(|_| {})),
+        (3.0, Some("5-reader"), Box::new(move |b| {
+            let title = b.tabs.list.iter().find(|t| t.url == site2).map(|t| t.title.clone()).unwrap_or_default();
+            TITLE.with(|t| t.set(title));
+            actions::toggle_reader(b);
+        })),
+        // Every page of Volant's, light and then dark.
         (1.0, None, Box::new(|b| {
-            b.settings.appearance = Appearance::Dark;
-            theme::refresh(b);
             for (u, t) in [("github.com", "GitHub"), ("en.wikipedia.org", "Wikipedia"), ("rust-lang.org", "Rust")] {
                 b.favorites.add(u, t);
             }
+            for (u, t) in [("https://www.rust-lang.org/", "Rust"), ("https://www.gnome.org/", "GNOME"), ("https://webkitgtk.org/", "WebKitGTK")] {
+                b.bookmarks.add([Bookmark { url: u.into(), title: t.into(), folder: if t == "Rust" { "" } else { "Desktop" }.into() }]);
+            }
+        })),
+        page("newtab"),
+        (1.2, Some("6-newtab"), Box::new(|_| {})),
+        page("settings"),
+        (1.2, Some("6-settings"), Box::new(|_| {})),
+        page("history"),
+        (1.2, Some("6-history"), Box::new(|_| {})),
+        page("bookmarks"),
+        (1.2, Some("6-bookmarks"), Box::new(|_| {})),
+        page("passwords"),
+        (1.2, Some("6-passwords"), Box::new(|_| {})),
+        page("import"),
+        (1.2, Some("6-import"), Box::new(|_| {})),
+        page("blocker"),
+        (1.2, Some("6-blocker"), Box::new(|_| {})),
+        (1.0, None, Box::new(|b| actions::navigate(b, "http://127.0.0.1:59999/"))),
+        (2.5, Some("6-error"), Box::new(|b| native(b, "error"))),
+        // Back to the last of them, and its page is there again.
+        (1.0, None, Box::new(actions::back)),
+        (1.5, None, Box::new(|b| native(b, "blocker"))),
+        (0.5, None, Box::new(|b| {
+            b.settings.appearance = Appearance::Dark;
+            theme::refresh(b);
             actions::open_tab(b, actions::NEWTAB, true);
         })),
-        (5.0, Some("7-home-dark"), Box::new(|_| {})),
+        (3.0, Some("7-newtab-dark"), Box::new(|b| native(b, "newtab"))),
+        page("settings"),
+        (1.2, Some("7-settings-dark"), Box::new(|_| {})),
+        page("welcome"),
+        (1.2, Some("7-welcome-dark"), Box::new(|_| {})),
         (1.0, None, Box::new(actions::toggle_sidebar)),
-        (2.0, Some("8-no-sidebar"), Box::new(|_| {})),
+        (1.2, Some("8-no-sidebar"), Box::new(actions::toggle_sidebar)),
+        (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
+        (1.2, Some("8-narrow"), Box::new(actions::toggle_sidebar)),
+        (1.0, Some("8-narrow-sidebar"), Box::new(|_| {})),
+        (0.6, None, Box::new(actions::toggle_sidebar)),
+        page("newtab"),
+        page("settings"),
+        page("history"),
+        page("passwords"),
+        page("import"),
+        page("blocker"),
+        (0.6, Some("8-narrow-blocker"), Box::new(|_| {})),
+        page("bookmarks"),
+        (0.6, Some("8-narrow-bookmarks"), Box::new(|_| {})),
+        (1.0, None, Box::new(|b| {
+            unsafe { super::ffi::gtk_window_set_default_size(b.window, 1320, 860) };
+            crate::shared::spaces::private(b);
+        })),
+        (2.5, Some("9-private"), Box::new(|b| native(b, "newtab"))),
         (1.0, None, Box::new(move |b| {
-            actions::toggle_sidebar(b);
-            let title = b.tabs.list.iter().find(|t| t.url == site2).map(|t| t.title.clone()).unwrap_or_default();
+            let title = TITLE.with(|t| t.take());
             let live = b.webs.values().filter(|w| !web::uri(w).is_empty()).count();
             let rss = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
             let kb = rss.lines().find_map(|l| l.strip_prefix("Pss:")).unwrap_or("?").trim().to_string();
-            let verdict = if title.is_empty() || live < 4 { "FAIL" } else { "PASS" };
-            let report = format!("first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\n{verdict}\n", b.tabs.len());
+            let missing = MISSING.with(|m| m.take()).join(" ");
+            let verdict = if title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
+            let report = format!(
+                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\n{verdict}\n",
+                b.tabs.len(),
+                if missing.is_empty() { "none" } else { &missing }
+            );
             eprint!("{report}");
             let _ = std::fs::write(format!("{dir}/report.txt"), report);
             super::quit();

@@ -1,7 +1,7 @@
 //! The palette as AppKit colours, following the system's appearance.
 
 use super::{ui, Browser};
-pub use crate::shared::palette::{Rgba, Theme, DARK, LIGHT, PRIVATE};
+pub use super::palette::{Rgba, Theme, DARK, LIGHT, PRIVATE};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor};

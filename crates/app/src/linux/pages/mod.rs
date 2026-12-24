@@ -1,0 +1,313 @@
+//! Volant's own pages, made of GNOME's widgets.
+//!
+//! Each is a page in its tab like any other: WebKit has it in the tab's list of
+//! pages, so Back, sleep and sessions work as they do anywhere. All WebKit gets
+//! to show is an empty page, though; GTK draws the real one over it.
+
+mod blocker;
+mod home;
+mod import;
+mod lists;
+mod missing;
+mod settings;
+mod welcome;
+
+use super::ffi::*;
+use super::gtk::{add, class, clamp, column, words};
+use super::{theme, ui, web, Browser};
+pub use crate::shared::pages::News;
+use crate::shared::pages::{asset, real_page, stand_in};
+use std::ffi::c_int;
+use std::rc::Rc;
+use volant_core::tabs::TabId;
+
+/// What a page of Volant's can do.
+pub trait Page {
+    fn root(&self) -> P;
+    /// Puts the cursor where it's most use.
+    fn focus(&self) {
+        unsafe { gtk_widget_grab_focus(self.root()) };
+    }
+    /// Something it may be showing has changed.
+    fn hear(&self, _: &Browser, _: &News) {}
+    /// The window became narrow, or wide again.
+    fn narrow(&self, _on: bool) {}
+    /// Something was typed that isn't saved.
+    fn unsaved(&self) -> bool {
+        false
+    }
+    /// Goes to its search field, if it has one.
+    fn search(&self) -> bool {
+        false
+    }
+    /// Shows the part of it with this name.
+    fn go(&self, _place: &str) {}
+}
+
+/// A page that's open in a tab.
+pub struct Open {
+    pub name: &'static str,
+    page: Rc<dyn Page>,
+}
+
+impl std::ops::Deref for Open {
+    type Target = dyn Page;
+    fn deref(&self) -> &Self::Target {
+        &*self.page
+    }
+}
+
+/// Where a tab couldn't go, and why.
+pub struct Failed {
+    pub url: String,
+    pub why: String,
+}
+
+/// The names of Volant's pages, and their titles.
+const PAGES: [(&str, &str); 9] = [
+    ("newtab", "New Tab"),
+    ("welcome", "Welcome to Volant"),
+    ("settings", "Settings"),
+    ("history", "History"),
+    ("bookmarks", "Bookmarks"),
+    ("import", "Import"),
+    ("passwords", "Passwords"),
+    ("blocker", "Blocker"),
+    ("error", "Can’t Open This Page"),
+];
+
+/// Which of them an address is of.
+fn page_at(url: &str) -> Option<(&'static str, &'static str)> {
+    let path = url.strip_prefix("volant://")?.split(['?', '#']).next()?.trim_end_matches('/');
+    let path = if path.is_empty() { "newtab" } else { path };
+    PAGES.iter().find(|p| p.0 == path).copied()
+}
+
+/// Answers WebKit's request for a volant:// address.
+pub fn serve(b: &Browser, url: &str) -> (&'static str, String) {
+    let path = url.strip_prefix("volant://").unwrap_or("").split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    if let Some(found) = asset(path) {
+        return found;
+    }
+    if matches!(path, "error" | "reader") {
+        return ("text/html", String::from_utf8(real_page(url)).unwrap_or_default());
+    }
+    let title = match page_at(url) {
+        Some(("newtab", _)) if b.tabs.is_private() => "Private Tab",
+        Some((_, title)) => title,
+        None => "Not Found",
+    };
+    ("text/html", empty_page(title))
+}
+
+fn empty_page(title: &str) -> String {
+    format!("<!doctype html><meta name=color-scheme content='light dark'><title>{title}</title>")
+}
+
+/// The style of Reader, which is a page of HTML: it takes after the rest of the window.
+pub fn look() -> String {
+    super::try_with(|b| {
+        let accent = theme::css_color(theme::color(b, "accent_bg_color"));
+        let bg = theme::css_color(theme::color(b, "view_bg_color"));
+        let vars = |fill: &str, hover: &str, soft: &str, text: &str, t2: &str, t3: &str| {
+            format!("--fill:{fill};--fill-hover:{hover};--fill-soft:{soft};--text:{text};--text2:{t2};--text3:{t3};--accent:{accent};--accent-hover:{accent};--bg:{bg}")
+        };
+        let light = vars("#ebebeb", "#dfdfdf", "#f6f6f6", "#2e2e33", "#6d6d71", "#96969a");
+        let dark = vars("#353538", "#434347", "#29292c", "#ffffff", "#b4b4b8", "#8b8b90");
+        format!("\n:root{{{light}}}\n@media (prefers-color-scheme: dark){{:root{{{dark}}}}}\nbody{{font-family:system-ui,sans-serif}}\n")
+    })
+    .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- in tabs
+
+fn make(b: &mut Browser, id: TabId, name: &str) -> Rc<dyn Page> {
+    match name {
+        "newtab" => home::make(b),
+        "welcome" => welcome::make(b),
+        "settings" => settings::make(b),
+        "blocker" => blocker::make(b),
+        "import" => import::make(b),
+        "error" => missing::make(b, id),
+        _ => lists::make(b, name),
+    }
+}
+
+/// Puts up the page of Volant's a tab is going to, if it's going to one.
+pub fn open(b: &mut Browser, id: TabId) {
+    let Some(w) = b.webs.get(&id) else { return };
+    let url = web::uri(w);
+    let Some((name, _)) = page_at(&url).filter(|p| p.0 != "error" || w.failed.is_some()) else { return };
+    if w.page.as_ref().is_some_and(|p| p.name == name) {
+        return;
+    }
+    close(b, id);
+    let page = make(b, id, name);
+    page.narrow(ui::is_narrow(b));
+    unsafe { gtk_stack_add_child(b.ui.stack, page.root()) };
+    if let Some((_, place)) = url.split_once('#') {
+        page.go(place);
+    }
+    b.webs.get_mut(&id).expect("checked").page = Some(Open { name, page });
+    if b.tabs.active == Some(id) {
+        ui::bring(b);
+    }
+}
+
+fn close(b: &mut Browser, id: TabId) {
+    let Some(page) = b.webs.get_mut(&id).and_then(|w| w.page.take()) else { return };
+    let focused = unsafe {
+        let focus = gtk_window_get_focus(b.window);
+        !focus.is_null() && gtk_widget_is_ancestor(focus, page.root()) != 0
+    };
+    if b.tabs.active == Some(id) {
+        ui::bring(b);
+        if focused {
+            ui::focus_page(b);
+        }
+    }
+    // Not while something in it is being clicked.
+    let (stack, root) = (b.ui.stack, page.root());
+    super::later(move || {
+        unsafe { gtk_stack_remove(stack, root) };
+        drop(page);
+    });
+}
+
+/// A tab got to where it was going: if that's on the web, Volant's page makes way.
+pub fn arrived(b: &mut Browser, id: TabId) {
+    let Some(w) = b.webs.get_mut(&id) else { return };
+    let url = web::uri(w);
+    if !url.starts_with("volant://error") {
+        w.failed = None;
+    }
+    if page_at(&url).is_none_or(|p| p.0 == "error" && w.failed.is_none()) {
+        close(b, id);
+    }
+}
+
+/// Reload: makes the page again.
+pub fn reopen(b: &mut Browser, id: TabId) {
+    close(b, id);
+    open(b, id);
+    ui::focus_page(b);
+}
+
+pub fn go_to(b: &Browser, id: TabId, place: &str) {
+    if let Some(p) = b.webs.get(&id).and_then(|w| w.page.as_ref()) {
+        p.go(place);
+    }
+}
+
+/// Says why a tab couldn't get to a page.
+pub fn failed(b: &mut Browser, id: TabId, why: Failed) {
+    let at = stand_in("error", &why.url);
+    close(b, id);
+    if let Some(w) = b.webs.get_mut(&id) {
+        w.failed = Some(why);
+    }
+    web::load_page(b, id, &empty_page(missing::title(b, id)), &at);
+    open(b, id);
+    if b.tabs.active == Some(id) {
+        ui::focus_page(b);
+    }
+}
+
+/// Tells the open pages about a change.
+pub fn tell(b: &Browser, news: News) {
+    for p in b.webs.values().filter_map(|w| w.page.as_ref()) {
+        p.hear(b, &news);
+    }
+}
+
+// ---------------------------------------------------------------- what they're made of
+
+/// A page that scrolls, with a heading and things under it.
+pub struct Sheet {
+    pub root: P,
+    pub column: P,
+}
+
+pub fn sheet(title: &str, width: c_int) -> Sheet {
+    unsafe {
+        let root = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(root, 2, 1);
+        class(root, "page");
+        let col = column(24);
+        class(col, "sheet");
+        if !title.is_empty() {
+            add(col, &[words(title, "title-1")]);
+        }
+        gtk_scrolled_window_set_child(root, clamp(col, width));
+        Sheet { root, column: col }
+    }
+}
+
+/// `12,345`
+pub fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `1 page`, `12 pages`
+pub fn count(n: usize, what: &str) -> String {
+    format!("{} {what}{}", thousands(n), if n == 1 { "" } else { "s" })
+}
+
+/// How long ago something was, roughly.
+pub fn ago(at: u64) -> String {
+    let mins = super::now().saturating_sub(at) / 60;
+    match mins {
+        _ if at == 0 => "never".into(),
+        0 | 1 => "just now".into(),
+        2..60 => format!("{mins} minutes ago"),
+        60..120 => "an hour ago".into(),
+        120..1440 => format!("{} hours ago", mins / 60),
+        1440..2880 => "yesterday".into(),
+        _ => format!("{} days ago", mins / 1440),
+    }
+}
+
+/// What the blocker is up to, in a line.
+pub fn blocker_status(b: &Browser) -> String {
+    let (sh, s) = (&b.blocking.shield, &b.settings);
+    if !s.ublock {
+        return "Off. Everything loads.".into();
+    }
+    if !sh.status.is_empty() {
+        return sh.status.clone();
+    }
+    let n = sh.counts();
+    let mut line = format!("{} network rules · {} cosmetic filters · {} scriptlets · lists updated {}", thousands(n.network), thousands(n.cosmetic), thousands(n.scriptlets), ago(s.lists_updated));
+    if !sh.ubo_version().is_empty() {
+        line += &format!(" · uBlock Origin {}", sh.ubo_version());
+    }
+    if !sh.error.is_empty() {
+        line += &format!(" · {}", sh.error);
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_of_pages() {
+        let name = |u| page_at(u).map(|p| p.0);
+        assert_eq!(name("volant://settings#spaces"), Some("settings"));
+        assert_eq!(name("volant://newtab/"), Some("newtab"));
+        assert_eq!(name("volant://"), Some("newtab"));
+        assert_eq!(name("volant://reader?https%3A"), None);
+        assert_eq!(name("https://settings/"), None);
+        assert_eq!((count(1, "page"), count(1200, "page")), ("1 page".into(), "1,200 pages".into()));
+        assert_eq!((thousands(7), thousands(1234), thousands(239737)), ("7".into(), "1,234".into(), "239,737".into()));
+    }
+}

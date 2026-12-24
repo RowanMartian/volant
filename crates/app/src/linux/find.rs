@@ -1,8 +1,8 @@
 //! Find on page (Ctrl+F): a small filled bar in the page's top-right corner.
 
 use super::ffi::*;
-use super::icons::{self, Icon};
-use super::{keys, ui, with, Browser};
+use super::gtk::{add, class, icon, icon_button, row, show, when, END, START};
+use super::{actions, keys, ui, with, Browser};
 use std::ffi::{c_int, c_uint};
 
 pub struct FindBar {
@@ -15,44 +15,33 @@ pub struct FindBar {
 impl FindBar {
     pub fn build(stage: P) -> Self {
         unsafe {
-            let bar = gtk_box_new(0, 2);
-            ui::class(bar, "bar");
-            gtk_widget_set_halign(bar, 2);
-            gtk_widget_set_valign(bar, 1);
+            let bar = row(4);
+            class(bar, "bar");
+            gtk_widget_set_halign(bar, END);
+            gtk_widget_set_valign(bar, START);
             let entry = gtk_entry_new();
             gtk_entry_set_placeholder_text(entry, c"Find on page".as_ptr());
-            on(entry, "changed", typed as *const (), 0);
+            gtk_entry_set_icon_from_icon_name(entry, 0, c"edit-find-symbolic".as_ptr());
+            when(entry, "changed", search);
             on(entry, "activate", entered as *const (), 0);
             let count = gtk_label_new(c"".as_ptr());
-            ui::class(count, "count");
-            gtk_box_append(bar, entry);
-            gtk_box_append(bar, count);
-            for (icon, tip, act) in [(Icon::Up, "Previous (Shift+Enter)", 0), (Icon::Down, "Next (Enter)", 1), (Icon::Close, "Close (Esc)", 2)] {
-                let button = ui::icon_button(icons::new(icon, 14), tip);
-                on(button, "clicked", clicked as *const (), act);
-                gtk_box_append(bar, button);
+            class(count, "dim-label numeric");
+            add(bar, &[entry, count]);
+            for (name, tip, act) in [("go-up", "Previous (Shift+Enter)", 0), ("go-down", "Next (Enter)", 1), ("window-close", "Close (Esc)", 2)] {
+                let button = icon_button(icon(name, 16), tip);
+                when(button, "clicked", move |b| if act == 2 { close(b) } else { step(b, act == 0) });
+                add(bar, &[button]);
             }
-            gtk_widget_set_visible(bar, 0);
+            show(bar, false);
             gtk_overlay_add_overlay(stage, bar);
             Self { bar, entry, count, open: false }
         }
     }
 }
 
-unsafe extern "C" fn typed(_: P, _: P) {
-    with(search);
-}
 unsafe extern "C" fn entered(_: P, _: P) {
     keys::soon(|b| step(b, false));
 }
-unsafe extern "C" fn clicked(_: P, act: P) {
-    let act = act as usize;
-    with(move |b| match act {
-        2 => close(b),
-        n => step(b, n == 0),
-    });
-}
-
 fn finder(b: &Browser) -> Option<P> {
     let w = b.tabs.active.and_then(|id| b.webs.get(&id))?;
     Some(unsafe { webkit_web_view_get_find_controller(w.view.0) })
@@ -84,6 +73,10 @@ pub fn has_focus(b: &Browser) -> bool {
 }
 
 pub fn open(b: &mut Browser) {
+    // Volant's own pages look for things their own way, where they do.
+    if let Some(p) = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()) {
+        return if !p.search() { actions::beep(b) };
+    }
     b.find.open = true;
     unsafe {
         gtk_widget_set_visible(b.find.bar, 1);

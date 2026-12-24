@@ -7,7 +7,7 @@
 
 use super::ffi::*;
 use super::{on_main, with, Browser, Paths};
-use crate::shared::pages;
+use crate::shared::pages::{self, News};
 use canard::shield::{Shield, Step, NAME_PREFIX};
 use canard::{ubo, World};
 use std::cell::RefCell;
@@ -103,7 +103,7 @@ pub fn rebuild(b: &mut Browser) {
 
 /// Tells Volant's own pages how the blocker is doing.
 pub fn push_status(b: &Browser) {
-    pages::notify(b, &format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)));
+    pages::tell(b, News::Blocker);
 }
 
 // ---------------------------------------------------------------- WebKitGTK's filter store
@@ -312,7 +312,7 @@ fn load_release(b: &mut Browser, version: &str) {
         let session = Obj(webkit_network_session_new_ephemeral());
         let view = g_object_new(webkit_web_view_get_type(), c"network-session".as_ptr(), session.0, c"user-content-manager".as_ptr(), ucm.0, NONE);
         let view = Obj::keep(view);
-        webkit_web_view_load_html(view.0, c(&html).as_ptr(), c(&base).as_ptr());
+        webkit_web_view_load_alternate_html(view.0, c(&html).as_ptr(), c(&base).as_ptr(), c(&base).as_ptr());
         (view, ucm)
     };
     let from = ucm.0 as usize;

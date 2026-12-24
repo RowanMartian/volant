@@ -2,11 +2,11 @@
 //! filled in by Canard (`canard::logins`); this asks the person in between.
 //! Nothing's saved without asking, or filled in without being asked to.
 
-use super::{instant, pages};
+use super::pages::{self, News};
+use super::instant;
 use crate::os::{after, command, on_main, system, ui, vault, web, with, Browser};
 use canard::logins::{self, Login, Said};
 use std::collections::HashMap;
-use volant_core::json;
 use volant_core::tabs::{TabId, PRIVATE};
 
 #[derive(Default)]
@@ -49,8 +49,7 @@ fn load(b: &mut Browser) {
 
 /// Tells the Passwords page what there is.
 fn tell(b: &Browser, note: &str) {
-    let all = b.logins.known.iter().flatten().map(|l| json::array([json::string(&l.site), json::string(&l.name)]));
-    pages::notify(b, &format!("window.volantLogins && volantLogins({}, {})", json::array(all), json::string(note)));
+    pages::tell(b, News::Logins(b.logins.known.iter().flatten().collect(), note));
 }
 
 /// A page's sign-in form has something to say.

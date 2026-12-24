@@ -3,7 +3,7 @@
 //! `favicon`), and keeps it in `icons/` so the page draws it instantly and
 //! offline. Volant's pages ask for `volant://<page>/site-icon/<host>`.
 
-use super::pages;
+use super::pages::{tell, News};
 use crate::os::{net, on_main, with, Browser};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ pub fn ensure(b: &Browser) {
                 let tmp = p.with_extension("tmp");
                 if std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &p)).is_ok() {
                     on_main(move || {
-                        with(move |b| pages::notify(b, &format!("window.volantIconReady && volantIconReady({})", volant_core::json::string(&k))))
+                        with(move |b| tell(b, News::Icon(&k)))
                     });
                 }
             }

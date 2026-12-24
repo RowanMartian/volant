@@ -2,11 +2,14 @@
 
 use super::ffi::*;
 use super::{actions, blocking, find, later, system, theme, ui, with, Browser, Paths};
-use crate::shared::{files, instant, logins, pages, sleep, spaces};
+use super::pages;
+use crate::shared::pages::{handle, News};
+use crate::shared::{files, instant, logins, sleep, spaces};
 use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
 use volant_core::omnibox;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use volant_core::tabs::{Kept, SpaceId, TabId, PRIVATE};
 
 pub struct WebTab {
@@ -23,6 +26,10 @@ pub struct WebTab {
     recorded: String,
     /// Session storage to put back when its page starts: whose, and what.
     pub storage: Option<(String, String)>,
+    /// The page of Volant's it's on: GTK draws that, over the view.
+    pub page: Option<pages::Open>,
+    /// Why it couldn't get where it was going, while it says so.
+    pub failed: Option<pages::Failed>,
     /// It shares its process with the page that opened it, or one it opened.
     shares: bool,
 }
@@ -159,7 +166,7 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
         let finder = webkit_web_view_get_find_controller(view.0);
         on(finder, "found-text", find::found as *const (), 0);
         on(finder, "failed-to-find-text", find::not_found as *const (), 0);
-        paint_background(view.0);
+        paint_background(b, view.0);
         gtk_widget_set_hexpand(view.0, 1);
         gtk_widget_set_vexpand(view.0, 1);
         gtk_stack_add_child(b.ui.stack, view.0);
@@ -172,7 +179,7 @@ pub fn create(b: &mut Browser, id: TabId, opener: Option<P>) -> P {
             gtk_widget_size_allocate(view.0, &[0, 0, w, h], -1);
         }
         let p = view.0;
-        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None, shares: opener.is_some() });
+        b.webs.insert(id, WebTab { view, ucm, host: String::new(), prepared: String::new(), sent: String::new(), recorded: String::new(), storage: None, page: None, failed: None, shares: opener.is_some() });
         if let Some(w) = b.webs.values_mut().find(|w| Some(w.view.0) == opener) {
             w.shares = true;
         }
@@ -269,7 +276,7 @@ pub fn picture(b: &Browser, id: TabId, done: impl FnOnce(Option<Picture>) + 'sta
         let jpeg = Obj::take(gdk_pixbuf_get_from_texture(texture.0)).and_then(|p| jpeg(&p));
         done(jpeg.map(|jpeg| Picture { jpeg, size }));
     }
-    let Some(w) = b.webs.get(&id) else { return done(None) };
+    let Some(w) = b.webs.get(&id).filter(|w| w.page.is_none()) else { return done(None) };
     let done: Done = Box::new(done);
     unsafe { webkit_web_view_get_snapshot(w.view.0, 0, 0, NULL, taken, Box::into_raw(Box::new(done)) as P) };
 }
@@ -288,7 +295,10 @@ unsafe fn jpeg(pixbuf: &Obj) -> Option<Vec<u8>> {
 /// Tears down a tab's web view, freeing its memory (closing or sleeping a tab).
 pub fn release(b: &mut Browser, id: TabId) {
     logins::gone(b, id);
-    if let Some(t) = b.webs.remove(&id) {
+    if let Some(mut t) = b.webs.remove(&id) {
+        if let Some(page) = t.page.take() {
+            unsafe { gtk_stack_remove(b.ui.stack, page.root()) };
+        }
         unsafe {
             webkit_web_view_stop_loading(t.view.0);
             gtk_stack_remove(b.ui.stack, t.view.0);
@@ -308,11 +318,11 @@ pub fn release(b: &mut Browser, id: TabId) {
 /// What's behind a page: Volant's own colour until there's a page and under
 /// its own ones, and white under the web's, which counts on that. (Pages that
 /// say they can be dark still get a dark one from WebKit.)
-pub fn paint_background(view: P) {
+pub fn paint_background(b: &Browser, view: P) {
     let url = unsafe { text(webkit_web_view_get_uri(view)) };
-    let c = theme::current().content;
-    let c = if url.is_empty() || omnibox::is_internal(&url) { [c.0, c.1, c.2] } else { [1.0; 3] };
-    unsafe { webkit_web_view_set_background_color(view, &Color { r: c[0] as f32, g: c[1] as f32, b: c[2] as f32, a: 1.0 }) };
+    let ours = url.is_empty() || omnibox::is_internal(&url);
+    let c = if ours { theme::color(b, "view_bg_color") } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
+    unsafe { webkit_web_view_set_background_color(view, &c) };
 }
 
 pub fn load(b: &mut Browser, id: TabId, url: &str) {
@@ -329,7 +339,8 @@ pub fn load_page(b: &mut Browser, id: TabId, html: &str, url: &str) {
         w.sent = url.to_string();
         // What's still loading isn't wanted any more.
         unsafe { webkit_web_view_stop_loading(w.view.0) };
-        unsafe { webkit_web_view_load_html(w.view.0, c(html).as_ptr(), c(url).as_ptr()) };
+        // (Loaded any other way, it'd have no place of its own to go back from.)
+        unsafe { webkit_web_view_load_alternate_html(w.view.0, c(html).as_ptr(), c(url).as_ptr(), c(url).as_ptr()) };
     }
 }
 
@@ -337,11 +348,13 @@ pub fn is_loading(w: &WebTab) -> bool {
     unsafe { webkit_web_view_is_loading(w.view.0) != 0 }
 }
 
-/// Whether it's using the camera, microphone or screen, or can be heard.
+/// Whether it's using the camera, microphone or screen, or can be heard, or
+/// holds something that was typed and not saved.
 pub fn is_capturing(w: &WebTab) -> bool {
     let v = w.view.0;
     unsafe {
-        webkit_web_view_get_camera_capture_state(v) != 0
+        w.page.as_ref().is_some_and(|p| p.unsaved())
+            || webkit_web_view_get_camera_capture_state(v) != 0
             || webkit_web_view_get_microphone_capture_state(v) != 0
             || webkit_web_view_get_display_capture_state(v) != 0
             || (webkit_web_view_is_playing_audio(v) != 0 && webkit_web_view_get_is_muted(v) == 0)
@@ -415,7 +428,7 @@ unsafe extern "C" fn serve(req: P, _: P) {
     let ours = view.is_null() || text(webkit_web_view_get_uri(view)).starts_with("volant:");
     let req = Obj(g_object_ref(req));
     with(move |b| {
-        let (mime, body) = if ours { pages::serve(b, &url) } else { ("text/plain", Vec::new()) };
+        let (mime, body) = if ours { pages::serve(b, &url) } else { ("text/plain", String::new()) };
         unsafe {
             let bytes = g_bytes_new(body.as_ptr(), body.len());
             let stream = Obj(g_memory_input_stream_new_from_bytes(bytes));
@@ -425,7 +438,7 @@ unsafe extern "C" fn serve(req: P, _: P) {
     });
 }
 
-/// A message from one of Volant's pages. Web pages have no such handler (it's
+/// A message from Reader. Web pages have no such handler (it's
 /// only there while a tab is on a volant:// page), and aren't listened to.
 unsafe extern "C" fn message(_ucm: P, value: P, data: P) {
     let said = take_text(jsc_value_to_string(value));
@@ -434,7 +447,7 @@ unsafe extern "C" fn message(_ucm: P, value: P, data: P) {
             return;
         }
         let (cmd, value) = said.split_once('\n').unwrap_or((&said, ""));
-        pages::handle(b, Some(id), cmd, value);
+        handle(b, Some(id), cmd, value);
     });
 }
 
@@ -556,10 +569,12 @@ unsafe extern "C" fn load_changed(view: P, event: c_int, data: P) {
     } else if event == 3 {
         for_tab(data, |b, _| sleep::look_soon(b));
     } else if event == 2 {
-        paint_background(view);
         for_tab(data, |b, id| {
+            pages::arrived(b, id);
             if let Some(w) = b.webs.get_mut(&id) {
                 w.storage = None;
+                let view = w.view.0;
+                paint_background(b, view);
             }
             logins::gone(b, id);
         });
@@ -588,7 +603,7 @@ unsafe extern "C" fn load_failed(_view: P, _event: c_int, failing: Str, err: *co
             if let Some(t) = b.tabs.get_mut(id) {
                 t.url = failing.clone();
             }
-            load_page(b, id, &pages::error_page(&failing, &why, code as isize), &pages::stand_in("error", &failing));
+            pages::failed(b, id, pages::Failed { url: failing, why });
             ui::update_row(b, id);
             ui::update_chrome(b);
         })
@@ -661,6 +676,7 @@ unsafe extern "C" fn uri_changed(_view: P, _: P, data: P) {
         if instant::is_spare(b, id) {
             return;
         }
+        pages::open(b, id);
         let w = b.webs.get_mut(&id).expect("checked");
         let url = uri(w);
         if url.is_empty() || url == "about:blank" || url.starts_with("volant://error") || url.starts_with("volant://reader") {
@@ -714,12 +730,45 @@ unsafe extern "C" fn icon_changed(view: P, _: P, data: P) {
     }
     let icon = Obj(g_object_ref(icon));
     for_tab(data, move |b, _| {
-        b.icons.insert(host.clone(), icon);
-        let same: Vec<TabId> = b.tabs.list.iter().filter(|t| omnibox::host(&t.url) == host).map(|t| t.id).collect();
-        for id in same {
-            ui::update_row(b, id);
-        }
+        have_icon(b, &host, icon);
     });
+}
+
+fn have_icon(b: &mut Browser, host: &str, icon: Obj) {
+    b.icons.insert(host.to_string(), icon);
+    let same: Vec<TabId> = b.tabs.list.iter().filter(|t| omnibox::host(&t.url) == host).map(|t| t.id).collect();
+    for id in same {
+        ui::update_row(b, id);
+    }
+    pages::tell(b, News::Icon(host));
+}
+
+/// Asks WebKit for a site's icon from an earlier visit. It's in
+/// [`Browser::icons`] a moment later, if there is one.
+pub fn look_for_icon(b: &Browser, url: &str) {
+    thread_local!(static ASKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new()));
+    unsafe extern "C" fn found(db: P, res: P, host: P) {
+        let host = Box::from_raw(host as *mut String);
+        let mut err = std::ptr::null_mut();
+        match Obj::take(webkit_favicon_database_get_favicon_finish(db, res, &mut err)) {
+            Some(icon) => with(move |b| if !b.icons.contains_key(&*host) { have_icon(b, &host, icon) }),
+            None => {
+                take_error(err);
+            }
+        }
+    }
+    let space = if b.tabs.is_private() { 0 } else { b.tabs.space() };
+    let Some(session) = b.engine.sessions.get(&space).filter(|_| url.starts_with("http")) else { return };
+    if !ASKED.with(|a| a.borrow_mut().insert(url.to_string())) {
+        return;
+    }
+    unsafe {
+        let db = webkit_website_data_manager_get_favicon_database(webkit_network_session_get_website_data_manager(session.0));
+        if !db.is_null() {
+            let host = Box::new(omnibox::host(url).to_string());
+            webkit_favicon_database_get_favicon(db, c(url).as_ptr(), NULL, found, Box::into_raw(host) as P);
+        }
+    }
 }
 
 unsafe extern "C" fn progressed(_view: P, _: P, data: P) {

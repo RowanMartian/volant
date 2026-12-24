@@ -18,6 +18,8 @@ pub mod ui;
 pub mod updater;
 mod views;
 pub mod net;
+pub mod pages;
+mod palette;
 pub mod vault;
 pub mod web;
 

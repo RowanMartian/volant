@@ -519,6 +519,16 @@ impl Shield {
             .done()
     }
 
+    /// Every list there is to choose from.
+    pub fn catalog(&self) -> &[Entry] {
+        &self.catalog
+    }
+
+    /// The trusted sites, one per line.
+    pub fn trusted_text(&self) -> String {
+        self.trusted.join("\n")
+    }
+
     /// The data the blocker's settings page shows.
     pub fn page_data(&self, s: &Settings) -> String {
         let lists = json::array(self.catalog.iter().map(|l| {

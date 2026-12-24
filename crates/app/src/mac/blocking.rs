@@ -6,7 +6,7 @@
 //! keeps compiled rule lists on disk, so at launch Volant only looks them up.
 
 use super::{ns, on_main, with, Browser};
-use crate::shared::pages;
+use crate::shared::pages::{self, News};
 use block2::RcBlock;
 use canard::shield::{Shield, Step, NAME_PREFIX};
 use canard::{ubo, World};
@@ -85,7 +85,7 @@ pub fn rebuild(b: &mut Browser) {
 
 /// Tells Volant's own pages how the blocker is doing.
 pub fn push_status(b: &Browser) {
-    pages::notify(b, &format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)));
+    pages::tell(b, News::Blocker);
 }
 
 // ---------------------------------------------------------------- WebKit's rule lists

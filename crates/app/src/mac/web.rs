@@ -349,7 +349,7 @@ define_class!(
             let s = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
             // Volant's pages are for Volant: a website can't show or probe them.
             let outsider = request.mainDocumentURL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() != "volant");
-            let (mime, body) = if outsider { None } else { super::try_with(|b| pages::serve(b, &s)) }
+            let (mime, body) = if outsider { None } else { super::try_with(|b| super::pages::serve(b, &s)) }
                 .unwrap_or_else(|| ("text/html", if outsider { Vec::new() } else { b"<meta http-equiv=refresh content=0>".to_vec() }));
             let response = {
                 NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(NSURLResponse::alloc(), &url, Some(&ns(mime)), body.len() as isize, Some(&ns("utf-8")))
@@ -798,7 +798,7 @@ fn load_failed(web: &WKWebView, error: &NSError) {
         if instant::spoil(b, id) {
             return;
         }
-        let html = pages::error_page(&failing, &message, code);
+        let html = super::pages::error_page(&failing, &message, code);
         if let Some(t) = b.webs.get(&id) {
             let base = NSURL::URLWithString(&ns(&pages::stand_in("error", &failing)));
             unsafe { t.web.loadHTMLString_baseURL(&ns(&html), base.as_deref()) };
