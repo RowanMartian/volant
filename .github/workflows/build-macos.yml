@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test the engine pieces
-        run: cargo test --locked -p volant-core -p volant-engine -p volant-js -p volant-tools
+        run: cargo test --locked -p volant-core -p volant-tools
 
       - name: Build Volant.app
         env:
@@ -53,16 +53,11 @@ jobs:
         run: |
           export VOLANT_DATA_DIR="$RUNNER_TEMP/volant-data" VOLANT_SMOKE_DIR="$PWD/smoke"
           mkdir -p "$VOLANT_SMOKE_DIR"
-          # A local page for the Canard checks, with a font of the system's as its web font.
-          SITE="$RUNNER_TEMP/smoke-site"; mkdir -p "$SITE"; cp scripts/smoke/* "$SITE/"
-          cp "$(ls /System/Library/Fonts/Supplemental/*.ttf | head -1)" "$SITE/face.ttf"
-          python3 -m http.server 8765 --bind :: --directory "$SITE" > smoke/server-log.txt 2>&1 &
-          python3 scripts/smoke/live.py 8766 > smoke/live-log.txt 2>&1 &
           START=$(date +%s)
           ( dist/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
           PID=$!
-          for i in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill -0 $PID 2>/dev/null && { echo "still running after 120s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
+          for i in $(seq 1 100); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 100s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
           echo "ran for $(( $(date +%s) - START ))s" >> smoke/log.txt
           cat smoke/log.txt smoke/report.txt 2>/dev/null || true
           ls -la smoke
@@ -81,8 +76,6 @@ jobs:
           tail -n 1 smoke/ublock.txt | grep -qx PASS
 
       - name: Updater test (install the current release over a copy of this build)
-        env:
-          VOLANT_GITHUB_TOKEN: ${{ github.token }}
         run: |
           ZIP_URL="https://github.com/${{ github.repository }}/releases/download/latest/Volant-mac.zip"
           if ! curl -sfL -o "$RUNNER_TEMP/release.zip" "$ZIP_URL"; then echo "No release yet; skipping."; exit 0; fi
@@ -113,7 +106,7 @@ jobs:
       - name: Benchmark against Safari, Chrome and Firefox
         if: github.event_name != 'pull_request'
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
           bash scripts/bench/run.sh
           cat bench/results.md >> "$GITHUB_STEP_SUMMARY"

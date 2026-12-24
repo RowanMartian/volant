@@ -8,7 +8,6 @@
 
 use crate::html::{self, Data, Dom, NodeId, ROOT};
 
-#[derive(Clone, Debug, Default)]
 pub struct Article {
     pub title: String,
     pub byline: String,
@@ -456,7 +455,7 @@ fn serialize(d: &Dom, info: &Info, id: NodeId, url: &str, title: &str, out: &mut
             *words += t.split_whitespace().count();
             html::escape_into(t, out, false);
         }
-        Data::Document | Data::Comment(_) | Data::Doctype { .. } | Data::Pi { .. } | Data::CData(_) => {}
+        Data::Document => {}
         Data::Element { name, .. } => {
             let name: &str = name;
             if name == "img" {

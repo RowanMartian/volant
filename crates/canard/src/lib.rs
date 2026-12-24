@@ -1,0 +1,120 @@
+//! Canard: an upgrade for the web engine the operating system ships.
+//!
+//! Volant doesn't carry an engine. macOS has WebKit and Linux has WebKitGTK:
+//! fast, complete, kept secure by the system, and able to use its video
+//! decoders. Canard rides on top of whichever is there and makes it better:
+//!
+//! * **Less to load.** [`shield`] turns uBlock Origin's filters into the
+//!   engine's own content rules, written so that matching them costs each
+//!   request as little as possible, and picks what each site needs besides.
+//! * **Sooner to start.** [`ahead`] looks up the address you're about to open
+//!   while you're still typing, and pages connect to the link you're pointing
+//!   at before you click it.
+//! * **Smoother pages.** Standard scheduling calls the engine has but keeps
+//!   switched off are switched on ([`SWITCHES`]), and ones it lacks are added.
+//!
+//! Nothing here knows about a platform. Before a page loads, the app asks
+//! [`page`] what that page gets, and applies the answer with the calls its
+//! engine has. That is all a new platform needs: a web view that takes content
+//! rules, scripts in two worlds, and optionally feature switches.
+//!
+//! What Canard doesn't do: change what a page is told about the browser, or
+//! get in the way of a site's own checks.
+
+pub mod ahead;
+pub mod shield;
+pub mod ubo;
+
+use volant_core::store::Settings;
+
+/// Where a script runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum World {
+    /// With the page's own scripts.
+    Page,
+    /// Beside them: same document, but its variables are out of the page's reach.
+    Own,
+}
+
+/// A script to run as the document starts.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Script {
+    pub source: String,
+    pub world: World,
+    /// In the page's frames too, not just the page.
+    pub frames: bool,
+}
+
+/// Everything a page gets.
+#[derive(Default, PartialEq, Eq, Debug)]
+pub struct Page {
+    pub scripts: Vec<Script>,
+    /// Whether the content rules apply (not on trusted sites, or with blocking off).
+    pub rules: bool,
+    /// Whether the page's scripts may run.
+    pub javascript: bool,
+}
+
+/// The engine's own switches Canard sets: (name, on). They're WebKit's names; an
+/// engine that doesn't know one is left as it is. `HiddenPage…` makes the
+/// timers of a page you can't see run less and less often.
+pub const SWITCHES: &[(&str, bool)] = &[("RequestIdleCallback", true), ("HiddenPageDOMTimerThrottlingAutoIncreases", true)];
+
+/// The setting for the engine's switch called `name`, if Canard has one.
+/// (WebKit calls the same switch `X` on Linux and `XEnabled` on macOS.)
+pub fn switch(name: &str) -> Option<bool> {
+    SWITCHES.iter().find(|(n, _)| *n == name.strip_suffix("Enabled").unwrap_or(name)).map(|(_, on)| *on)
+}
+
+const CONNECT_JS: &str = include_str!("../../../assets/canard/connect.js");
+const UPGRADE_JS: &str = include_str!("../../../assets/canard/upgrade.js");
+
+/// What the page at `host` gets (`""`: not a web page, like Volant's own).
+pub fn page(s: &Settings, shield: &shield::Shield, host: &str) -> Page {
+    let mut p = Page { javascript: true, ..Page::default() };
+    if host.is_empty() {
+        return p;
+    }
+    if s.canard {
+        p.scripts.push(Script { source: UPGRADE_JS.into(), world: World::Page, frames: false });
+        p.scripts.push(Script { source: CONNECT_JS.into(), world: World::Own, frames: false });
+    }
+    if shield.active(s, host) {
+        p.rules = true;
+        p.javascript = !s.ublock_noscript;
+        p.scripts.extend(shield.scripts(s, host));
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches_by_either_name() {
+        assert_eq!(switch("RequestIdleCallback"), Some(true));
+        assert_eq!(switch("RequestIdleCallbackEnabled"), Some(true));
+        assert_eq!(switch("WebGPUEnabled"), None);
+    }
+
+    #[test]
+    fn own_pages_are_left_alone() {
+        let p = page(&Settings::default(), &shield::Shield::default(), "");
+        assert_eq!(p, Page { javascript: true, ..Page::default() });
+    }
+
+    #[test]
+    fn speedups_and_blocking_switch_separately() {
+        let sh = shield::Shield::default();
+        let mut s = Settings { ublock: true, canard: true, ..Settings::default() };
+        let p = page(&s, &sh, "example.com");
+        assert!(p.rules && p.javascript && p.scripts.len() == 2);
+        s.canard = false;
+        assert!(page(&s, &sh, "example.com").scripts.is_empty());
+        s.ublock_noscript = true;
+        assert!(!page(&s, &sh, "example.com").javascript);
+        s.ublock = false;
+        assert_eq!(page(&s, &sh, "example.com"), Page { javascript: true, ..Page::default() });
+    }
+}

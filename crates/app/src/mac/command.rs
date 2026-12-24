@@ -189,8 +189,10 @@ pub fn changed(b: &mut Browser) {
     let text = b.command.field.stringValue().to_string();
     let grew = text.len() > b.command.typed.len() && text.starts_with(&b.command.typed);
     b.command.typed = text.clone();
+    let mut completed = false;
     if grew && !text.ends_with(' ') {
         if let Some(full) = b.history.complete(&text, super::now()) {
+            completed = true;
             // Keep exactly what was typed and select the rest, so typing on replaces it.
             let low = text.to_ascii_lowercase();
             let low = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://")).unwrap_or(&low);
@@ -209,6 +211,15 @@ pub fn changed(b: &mut Browser) {
     b.command.selected = 0;
     rebuild(b);
     layout(b);
+    // The page at the top is probably where this is going: have its address found by then.
+    // Only for places in the history: an address that's just being typed stays here.
+    if b.settings.canard && !text.is_empty() {
+        match b.command.suggs.first() {
+            Some(Sugg::Page { url, .. }) => canard::ahead::look_up(url),
+            Some(Sugg::Go(url)) if completed || b.history.get(url).is_some() => canard::ahead::look_up(url),
+            _ => {}
+        }
+    }
 }
 
 fn full_text(b: &Browser) -> String {

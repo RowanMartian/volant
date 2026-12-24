@@ -18,6 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "canard"
+version = "0.1.0"
+dependencies = [
+ "volant-core",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -251,6 +258,7 @@ name = "volant"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "canard",
  "dispatch2",
  "objc2",
  "objc2-app-kit",
@@ -260,7 +268,6 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-web-kit",
  "volant-core",
- "volant-engine",
 ]
 
 [[package]]
@@ -268,25 +275,8 @@ name = "volant-core"
 version = "0.1.0"
 
 [[package]]
-name = "volant-engine"
-version = "0.1.0"
-dependencies = [
- "volant-core",
- "volant-js",
-]
-
-[[package]]
-name = "volant-js"
-version = "0.1.0"
-dependencies = [
- "volant-core",
-]
-
-[[package]]
 name = "volant-tools"
 version = "0.1.0"
 dependencies = [
  "volant-core",
- "volant-engine",
- "volant-js",
 ]

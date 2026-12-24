@@ -18,6 +18,6 @@ fn main() {
             std::fs::write(format!("{out}/network-{i}.json"), n).unwrap();
         }
         std::fs::write(format!("{out}/cosmetic.json"), &c.cosmetic).unwrap();
-        std::fs::write(format!("{out}/sites.txt"), c.sites.serialize()).unwrap();
+        std::fs::write(format!("{out}/sites.idx"), c.sites.serialize()).unwrap();
     }
 }

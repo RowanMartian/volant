@@ -168,10 +168,6 @@ pub fn open_tab(b: &mut Browser, url: &str, front: bool) -> TabId {
     let id = b.tabs.open(url, "", false, true, super::now());
     if front || b.tabs.active.is_none() {
         select(b, id);
-    } else if super::engine_view::wants(b, url) {
-        // Canard loads it when the tab comes to the front.
-        web::create(b, id, None);
-        super::engine_view::claim(b, id, url);
     } else {
         let web = web::create(b, id, None);
         web::load(&web, url);
@@ -187,9 +183,6 @@ pub fn new_tab(b: &mut Browser) {
     let current = b.tabs.active_tab().filter(|t| t.url == NEWTAB).map(|t| t.id);
     match current.and_then(|id| b.webs.get(&id)) {
         // Already on a new tab: just put the cursor in its search field.
-        Some(_) if super::engine_view::handles(b, current.unwrap_or_default()) => {
-            super::engine_view::eval(b, "window.volantFocus && volantFocus()");
-        }
         Some(w) => {
             b.window.makeFirstResponder(Some(&w.web));
             unsafe { w.web.evaluateJavaScript_completionHandler(&ns("window.volantFocus && volantFocus()"), None) };
@@ -227,11 +220,7 @@ pub fn select(b: &mut Browser, id: TabId) {
         Some(w) => w.web.clone(),
         None => {
             let w = web::create(b, id, None);
-            if super::engine_view::wants(b, &url) && !super::engine_view::handles(b, id) {
-                super::engine_view::claim(b, id, &url); // runs once the tab is in front
-            } else if !super::engine_view::handles(b, id) {
-                web::load(&w, &url);
-            }
+            web::load(&w, &url);
             w
         }
     };
@@ -248,7 +237,6 @@ pub fn select(b: &mut Browser, id: TabId) {
     ui::sync_tabs(b);
     ui::update_progress(b);
     ui::scroll_to_active(b);
-    super::engine_view::sync(b);
 }
 
 pub fn close_tab(b: &mut Browser, id: TabId) {
@@ -256,7 +244,6 @@ pub fn close_tab(b: &mut Browser, id: TabId) {
         return;
     }
     let was_front = b.tabs.active == Some(id);
-    super::engine_view::forget(b, id);
     web::release(b, id);
     let next = b.tabs.close(id);
     match next {
@@ -304,22 +291,6 @@ pub fn navigate(b: &mut Browser, url: &str) {
         open_tab(b, url, true);
         return;
     };
-    // Canard runs this tab, or should draw this site: the engine loads it (WebKit stays empty).
-    if (url.starts_with("http") && super::engine_view::handles(b, id)) || super::engine_view::wants(b, url) {
-        if !b.webs.contains_key(&id) {
-            // Asleep: waking it takes it to the new address.
-            let was = super::engine_view::handles(b, id);
-            if let Some(t) = b.tabs.get_mut(id) {
-                t.url = url.to_string();
-            }
-            select(b, id);
-            if !was {
-                return;
-            }
-        }
-        super::engine_view::claim(b, id, url);
-        return;
-    }
     if let Some(t) = b.tabs.get_mut(id) {
         t.url = url.to_string();
     }
@@ -346,10 +317,6 @@ pub fn in_reader(b: &Browser, id: TabId) -> bool {
 /// returns to the original page.
 pub fn toggle_reader(b: &mut Browser) {
     let Some(id) = b.tabs.active else { return };
-    if super::engine_view::handles(b, id) {
-        beep(); // Canard's WebKit view is empty: nothing to read
-        return;
-    }
     let Some(web) = b.webs.get(&id).map(|w| w.web.clone()) else { return };
     if in_reader(b, id) {
         unsafe { web.goBack() };
@@ -380,8 +347,6 @@ pub fn toggle_reader(b: &mut Browser) {
                         let base = NSURL::URLWithString(&ns("volant://reader"));
                         unsafe { w.web.loadHTMLString_baseURL(&ns(&page), base.as_deref()) };
                     }
-                    // Experimental: Volant's own engine draws the article over that page.
-                    super::engine_view::show(b, id, a, &url);
                 });
             });
         });
@@ -398,27 +363,18 @@ fn active_web(b: &Browser) -> Option<Retained<WKWebView>> {
 }
 
 pub fn back(b: &mut Browser) {
-    if super::engine_view::travel(b, -1) {
-        return;
-    }
     if let Some(w) = active_web(b) {
         unsafe { w.goBack() };
     }
 }
 
 pub fn forward(b: &mut Browser) {
-    if super::engine_view::travel(b, 1) {
-        return;
-    }
     if let Some(w) = active_web(b) {
         unsafe { w.goForward() };
     }
 }
 
 pub fn reload_or_stop(b: &mut Browser) {
-    if super::engine_view::travel(b, 0) {
-        return;
-    }
     if let Some(w) = active_web(b) {
         unsafe {
             if w.isLoading() {
@@ -431,9 +387,6 @@ pub fn reload_or_stop(b: &mut Browser) {
 }
 
 pub fn reload(b: &mut Browser, hard: bool) {
-    if super::engine_view::travel(b, 0) {
-        return;
-    }
     if let Some(w) = active_web(b) {
         unsafe {
             if hard {

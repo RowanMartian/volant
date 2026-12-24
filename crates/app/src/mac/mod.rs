@@ -13,15 +13,12 @@ mod delegate;
 mod find;
 mod menu;
 mod pages;
-mod sitedata;
 mod theme;
 mod ui;
 mod updater;
 mod views;
-mod engine_view;
 mod favicons;
 mod net;
-mod ubo;
 mod weather;
 mod web;
 
@@ -41,13 +38,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: Option<&str> = option_env!("VOLANT_COMMIT");
 
 pub struct Paths {
+    #[allow(dead_code)]
     pub data: PathBuf,
     pub settings: PathBuf,
     pub session: PathBuf,
     pub history: PathBuf,
     pub favorites: PathBuf,
-    /// Which engine draws each site (`volant_core::sites`).
-    pub sites: PathBuf,
     pub downloads: PathBuf,
 }
 
@@ -61,7 +57,6 @@ impl Paths {
             session: data.join("session.txt"),
             history: data.join("history.log"),
             favorites: data.join("favorites.txt"),
-            sites: data.join("sites.txt"),
             downloads: home.join("Downloads"),
             data,
         }
@@ -87,10 +82,7 @@ pub struct Browser {
     pub history: History,
     pub settings: Settings,
     pub favorites: volant_core::store::Favorites,
-    pub sites: volant_core::sites::Sites,
     pub weather: weather::Cache,
-    pub ubo: ubo::State,
-    pub engine: engine_view::State,
     pub update: updater::State,
     pub paths: Paths,
     pub config: Retained<WKWebViewConfiguration>,
@@ -202,16 +194,14 @@ pub fn run() {
 /// Called once AppKit has finished launching.
 pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
     let paths = Paths::new();
-    net::init_cookies(&paths.data);
-    sitedata::init(&paths.data);
     let settings = Settings::load(&paths.settings);
     let history = History::open(&paths.history);
     let favorites = volant_core::store::Favorites::load(&paths.favorites);
-    let sites = volant_core::sites::Sites::load(&paths.sites);
     theme::apply_appearance(settings.appearance, mtm);
 
     let web_delegate = web::WebDelegate::new(mtm);
     let config = web::make_config(&web_delegate, mtm);
+    blocking::set_switches(&config, settings.canard);
     let window = ui::make_window(&delegate, mtm);
     let ui = ui::Ui::build(&window, &delegate, mtm);
     let browser = Browser {
@@ -223,10 +213,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         history,
         settings,
         favorites,
-        sites,
         weather: Default::default(),
-        ubo: Default::default(),
-        engine: Default::default(),
         update: Default::default(),
         paths,
         config,

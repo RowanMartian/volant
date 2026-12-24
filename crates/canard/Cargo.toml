@@ -1,0 +1,9 @@
+[package]
+name = "canard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Canard: an upgrade layer over the web engine the operating system ships"
+
+[dependencies]
+volant-core = { path = "../core" }

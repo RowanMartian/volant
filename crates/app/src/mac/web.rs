@@ -237,11 +237,11 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn message(&self, _c: &WKUserContentController, msg: &WKScriptMessage) {
             // The hidden page that reads uBlock Origin's latest release.
-            if unsafe { msg.name() }.to_string() == super::ubo::HANDLER {
+            if unsafe { msg.name() }.to_string() == canard::ubo::HANDLER {
                 let body = unsafe { msg.body() };
                 let ptr = unsafe { msg.webView() }.map(|w| Retained::as_ptr(&w) as usize).unwrap_or(0);
                 if let Some(text) = body.downcast_ref::<NSString>().map(|s| s.to_string()) {
-                    with(move |b| super::ubo::received(b, ptr, &text));
+                    with(move |b| super::blocking::release_answered(b, ptr, &text));
                 }
                 return;
             }
@@ -447,20 +447,6 @@ fn decide_navigation(web: &WKWebView, action: &WKNavigationAction) -> WKNavigati
             return WKNavigationActionPolicy::Cancel;
         }
     }
-    // A link to a site Canard draws: Volant's own engine takes the tab from WebKit.
-    if kind == WKNavigationType::LinkActivated && main_frame && (scheme == "http" || scheme == "https") {
-        let base = |u: &str| u.split('#').next().unwrap_or(u).to_string();
-        let here = unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-        if base(&here) != base(&url) {
-            let ptr = ptr_of(web);
-            let take = super::try_with(|b| tab_of(b, ptr).filter(|&id| !super::engine_view::handles(b, id) && super::engine_view::wants(b, &url))).flatten();
-            if let Some(id) = take {
-                let url = url.clone();
-                super::later(move || with(move |b| super::engine_view::claim(b, id, &url)));
-                return WKNavigationActionPolicy::Cancel;
-            }
-        }
-    }
     // mailto:, tel:, zoommtg:, and other app links go to the app that handles them.
     if !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "volant" | "javascript" | "") {
         if let Some(u) = req.URL() {
@@ -474,8 +460,7 @@ fn decide_navigation(web: &WKWebView, action: &WKNavigationAction) -> WKNavigati
     WKNavigationActionPolicy::Allow
 }
 
-/// Just before a main-frame load: the tab's rule lists and scripts for the site it's going to,
-/// and JavaScript off if "Disable JavaScript" is on (never on Volant's own pages).
+/// Just before a main-frame load: gives the tab what Canard says the page it's going to gets.
 fn prepare_page(web: &WKWebView, action: &WKNavigationAction, prefs: &WKWebpagePreferences) {
     let main_frame = unsafe { action.targetFrame() }.map(|f| unsafe { f.isMainFrame() }).unwrap_or(true);
     let url = unsafe { action.request() }.URL();
@@ -486,12 +471,10 @@ fn prepare_page(web: &WKWebView, action: &WKNavigationAction, prefs: &WKWebpageP
         if !main_frame {
             return;
         }
-        if let Some(id) = tab_of(b, ptr) {
-            let ucc = b.webs[&id].ucc.clone();
-            super::blocking::prepare_navigation(b, &ucc, if http { &host } else { "" });
+        if let Some(w) = tab_of(b, ptr).and_then(|id| b.webs.get(&id)) {
+            let javascript = super::blocking::prepare(b, &w.ucc, if http { &host } else { "" });
+            unsafe { prefs.setAllowsContentJavaScript(javascript) };
         }
-        let no_js = http && b.settings.ublock_noscript && super::blocking::site_on(b, &host);
-        unsafe { prefs.setAllowsContentJavaScript(!no_js) };
     });
 }
 
@@ -556,10 +539,6 @@ fn changed(b: &mut Browser, ptr: usize, key: &str) {
     let Some(id) = tab_of(b, ptr) else { return };
     let active = b.tabs.active == Some(id);
     let web = b.webs[&id].web.clone();
-    // Canard runs this tab: WebKit's (empty) page isn't what the tab shows.
-    if matches!(key, "title" | "URL") && super::engine_view::handles(b, id) {
-        return;
-    }
     match key {
         "title" => {
             let title = unsafe { web.title() }.map(|t| t.to_string()).unwrap_or_default();

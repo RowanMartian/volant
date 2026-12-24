@@ -1,21 +1,19 @@
-//! The document tree every part of Volant works on, and the entry points
-//! that build one from HTML (with the spec parser in [`crate::html5`]).
+//! A from-scratch HTML parser: tokenizer and tree builder in one pass.
+//!
+//! It is built for reading pages, not running them: it produces a document
+//! tree from real-world HTML (unclosed `<p>` and `<li>`, entities, void
+//! elements, raw text in `<script>`), throws away what reading never needs
+//! (comments, script and style bodies), and does it in a single linear scan
+//! with one allocation per node. It is not a full HTML5 tree builder (no
+//! adoption agency, no foreign content), which reading doesn't need either.
 
 pub type NodeId = u32;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Data {
     Document,
     Element { name: Box<str>, attrs: Vec<(Box<str>, String)> },
     Text(String),
-    /// Kept only when parsing for scripts (which can see them), or made by scripts.
-    Comment(String),
-    /// `<!DOCTYPE name PUBLIC "public id" "system id">`.
-    Doctype { name: Box<str>, public_id: String, system_id: String },
-    /// `<?target data?>`: only scripts make these in HTML documents.
-    Pi { target: Box<str>, data: String },
-    /// `<![CDATA[...]]>`: only in XML documents (and made by their scripts).
-    CData(String),
 }
 
 #[derive(Debug)]
@@ -29,81 +27,20 @@ pub struct Node {
 /// parent comes before it, which makes bottom-up passes a reverse loop.
 pub struct Dom {
     pub nodes: Vec<Node>,
-    /// The namespace and prefix of elements made by `createElementNS` and
-    /// in XML documents. Other elements are HTML's (`<svg>` SVG's, `<math>` MathML's).
-    pub ns: std::collections::HashMap<NodeId, (Option<Box<str>>, Option<Box<str>>)>,
-    /// Attributes with a namespace (`setAttributeNS`, XML's prefixed ones):
-    /// per element, (qualified name, namespace, prefix). Others have none.
-    pub attr_ns: std::collections::HashMap<NodeId, Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
-    /// Each `<template>`'s contents: a detached `#document-fragment` element
-    /// holding what was parsed inside it (the template itself has no children).
-    pub contents: std::collections::HashMap<NodeId, NodeId>,
-    /// Changes to the tree, recorded while this is on (scripts' live ranges
-    /// and mutation observers read them).
-    pub log: Option<Vec<Change>>,
-    /// Form controls' state apart from their markup: what was typed into
-    /// them and what was checked or chosen (the attributes stay the defaults).
-    pub live: std::collections::HashMap<NodeId, Live>,
-    /// Shadow trees (see [`Shadow`]).
-    pub shadow: Shadow,
-    /// How far scripts have scrolled boxes that clip their overflow: (left, top).
-    pub scroll: std::collections::HashMap<NodeId, (f32, f32)>,
-    /// Bumped by scripts' changes to the tree, and to attributes: what live lists go by.
-    pub version: (u32, u32),
-}
-
-/// Shadow trees. In a page's tree: each host's shadow root (a detached
-/// `#shadow-root` node, like a template's contents) and each root's host.
-/// In a copy composed for rendering (the flat tree, each host holding its
-/// shadow tree with the slotted nodes in its slots): each node's tree scope
-/// (the document's, 0, isn't stored), the scope each host's shadow tree is,
-/// and slotted nodes' parents in their own tree (their host), which
-/// selectors go by.
-#[derive(Clone, Debug, Default)]
-pub struct Shadow {
-    pub roots: std::collections::HashMap<NodeId, NodeId>,
-    pub hosts: std::collections::HashMap<NodeId, NodeId>,
-    pub scope: std::collections::HashMap<NodeId, u32>,
-    pub host_scope: std::collections::HashMap<NodeId, u32>,
-    pub sel_parent: std::collections::HashMap<NodeId, NodeId>,
-}
-
-impl Shadow {
-    /// A node's tree scope in a composed copy (0: the document's).
-    pub fn scope_of(&self, id: NodeId) -> u32 {
-        if self.scope.is_empty() { 0 } else { self.scope.get(&id).copied().unwrap_or(0) }
-    }
-}
-
-/// A form control's own state, once something changed it.
-#[derive(Clone, Debug, Default)]
-pub struct Live {
-    /// An input's or textarea's value (its "dirty value").
-    pub value: Option<String>,
-    /// A checkbox's or radio button's checkedness.
-    pub checked: Option<bool>,
-    /// An option's selectedness.
-    pub selected: Option<bool>,
-}
-
-/// One change to a document's tree.
-#[derive(Clone, Debug)]
-pub enum Change {
-    /// `node` was taken out of `parent`, where it was child `index`, between `prev` and `next`.
-    Removed { parent: NodeId, node: NodeId, index: u32, prev: Option<NodeId>, next: Option<NodeId> },
-    /// `node` was put into `parent` as child `index`, between `prev` and `next`.
-    Inserted { parent: NodeId, node: NodeId, index: u32, prev: Option<NodeId>, next: Option<NodeId> },
-    /// An attribute was set or removed (`old` is what it was, if it was there).
-    Attr { node: NodeId, name: Box<str>, old: Option<String> },
-    /// A text, comment or processing instruction's data changed from `old`.
-    Data { node: NodeId, old: String },
 }
 
 pub const ROOT: NodeId = 0;
-/// The name of the element that stands for a document fragment.
-pub const FRAGMENT: &str = "#document-fragment";
-/// The name of a shadow root's node.
-pub const SHADOW_ROOT: &str = "#shadow-root";
+
+const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param", "keygen"];
+/// Elements whose content is raw text up to the matching end tag.
+const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript", "template", "svg", "math"];
+/// Raw elements whose text is worth keeping.
+const KEEP_RAW: &[&str] = &["title", "textarea"];
+/// Starting one of these closes an open `<p>`.
+const CLOSES_P: &[&str] = &[
+    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
+    "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul", "li", "dd", "dt",
+];
 
 impl Dom {
     pub fn tag(&self, id: NodeId) -> Option<&str> {
@@ -111,21 +48,6 @@ impl Dom {
             Data::Element { name, .. } => Some(name),
             _ => None,
         }
-    }
-
-    /// Whether a checkbox or radio button is checked (as changed, else as marked up).
-    pub fn checked(&self, id: NodeId) -> bool {
-        self.live.get(&id).and_then(|l| l.checked).unwrap_or_else(|| self.attr(id, "checked").is_some())
-    }
-
-    /// Whether an option is selected (as changed, else as marked up).
-    pub fn selected(&self, id: NodeId) -> bool {
-        self.live.get(&id).and_then(|l| l.selected).unwrap_or_else(|| self.attr(id, "selected").is_some())
-    }
-
-    /// What was typed into (or set on) an input or textarea, if anything.
-    pub fn live_value(&self, id: NodeId) -> Option<&str> {
-        self.live.get(&id).and_then(|l| l.value.as_deref())
     }
 
     pub fn attr(&self, id: NodeId, key: &str) -> Option<&str> {
@@ -157,7 +79,7 @@ impl Dom {
 
     fn text_into(&self, id: NodeId, out: &mut String) {
         match &self.nodes[id as usize].data {
-            Data::Text(t) | Data::CData(t) => out.push_str(t),
+            Data::Text(t) => out.push_str(t),
             _ => {
                 for &c in &self.nodes[id as usize].children {
                     self.text_into(c, out);
@@ -167,95 +89,288 @@ impl Dom {
     }
 }
 
-/// Parses a whole document for reading, as a browser with scripting off
-/// would (`<noscript>` content is markup), leaving out what only scripts
-/// see: comments, the doctype and `<script>` text.
-pub fn parse(html: &str) -> Dom {
-    crate::html5::parse(html, crate::html5::Options { scripting: false, keep_all: false })
+struct Builder {
+    nodes: Vec<Node>,
+    stack: Vec<NodeId>,
 }
 
-/// Parses a whole document for running it: scripting on, everything kept.
-pub fn parse_with_scripts(html: &str) -> Dom {
-    crate::html5::parse(html, crate::html5::Options { scripting: true, keep_all: true })
-}
+impl Builder {
+    fn current(&self) -> NodeId {
+        *self.stack.last().unwrap_or(&ROOT)
+    }
 
-/// A page's document for a browser with scripting off: `<noscript>` content
-/// is markup, and its declarative shadow roots are attached.
-pub fn parse_page_without_scripts(html: &str) -> Dom {
-    let mut dom = crate::html5::parse(html, crate::html5::Options { scripting: false, keep_all: true });
-    attach_declared_shadows(&mut dom);
-    dom
-}
+    fn add(&mut self, data: Data) -> NodeId {
+        let parent = self.current();
+        let id = self.nodes.len() as NodeId;
+        self.nodes.push(Node { parent, children: Vec::new(), data });
+        self.nodes[parent as usize].children.push(id);
+        id
+    }
 
-/// A page's (or a frame's) document: as `parse_with_scripts`, with its
-/// declarative shadow roots attached (DOMParser and XHR leave them templates).
-pub fn parse_page(html: &str) -> Dom {
-    let mut dom = parse_with_scripts(html);
-    attach_declared_shadows(&mut dom);
-    dom
-}
-
-/// Declarative shadow DOM: each `<template shadowrootmode>` becomes its
-/// parent's shadow root (holding what the template held), innermost first.
-/// The root keeps the template's options as attributes (`mode`,
-/// `delegatesfocus`, `clonable`, `serializable`) and is marked `declarative`.
-pub fn attach_declared_shadows(dom: &mut Dom) {
-    attach_declared_shadows_from(dom, 0)
-}
-
-/// The same for the nodes from `from` on (what `setHTMLUnsafe` just parsed).
-pub fn attach_declared_shadows_from(dom: &mut Dom, from: NodeId) {
-    const HOSTS: [&str; 18] = ["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"];
-    let n = dom.nodes.len() as NodeId;
-    // (In document order: of repeated templates the first one wins.)
-    for t in from..n {
-        if dom.tag(t) != Some("template") {
-            continue;
+    fn text(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
         }
-        let Some(mode) = dom.attr(t, "shadowrootmode").map(|m| m.to_ascii_lowercase()).filter(|m| m == "open" || m == "closed") else { continue };
-        let host = dom.parent(t);
-        let ok = host != t
-            && dom.tag(host).is_some_and(|h| !h.starts_with('#') && (HOSTS.contains(&h) || (h.contains('-') && h.starts_with(|c: char| c.is_ascii_lowercase()))))
-            && !dom.shadow.roots.contains_key(&host);
-        if !ok {
-            continue;
-        }
-        let mut attrs: Vec<(Box<str>, String)> = vec![("mode".into(), mode), ("declarative".into(), String::new())];
-        for (from, to) in [("shadowrootdelegatesfocus", "delegatesfocus"), ("shadowrootclonable", "clonable"), ("shadowrootserializable", "serializable")] {
-            if dom.attr(t, from).is_some() {
-                attrs.push((to.into(), String::new()));
+        let parent = self.current();
+        if let Some(&last) = self.nodes[parent as usize].children.last() {
+            if let Data::Text(t) = &mut self.nodes[last as usize].data {
+                decode_into(s, t);
+                return;
             }
         }
-        if dom.attr(t, "shadowrootslotassignment").is_some_and(|v| v.eq_ignore_ascii_case("manual")) {
-            attrs.push(("slotassignment".into(), "manual".into()));
+        let mut t = String::with_capacity(s.len());
+        decode_into(s, &mut t);
+        self.add(Data::Text(t));
+    }
+
+    fn open_name(&self, i: usize) -> &str {
+        match &self.nodes[self.stack[i] as usize].data {
+            Data::Element { name, .. } => name,
+            _ => "",
         }
-        let root = dom.nodes.len() as NodeId;
-        dom.nodes.push(Node { parent: root, children: Vec::new(), data: Data::Element { name: SHADOW_ROOT.into(), attrs } });
-        let kids = match dom.contents.remove(&t) {
-            Some(frag) => std::mem::take(&mut dom.nodes[frag as usize].children),
-            None => std::mem::take(&mut dom.nodes[t as usize].children),
-        };
-        for &k in &kids {
-            dom.nodes[k as usize].parent = root;
+    }
+
+    /// Pops up to and including the nearest open `name`, if it's open
+    /// within the given boundary elements.
+    fn close(&mut self, name: &str, boundary: &[&str]) -> bool {
+        for i in (0..self.stack.len()).rev() {
+            let n = self.open_name(i);
+            if n == name {
+                self.stack.truncate(i);
+                return true;
+            }
+            if boundary.contains(&n) {
+                return false;
+            }
         }
-        dom.nodes[root as usize].children = kids;
-        dom.nodes[host as usize].children.retain(|&c| c != t);
-        dom.nodes[t as usize].parent = t;
-        dom.shadow.roots.insert(host, root);
-        dom.shadow.hosts.insert(root, host);
+        false
+    }
+
+    /// The implied end tags HTML relies on (`<p>a<p>b`, `<li>a<li>b`, ...).
+    fn implied_ends(&mut self, name: &str) {
+        const SCOPE: &[&str] = &["table", "td", "th", "button", "html", "body", "object", "marquee", "template"];
+        if CLOSES_P.contains(&name) {
+            self.close("p", SCOPE);
+        }
+        match name {
+            "li" => {
+                self.close("li", &["ul", "ol", "menu", "table", "body"]);
+            }
+            "dt" | "dd" => {
+                if !self.close("dd", &["dl", "table", "body"]) {
+                    self.close("dt", &["dl", "table", "body"]);
+                }
+            }
+            "tr" => {
+                self.close("tr", &["table", "tbody", "thead", "tfoot"]);
+            }
+            "td" | "th" => {
+                if !self.close("td", &["tr", "table"]) {
+                    self.close("th", &["tr", "table"]);
+                }
+            }
+            "tbody" | "thead" | "tfoot" => {
+                for t in ["tbody", "thead", "tfoot"] {
+                    self.close(t, &["table"]);
+                }
+            }
+            "option" => {
+                self.close("option", &["select", "datalist", "optgroup"]);
+            }
+            "a" => {
+                // Links don't nest.
+                self.close("a", &["p", "div", "li", "td", "body"]);
+            }
+            _ => {}
+        }
     }
 }
 
-/// Parses `html` as the content of an element named `context` (in namespace
-/// `ns`, HTML when None), as `innerHTML` does: the nodes are the root's children.
-pub fn parse_fragment(html: &str, context: &str, ns: Option<&str>) -> Dom {
-    crate::html5::parse_fragment(html, context, ns, crate::html5::Options { scripting: true, keep_all: true })
+fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let mut i = from;
+    while i + needle.len() <= hay.len() {
+        let j = hay[i..hay.len() - needle.len() + 1].iter().position(|b| b.to_ascii_lowercase() == first)? + i;
+        if hay[j..j + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(j);
+        }
+        i = j + 1;
+    }
+    None
+}
+
+/// Parses a whole document.
+pub fn parse(html: &str) -> Dom {
+    let bytes = html.as_bytes();
+    let mut b = Builder { nodes: Vec::with_capacity(html.len() / 40 + 16), stack: Vec::with_capacity(64) };
+    b.nodes.push(Node { parent: ROOT, children: Vec::new(), data: Data::Document });
+    let mut i = 0usize;
+    let n = bytes.len();
+    while i < n {
+        // Text up to the next tag.
+        let lt = memchr(b'<', &bytes[i..]).map(|p| p + i).unwrap_or(n);
+        if lt > i {
+            b.text(&html[i..lt]);
+        }
+        i = lt;
+        if i >= n {
+            break;
+        }
+        let rest = &bytes[i..];
+        if rest.starts_with(b"<!--") {
+            i = find(bytes, i + 4, b"-->").map(|p| p + 3).unwrap_or(n);
+            continue;
+        }
+        if rest.len() > 1 && (rest[1] == b'!' || rest[1] == b'?') {
+            i = memchr(b'>', &bytes[i..]).map(|p| p + i + 1).unwrap_or(n);
+            continue;
+        }
+        if rest.len() > 2 && rest[1] == b'/' && rest[2].is_ascii_alphabetic() {
+            let (name, end) = read_name(html, i + 2);
+            i = memchr(b'>', &bytes[end..]).map(|p| p + end + 1).unwrap_or(n);
+            match name.as_str() {
+                "p" if !b.stack.iter().any(|&s| matches!(&b.nodes[s as usize].data, Data::Element { name, .. } if &**name == "p")) => {
+                    // `</p>` with no open <p> means an empty paragraph.
+                    b.add(Data::Element { name: "p".into(), attrs: Vec::new() });
+                }
+                "br" => {
+                    b.add(Data::Element { name: "br".into(), attrs: Vec::new() });
+                }
+                _ => {
+                    b.close(&name, &[]);
+                }
+            }
+            continue;
+        }
+        if rest.len() > 1 && rest[1].is_ascii_alphabetic() {
+            let (name, mut j) = read_name(html, i + 1);
+            let mut attrs: Vec<(Box<str>, String)> = Vec::new();
+            let mut self_closing = false;
+            // Attributes.
+            loop {
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= n {
+                    break;
+                }
+                match bytes[j] {
+                    b'>' => {
+                        j += 1;
+                        break;
+                    }
+                    b'/' => {
+                        self_closing = true;
+                        j += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+                self_closing = false;
+                let ks = j;
+                while j < n && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'=' | b'>' | b'/') {
+                    j += 1;
+                }
+                if j == ks {
+                    j += 1; // stray character such as a lone quote
+                    continue;
+                }
+                let key = html[ks..j].to_ascii_lowercase();
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let mut value = String::new();
+                if j < n && bytes[j] == b'=' {
+                    j += 1;
+                    while j < n && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                        let q = bytes[j];
+                        let vs = j + 1;
+                        let ve = memchr(q, &bytes[vs..]).map(|p| p + vs).unwrap_or(n);
+                        decode_into(&html[vs..ve], &mut value);
+                        j = (ve + 1).min(n);
+                    } else {
+                        let vs = j;
+                        while j < n && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
+                            j += 1;
+                        }
+                        decode_into(&html[vs..j], &mut value);
+                    }
+                }
+                if !attrs.iter().any(|(k, _)| **k == *key) {
+                    attrs.push((key.into_boxed_str(), value));
+                }
+            }
+            i = j;
+            b.implied_ends(&name);
+            if RAW.contains(&name.as_str()) {
+                let close = format!("</{name}");
+                let end = find_ci(bytes, i, close.as_bytes()).unwrap_or(n);
+                let keep = KEEP_RAW.contains(&name.as_str());
+                let id = b.add(Data::Element { name: name.clone().into_boxed_str(), attrs });
+                if keep && end > i {
+                    let mut t = String::new();
+                    decode_into(&html[i..end], &mut t);
+                    let tid = b.nodes.len() as NodeId;
+                    b.nodes.push(Node { parent: id, children: Vec::new(), data: Data::Text(t) });
+                    b.nodes[id as usize].children.push(tid);
+                }
+                i = memchr(b'>', &bytes[end.min(n)..]).map(|p| p + end + 1).unwrap_or(n);
+                continue;
+            }
+            let void = VOID.contains(&name.as_str());
+            let id = b.add(Data::Element { name: name.into_boxed_str(), attrs });
+            if !void && !self_closing {
+                b.stack.push(id);
+            }
+            continue;
+        }
+        // A lone `<` is text.
+        b.text("<");
+        i += 1;
+    }
+    Dom { nodes: b.nodes }
+}
+
+fn read_name(html: &str, start: usize) -> (String, usize) {
+    let bytes = html.as_bytes();
+    let mut j = start;
+    while j < bytes.len() && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'>' | b'/') {
+        j += 1;
+    }
+    (html[start..j].to_ascii_lowercase(), j)
 }
 
 fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
     hay.iter().position(|&b| b == needle)
 }
 
+fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if from >= hay.len() {
+        return None;
+    }
+    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
+}
+
+/// The named character references that actually show up in articles.
+const ENTITIES: &[(&str, &str)] = &[
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", "\u{a0}"), ("mdash", "—"), ("ndash", "–"),
+    ("hellip", "…"), ("rsquo", "’"), ("lsquo", "‘"), ("rdquo", "”"), ("ldquo", "“"), ("laquo", "«"), ("raquo", "»"), ("copy", "©"),
+    ("reg", "®"), ("trade", "™"), ("middot", "·"), ("bull", "•"), ("times", "×"), ("divide", "÷"), ("euro", "€"), ("pound", "£"),
+    ("yen", "¥"), ("cent", "¢"), ("deg", "°"), ("plusmn", "±"), ("frac12", "½"), ("frac14", "¼"), ("frac34", "¾"), ("sect", "§"),
+    ("para", "¶"), ("shy", "\u{ad}"), ("zwj", "\u{200d}"), ("zwnj", "\u{200c}"), ("thinsp", "\u{2009}"), ("ensp", "\u{2002}"),
+    ("emsp", "\u{2003}"), ("prime", "′"), ("Prime", "″"), ("larr", "←"), ("rarr", "→"), ("uarr", "↑"), ("darr", "↓"), ("hearts", "♥"),
+    ("eacute", "é"), ("egrave", "è"), ("aacute", "á"), ("agrave", "à"), ("ouml", "ö"), ("uuml", "ü"), ("auml", "ä"), ("szlig", "ß"),
+    ("ccedil", "ç"), ("ntilde", "ñ"), ("iacute", "í"), ("oacute", "ó"), ("uacute", "ú"), ("Eacute", "É"), ("minus", "−"), ("le", "≤"),
+    ("ge", "≥"), ("ne", "≠"), ("asymp", "≈"), ("infin", "∞"), ("alpha", "α"), ("beta", "β"), ("pi", "π"), ("mu", "μ"),
+];
+
+/// Appends `s` to `out`, decoding character references.
 pub fn decode_into(s: &str, out: &mut String) {
     let bytes = s.as_bytes();
     let mut last = 0;
@@ -273,7 +388,7 @@ pub fn decode_into(s: &str, out: &mut String) {
                     out.push(c);
                     decoded = true;
                 }
-            } else if let Some(v) = crate::entities::named(name) {
+            } else if let Some((_, v)) = ENTITIES.iter().find(|(k, _)| *k == name) {
                 out.push_str(v);
                 decoded = true;
             }
@@ -325,19 +440,13 @@ mod tests {
                     outline(d, c, out);
                 }
             }
-            Data::Comment(t) => out.push_str(&format!("<!--{t}-->")),
-            Data::Doctype { name, .. } => out.push_str(&format!("<!DOCTYPE {name}>")),
-            Data::Pi { .. } | Data::CData(_) => {}
         }
     }
 
-    /// The body's content as `(tag children)` lists.
     fn shape(html: &str) -> String {
         let d = parse(html);
         let mut s = String::new();
-        for &c in d.children(d.find("body").unwrap()) {
-            outline(&d, c, &mut s);
-        }
+        outline(&d, ROOT, &mut s);
         s
     }
 
@@ -346,7 +455,7 @@ mod tests {
         assert_eq!(shape("<p>a<p>b"), "(p a)(p b)");
         assert_eq!(shape("<ul><li>a<li>b</ul>"), "(ul (li a) (li b))");
         assert_eq!(shape("<p>a<div>b</div>"), "(p a)(div b)");
-        assert_eq!(shape("<table><tr><td>1<td>2<tr><td>3</table>"), "(table (tbody (tr (td 1) (td 2)) (tr (td 3))))");
+        assert_eq!(shape("<table><tr><td>1<td>2<tr><td>3</table>"), "(table (tr (td 1) (td 2)) (tr (td 3)))");
         assert_eq!(shape("<b>x</i>y</b>"), "(b xy)");
     }
 

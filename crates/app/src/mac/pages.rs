@@ -33,8 +33,7 @@ fn settings_json(b: &Browser) -> String {
         .str("appearance", s.appearance.as_str())
         .bool("restore_session", s.restore_session)
         .num("suspend_minutes", s.suspend_minutes)
-        .bool("engine_reader", s.engine_reader)
-        .bool("simple_default", s.simple_default)
+        .bool("canard", s.canard)
         .done()
 }
 
@@ -75,7 +74,7 @@ fn page_data(b: &Browser, page: &str) -> String {
         "settings" => Obj::new()
             .raw("engines", &engines_json())
             .raw("settings", &settings_json(b))
-            .raw("blocker", &blocking::status_json(b))
+            .raw("blocker", &b.blocking.shield.status_json(&b.settings))
             .bool("isDefault", is_default())
             .str("version", super::VERSION)
             .str("commit", super::COMMIT.map(|c| &c[..c.len().min(7)]).unwrap_or(""))
@@ -121,7 +120,7 @@ pub fn serve(b: &Browser, url: &str) -> (&'static str, Vec<u8>) {
         }
         "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings"))),
         "history" => ("text/html", fill(HISTORY, &page_data(b, "history"))),
-        "blocker" => ("text/html", fill(BLOCKER, &blocking::page_data(b))),
+        "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
     }
 }
@@ -154,7 +153,6 @@ pub fn notify(b: &Browser, js: &str) {
             unsafe { w.web.evaluateJavaScript_completionHandler(&ns(js), None) };
         }
     }
-    super::engine_view::notify_own(b, js);
 }
 
 /// A message from one of Volant's pages.
@@ -178,8 +176,8 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 "ublock" | "ublock_cosmetic" | "ublock_fonts" | "ublock_pings" => blocking::rebuild(b),
                 // These apply from the next page load.
                 "ublock_noscript" | "ublock_webrtc" => blocking::push_status(b),
+                "canard" => blocking::set_switches(&b.config, b.settings.canard),
                 "sidebar" => ui::layout(b),
-                "engine_reader" | "reader_size" | "reader_font" => super::engine_view::sync(b),
                 _ => {}
             }
         }
@@ -236,7 +234,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         "removeHistory" => b.history.remove(value),
         "clearHistory" => b.history.clear(),
         "clearData" => clear_website_data(b),
-        "ublockUpdate" => blocking::download(b, true),
+        "ublockUpdate" => blocking::ask(b, |sh, s| sh.refresh(s)),
         "ublockLists" => blocking::set_lists_selected(b, value),
         "ublockMyFilters" => blocking::set_my_filters(b, value),
         "ublockTrusted" => blocking::set_trusted(b, value),
@@ -261,10 +259,7 @@ fn make_default() {
     }
 }
 
-/// Clears what sites keep in both engines: cookies, stored data and caches.
 fn clear_website_data(b: &Browser) {
-    super::net::clear_data();
-    super::sitedata::clear();
     unsafe {
         let store = WKWebsiteDataStore::defaultDataStore(b.mtm);
         let types = WKWebsiteDataStore::allWebsiteDataTypes(b.mtm);

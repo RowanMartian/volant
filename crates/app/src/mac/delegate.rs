@@ -23,8 +23,6 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _n: &NSNotification) {
             let me: Retained<Delegate> = unsafe { Retained::retain(self as *const Self as *mut Self) }.expect("delegate");
-            // Pictures layout draws (inline SVG) at Retina density; sharp on any screen.
-            volant_engine::vector::set_scale(2.0);
             super::start(me, self.mtm());
         }
 
@@ -34,8 +32,6 @@ define_class!(
                 b.session_dirty = true;
                 actions::save_session(b);
             });
-            super::net::save_cookies();
-            super::sitedata::save();
             NSApplicationTerminateReply::TerminateNow
         }
 
@@ -186,10 +182,8 @@ pub fn start_timers(b: &Browser) {
 
 fn housekeeping(b: &mut Browser) {
     actions::save_session(b);
-    super::net::save_cookies();
-    super::sitedata::save_soon();
     actions::sleep_idle(b);
-    super::blocking::maybe_update(b);
+    super::blocking::ask(b, |sh, s| sh.tick(s));
     super::weather::tick(b);
     super::updater::tick(b);
 }
@@ -203,13 +197,12 @@ pub fn ublock_selftest(b: &mut Browser) {
     let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_else(|_| "/tmp/volant-smoke".into());
     let _ = std::fs::create_dir_all(&dir);
     b.settings.onboarded = true;
-    b.settings.simple_default = false;
     b.settings.ublock = true;
     b.settings.ublock_lists = volant_core::ublock::default_lists();
     let started = std::time::Instant::now();
     // My filters: one of each kind, all aimed at example.com. `set` runs in the
     // page's world and `set-attr` in an isolated one, both from uBlock Origin.
-    b.blocking.my_filters = "example.com##+js(set, volantSelfTest, true)\nexample.com##+js(set-attr, body, data-volant-isolated, true)\nexample.com##div:has-text(volant-procedural-check)\nexample.com##p\n".into();
+    b.blocking.shield.my_filters = "example.com##+js(set, volantSelfTest, true)\nexample.com##+js(set-attr, body, data-volant-isolated, true)\nexample.com##div:has-text(volant-procedural-check)\nexample.com##p\n".into();
     // A full refresh, as the timer does it: uBlock Origin's latest release
     // first, then the lists. If launch already started a build, let it finish.
     refresh_when_idle(dir, started, 0);
@@ -218,11 +211,11 @@ pub fn ublock_selftest(b: &mut Browser) {
 fn refresh_when_idle(dir: String, started: std::time::Instant, polls: u32) {
     super::after(1.0, move || {
         with(move |b| {
-            if super::blocking::is_busy(b) && polls < 600 {
+            if b.blocking.shield.busy() && polls < 600 {
                 refresh_when_idle(dir, started, polls + 1);
                 return;
             }
-            super::blocking::download(b, true);
+            super::blocking::ask(b, |sh, s| sh.refresh(s));
             wait_until_compiled(dir, started, 0);
         })
     });
@@ -231,24 +224,24 @@ fn refresh_when_idle(dir: String, started: std::time::Instant, polls: u32) {
 fn wait_until_compiled(dir: String, started: std::time::Instant, polls: u32) {
     super::after(2.0, move || {
         with(move |b| {
-            let ready = !super::blocking::is_busy(b) && !b.blocking.lists.is_empty();
+            let ready = !b.blocking.shield.busy() && !b.blocking.lists.is_empty();
             if !ready && polls < 300 {
                 wait_until_compiled(dir, started, polls + 1);
                 return;
             }
             let compiled_in = started.elapsed();
-            let ubo = super::ubo::version(b).to_string();
+            let ubo = b.blocking.shield.ubo_version().to_string();
             let mut report = format!(
                 "uBlock Origin: {}\nlists ready after {:.1} s ({})\n{} network rules, {} cosmetic filters, {} scriptlets, {} procedural; {} WebKit lists\nerror: {}\n",
                 if ubo.is_empty() { "FAIL: no scriptlets from uBlock Origin's latest release" } else { &ubo },
                 compiled_in.as_secs_f64(),
-                b.blocking.timings,
-                b.blocking.counts.network,
-                b.blocking.counts.cosmetic,
-                b.blocking.counts.scriptlets,
-                b.blocking.counts.procedural,
+                b.blocking.shield.timings,
+                b.blocking.shield.counts().network,
+                b.blocking.shield.counts().cosmetic,
+                b.blocking.shield.counts().scriptlets,
+                b.blocking.shield.counts().procedural,
                 b.blocking.lists.len(),
-                if b.blocking.error.is_empty() { "none" } else { &b.blocking.error },
+                if b.blocking.shield.error.is_empty() { "none" } else { &b.blocking.shield.error },
             );
             if !ready {
                 report.push_str("FAIL: lists never finished compiling\n");
@@ -334,9 +327,7 @@ fn finish_selftest(dir: &str, report: &str) {
 
 /// `--smoke-test`: drives the real app through its main screens, saves
 /// screenshots and a short report to $VOLANT_SMOKE_DIR, then quits. CI runs this.
-pub fn smoke_test(b: &mut Browser) {
-    // WebKit draws the pages until the Canard steps (which switch the default on).
-    b.settings.simple_default = false;
+pub fn smoke_test(b: &Browser) {
     let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_else(|_| "/tmp/volant-smoke".into());
     let _ = std::fs::create_dir_all(&dir);
     let window_id = b.window.windowNumber();
@@ -367,7 +358,7 @@ pub fn smoke_test(b: &mut Browser) {
     let since_exec = super::SHOWN.with(|t| t.get()).unwrap_or_default();
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
     let (s1, s2, s3, s4, s5, s6, s7, s8) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
-    let (s9, s10, s11, s12, s13, s14, s15) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
+    let (s9, s10) = (shot.clone(), shot);
     let (m1, m2) = (mem.clone(), mem);
     let rep = report.clone();
     let dir2 = dir.clone();
@@ -419,9 +410,7 @@ pub fn smoke_test(b: &mut Browser) {
     }));
     step(35.0, Box::new(move |_b| s7("7-home")));
     step(35.5, Box::new(|b| {
-        if b.tabs.active.is_some_and(|id| super::engine_view::handles(b, id)) {
-            super::engine_view::eval(b, "document.getElementById('edit').click()");
-        } else if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
+        if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
             unsafe { w.web.evaluateJavaScript_completionHandler(&super::ns("document.getElementById('edit').click()"), None) };
         }
     }));
@@ -436,131 +425,7 @@ pub fn smoke_test(b: &mut Browser) {
         actions::open_or_switch(b, "volant://blocker");
     }));
     step(42.5, Box::new(move |_b| s10("10-blocker")));
-    // Experimental: the Jet aircraft article in Reader, drawn by Volant's own engine.
-    step(43.0, Box::new(|b| {
-        super::theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
-        super::theme::refresh(b);
-        b.settings.engine_reader = true;
-        actions::select_index(b, 0);
-        super::engine_view::sync(b);
-    }));
-    // Pictures arrive over the network, then the article is laid out again.
-    step(47.0, Box::new(move |_b| s11("11-engine-reader")));
-    // Find on page, searching the engine's own text.
-    step(47.5, Box::new(|b| {
-        super::find::open(b);
-        b.find.field.setStringValue(&super::ns("turbojet"));
-        super::find::changed(b);
-    }));
-    let rep2 = report.clone();
-    step(49.0, Box::new(move |b| {
-        let status = b.find.status.stringValue().to_string();
-        rep2.lock().unwrap().push_str(&format!("engine find \"turbojet\": {status}\n"));
-        s12("12-engine-find");
-    }));
-    // Select a paragraph and copy it, as a triple-click and ⌘C would.
-    let rep3 = report.clone();
-    step(49.5, Box::new(move |b| {
-        super::find::close(b);
-        let copied = super::engine_view::select_and_copy(b, "Frank Whittle").unwrap_or_else(|| "(nothing)".into());
-        rep3.lock().unwrap().push_str(&format!("engine copy: {copied:?}\n"));
-    }));
-    step(51.0, Box::new(move |_b| s13("13-engine-select")));
-    // Canard: the whole Wikipedia page, drawn by Volant's own engine.
-    // Canard by default: typing a Wikipedia address opens it in Volant's own engine.
-    let rep6 = report.clone();
-    step(51.5, Box::new(move |b| {
-        b.settings.engine_reader = false;
-        b.settings.simple_default = true;
-        actions::navigate(b, "https://en.wikipedia.org/wiki/Jet_aircraft");
-        let simple = b.tabs.active.map(|id| super::engine_view::handles(b, id)).unwrap_or(false);
-        let youtube = super::engine_view::wants(b, "https://www.youtube.com/");
-        rep6.lock().unwrap().push_str(&format!("canard by default: wikipedia {simple}, youtube {youtube}\n"));
-    }));
-    step(63.0, Box::new(move |_b| s14("14-canard")));
-    // Search Wikipedia from its own search box: typing, Enter, the form and the next page, all in the engine.
-    step(63.5, Box::new(|b| {
-        super::engine_view::eval(b, "var q = document.getElementById('searchInput') || document.querySelector('input[name=search]'); if (q) q.focus(); console.log('search box: ' + !!q)");
-        super::engine_view::type_and_press(b, "Concorde", "Enter");
-    }));
-    step(72.0, Box::new(move |_b| s15("15-engine-search")));
-    // Volant's own history: Back returns to the article, without WebKit loading anything.
-    let rep4 = report.clone();
-    step(72.5, Box::new(move |b| {
-        let url = b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.url.clone()).unwrap_or_default();
-        let cookies = super::net::cookie_jar().and_then(|j| j.lock().ok().map(|j| j.len())).unwrap_or(0);
-        rep4.lock().unwrap().push_str(&format!("canard after search: {url} ({cookies} cookies)\n"));
-        actions::back(b);
-    }));
-    let rep5 = report.clone();
-    step(77.0, Box::new(move |b| {
-        let id = b.tabs.active;
-        let url = id.and_then(|id| b.tabs.get(id)).map(|t| t.url.clone()).unwrap_or_default();
-        let webkit = id.and_then(|id| b.webs.get(&id)).and_then(|w| unsafe { w.web.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-        rep5.lock().unwrap().push_str(&format!("canard after Back: {url} (WebKit: {:?})\n", webkit));
-    }));
-    // A local page (CI serves scripts/smoke on port 8765) for what Wikipedia doesn't show:
-    // canvas, cookies, typing, same-origin and cross-origin fetch, a web font, sticky and fixed boxes.
-    const LOCAL: &str = "http://127.0.0.1:8765/simple.html";
-    step(77.5, Box::new(|b| actions::navigate(b, LOCAL)));
-    step(82.0, Box::new(|b| {
-        super::engine_view::eval(b, "document.getElementById('q').focus()");
-        super::engine_view::type_and_press(b, "volant", "Enter");
-    }));
-    let (s16, s17) = (shot.clone(), shot.clone());
-    let rep7 = report.clone();
-    step(84.0, Box::new(move |b| {
-        let title = b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default();
-        let simple = b.tabs.active.map(|id| super::engine_view::handles(b, id)).unwrap_or(false);
-        let (layers, fonts, _) = super::engine_view::probe(b);
-        rep7.lock().unwrap().push_str(&format!("canard local: simple {simple}, {layers} fixed/sticky layers, {fonts} web font faces, title {title:?}\n"));
-        s16("16-simple-local");
-        super::engine_view::scroll_to(b, 900.0);
-    }));
-    // Scrolled: the header is held at the top and the badge in the corner.
-    step(85.0, Box::new(move |_b| s17("17-simple-sticky")));
-    // A second tab in front; the first one's page is kept alive behind it, and comes back as it was.
-    let first = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let f2 = first.clone();
-    step(85.5, Box::new(move |b| {
-        *f2.lock().unwrap() = b.tabs.active;
-        actions::open_tab(b, "http://127.0.0.1:8765/simple.html?second", true);
-    }));
-    let (rep8, f3) = (report.clone(), first.clone());
-    step(89.0, Box::new(move |b| {
-        let (_, _, live) = super::engine_view::probe(b);
-        rep8.lock().unwrap().push_str(&format!("canard background tabs kept alive: {live}\n"));
-        if let Some(id) = *f3.lock().unwrap() {
-            actions::select(b, id);
-        }
-    }));
-    let rep9 = report.clone();
-    step(90.5, Box::new(move |b| {
-        let title = b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default();
-        rep9.lock().unwrap().push_str(&format!("canard back to the first tab: {}\n", if title.contains("typed volant") { "resumed as it was" } else { "reloaded" }));
-    }));
-    // A live page (scripts/smoke/live.py is its server): timers, scrolling, sockets, streams, storage.
-    const LIVE: &str = "http://127.0.0.1:8765/live.html";
-    let title = |b: &Browser| {
-        let by = if b.tabs.active.is_some_and(|id| super::engine_view::handles(b, id)) { "Canard" } else { "WebKit, not Canard" };
-        format!("(drawn by {by}) {}", b.tabs.active.and_then(|id| b.tabs.get(id)).map(|t| t.title.clone()).unwrap_or_default())
-    };
-    step(91.0, Box::new(|b| actions::navigate(b, LIVE)));
-    step(94.0, Box::new(|b| super::engine_view::scroll_to(b, 1800.0)));
-    let rep10 = report.clone();
-    step(95.5, Box::new(move |b| {
-        rep10.lock().unwrap().push_str(&format!("canard live: {}\n", title(b)));
-        super::engine_view::eval(b, "scrollTo(0, 300)");
-    }));
-    let rep11 = report.clone();
-    step(96.5, Box::new(move |b| {
-        rep11.lock().unwrap().push_str(&format!("canard live, scrolled by its script: {:.0}\n", super::engine_view::scrolled(b)));
-        super::sitedata::save();
-        actions::navigate(b, "http://127.0.0.1:8765/live.html?again");
-    }));
-    let rep12 = report.clone();
-    step(99.0, Box::new(move |b| rep12.lock().unwrap().push_str(&format!("canard live, again: {}\n", title(b)))));
-    step(99.5, Box::new(move |_b| {
+    step(43.0, Box::new(move |_b| {
         let _ = std::fs::write(format!("{dir2}/report.txt"), rep.lock().unwrap().as_str());
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         app.terminate(None);

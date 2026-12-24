@@ -7,15 +7,18 @@
 //!
 //! * Network filters become WebKit content rules. WebKit compiles them into
 //!   bytecode that runs inside its loader: no script runs on any page to block
-//!   a request. WebKit caps a rule list at 150,000 rules, so the network rules
-//!   are split across several lists, each carrying every exception so `@@`
-//!   filters keep working across the split.
-//! * Plain element-hiding filters become WebKit `css-display-none` rules
-//!   (generic ones batched, site-specific ones grouped by site).
-//! * Scriptlets (`##+js(...)`), procedural cosmetic filters (`:has-text`,
-//!   `:upward`, `:remove`, `:style`, ...) and selectors WebKit's rule compiler
-//!   can't take are indexed by site, and Volant injects just the ones for the
-//!   site you're on, before the page's own scripts run.
+//!   a request. WebKit caps a rule list at 150,000 rules; past that they are
+//!   split across lists that each carry every exception, so `@@` filters keep
+//!   working across the split.
+//! * Element hiding that applies to every site becomes WebKit
+//!   `css-display-none` rules, a few hundred selectors to a rule.
+//! * Everything about one site (its element hiding, scriptlets (`##+js(...)`),
+//!   procedural cosmetic filters (`:has-text`, `:upward`, `:remove`, ...) and
+//!   selectors WebKit's rule compiler can't take) is indexed by site, and
+//!   Volant injects just what the site you're on needs, before its own scripts.
+//!
+//! The rules' shape matters as much as their number: WebKit weighs them for
+//! every request, so `finish` keeps the work per request small.
 //!
 //! Also handled: `!#if` preprocessing, `$important`, `$badfilter`,
 //! `$redirect` (as a block), `$to=`, `$document`/`$generichide`/`$elemhide`/
@@ -194,9 +197,10 @@ pub const FALLBACK: &str = include_str!("../lists/builtin.txt");
 /// uBlock Origin's own default trusted sites.
 pub const DEFAULT_TRUSTED: &[&str] = &[];
 
-/// WebKit refuses a rule list above 150,000 rules; stay well clear so
-/// compiling stays quick.
-pub const SHARD_RULES: usize = 60_000;
+/// WebKit refuses a rule list above 150,000 rules. Every request is matched
+/// against every list, and each carries all the exceptions, so one big list
+/// costs a page less than a few small ones.
+pub const SHARD_RULES: usize = 145_000;
 
 /// Settings that change what gets compiled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,10 +355,6 @@ fn json_list<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
 }
 
 impl Trigger {
-    fn everywhere() -> Self {
-        Self { url_filter: ".*".into(), ..Default::default() }
-    }
-
     fn write(&self, out: &mut String) {
         out.push_str("{\"url-filter\":");
         push_str(out, &self.url_filter);
@@ -452,7 +452,10 @@ fn escape_regex(c: char, out: &mut String) {
     out.push(c);
 }
 
-const HOST_PREFIX: &str = "^[^:]+:(//)?([^/]+\\.)?";
+/// A scheme, then the host's subdomains. (`[^:/]`, not `[^/]`, and no optional
+/// `//`: the matcher WebKit builds from this is smaller, and every request on
+/// every page runs through it.)
+const HOST_PREFIX: &str = "^[^:]+://([^:/]+\\.)?";
 
 /// Translates the address part of a network filter to WebKit's regex subset.
 fn pattern_to_regex(p: &str) -> Option<String> {
@@ -650,9 +653,9 @@ impl Kind {
     }
 }
 
-/// Site-specific scriptlets and cosmetic filters, looked up when a page loads.
-#[derive(Default, Debug)]
-pub struct SiteIndex {
+/// Builds a [`SiteIndex`] while the lists are read.
+#[derive(Default)]
+struct SiteBuilder {
     map: HashMap<String, Vec<u32>>,
     entries: Vec<(Kind, String)>,
     dedupe: HashMap<(Kind, String), u32>,
@@ -678,9 +681,9 @@ impl Bundle {
     }
 }
 
-impl SiteIndex {
+impl SiteBuilder {
     fn add(&mut self, host: &str, kind: Kind, text: &str) {
-        let key = (kind, text.to_string());
+        let key = (kind, text.replace(['\n', '\t'], " "));
         let id = match self.dedupe.get(&key) {
             Some(&id) => id,
             None => {
@@ -696,8 +699,95 @@ impl SiteIndex {
         }
     }
 
+    /// Lays the index out as text (see [`SiteIndex`]). Without `cosmetic`, only scriptlets stay.
+    fn finish(self, cosmetic: bool) -> SiteIndex {
+        let mut text = format!("{SITES_MAGIC}\n");
+        let kept = |k: Kind| cosmetic || matches!(k, Kind::Scriptlet | Kind::ScriptletException);
+        let mut at = Vec::with_capacity(self.entries.len());
+        for (k, t) in &self.entries {
+            at.push(kept(*k).then_some(text.len()));
+            if kept(*k) {
+                text.push(*k as u8 as char);
+                text.push_str(t);
+                text.push('\n');
+            }
+        }
+        let hosts = text.len();
+        let mut names: Vec<&String> = self.map.keys().chain(&self.page_allow).chain(&self.ghide).chain(&self.ehide).chain(&self.shide).collect();
+        names.sort_unstable();
+        names.dedup();
+        for h in names {
+            let ids: Vec<String> = self.map.get(h).into_iter().flatten().filter_map(|&i| at[i as usize]).map(|o| o.to_string()).collect();
+            let off = [('a', &self.page_allow), ('g', &self.ghide), ('x', &self.ehide), ('s', &self.shide)];
+            let flags: String = off.iter().filter(|(_, set)| set.contains(h)).map(|(c, _)| *c).collect();
+            if !ids.is_empty() || !flags.is_empty() {
+                text.push_str(&format!("{h}\t{flags}\t{}\n", ids.join(",")));
+            }
+        }
+        SiteIndex { text, hosts }
+    }
+}
+
+const SITES_MAGIC: &str = "volant-sites 2";
+
+/// Site-specific scriptlets and cosmetic filters, looked up when a page loads.
+///
+/// It is one piece of text, searched where it lies: first the filters, one a
+/// line (a letter for the [`Kind`], then the filter), then the hosts in order,
+/// each with what's switched off there and where its filters are. Nothing is
+/// parsed at launch, and it takes no more memory than its file.
+#[derive(Default, Debug)]
+pub struct SiteIndex {
+    text: String,
+    /// Where the hosts start.
+    hosts: usize,
+}
+
+impl SiteIndex {
+    /// Takes the text [`SiteIndex::text`] gave (an empty index if it isn't one).
+    pub fn parse(text: String) -> Self {
+        let Some((head, body)) = text.rsplit_once(HOSTS_MARK) else { return Self::default() };
+        let Some(hosts) = body.trim().parse().ok().filter(|&h: &usize| h <= head.len() && head.is_char_boundary(h)) else { return Self::default() };
+        if !text.starts_with(SITES_MAGIC) {
+            return Self::default();
+        }
+        let mut text = text;
+        text.truncate(text.rfind(HOSTS_MARK).unwrap_or(0));
+        Self { text, hosts }
+    }
+
+    /// The index as a file.
+    pub fn serialize(&self) -> String {
+        format!("{}{HOSTS_MARK}{}\n", self.text, self.hosts)
+    }
+
     pub fn sites(&self) -> usize {
-        self.map.len()
+        self.text[self.hosts..].lines().count()
+    }
+
+    /// A host's line, found by halving: (what's off there, where its filters are).
+    fn find(&self, host: &str) -> Option<(&str, &str)> {
+        let area = &self.text[self.hosts..];
+        let b = area.as_bytes();
+        let (mut lo, mut hi) = (0, b.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let start = b[lo..mid].iter().rposition(|&c| c == b'\n').map_or(lo, |i| lo + i + 1);
+            let end = b[mid..].iter().position(|&c| c == b'\n').map_or(b.len(), |i| mid + i);
+            let mut f = area[start..end].split('\t');
+            let name = f.next()?;
+            match name.as_bytes().cmp(host.as_bytes()) {
+                std::cmp::Ordering::Equal => return Some((f.next()?, f.next()?)),
+                std::cmp::Ordering::Less => lo = end + 1,
+                std::cmp::Ordering::Greater => hi = start,
+            }
+        }
+        None
+    }
+
+    fn entry(&self, at: usize) -> Option<(Kind, &str)> {
+        let line = self.text.get(at..self.hosts)?.lines().next()?;
+        Some((Kind::from(*line.as_bytes().first()?)?, line.get(1..)?))
     }
 
     /// The host and its parent domains, then entity forms (`google.*`).
@@ -724,52 +814,25 @@ impl SiteIndex {
         keys
     }
 
-    /// The host and its parent domains, then entity forms (`google.*`).
-    pub fn host_keys(host: &str) -> Vec<String> {
-        Self::keys(host)
-    }
-
-    /// Whether `@@||site^$document` turns filtering off on `host` altogether.
-    pub fn page_allowed(&self, host: &str) -> bool {
-        Self::any_key_in(&self.page_allow, &Self::keys(host))
-    }
-
-    /// Which element hiding applies on `host`: (generic, site-specific); None
-    /// when its filtering is off altogether (`@@||site^$document`).
-    pub fn hiding_on(&self, host: &str) -> Option<(bool, bool)> {
-        let keys = Self::keys(host);
-        if keys.is_empty() || Self::any_key_in(&self.page_allow, &keys) {
-            return None;
-        }
-        let none = Self::any_key_in(&self.ehide, &keys);
-        Some((!none && !Self::any_key_in(&self.ghide, &keys), !none && !Self::any_key_in(&self.shide, &keys)))
-    }
-
-    fn any_key_in(set: &HashSet<String>, keys: &[String]) -> bool {
-        keys.iter().any(|k| set.contains(k))
-    }
-
     /// Everything to inject on a page at `host`.
     pub fn lookup(&self, host: &str) -> Bundle {
-        let keys = Self::keys(host);
         let mut b = Bundle::default();
-        if keys.is_empty() || Self::any_key_in(&self.page_allow, &keys) {
+        if host.is_empty() {
             return b;
         }
-        let no_cosmetic = Self::any_key_in(&self.ehide, &keys);
-        let no_generic = no_cosmetic || Self::any_key_in(&self.ghide, &keys);
-        let no_specific = no_cosmetic || Self::any_key_in(&self.shide, &keys);
-        let mut ids: Vec<u32> = Vec::new();
-        for k in &keys {
-            if let Some(v) = self.map.get(k) {
-                ids.extend(v);
-            }
+        let found: Vec<(&str, &str)> = Self::keys(host).iter().filter_map(|k| self.find(k)).collect();
+        let off = |c: char| found.iter().any(|(flags, _)| flags.contains(c));
+        if off('a') {
+            return b;
         }
-        let generic: &[u32] = self.map.get("*").map(Vec::as_slice).unwrap_or(&[]);
+        let no_cosmetic = off('x');
+        let (no_generic, no_specific) = (no_cosmetic || off('g'), no_cosmetic || off('s'));
+        let list = |ids: &str| ids.split(',').filter_map(|i| i.parse::<usize>().ok()).collect::<Vec<_>>();
+        let specific: Vec<usize> = found.iter().flat_map(|(_, ids)| list(ids)).collect();
+        let generic = self.find("*").map(|(_, ids)| list(ids)).unwrap_or_default();
         let mut hide_ex: HashSet<&str> = HashSet::new();
         let mut script_ex: HashSet<&str> = HashSet::new();
-        for &id in &ids {
-            let (k, t) = &self.entries[id as usize];
+        for (k, t) in specific.iter().filter_map(|&i| self.entry(i)) {
             match k {
                 Kind::HideException => {
                     hide_ex.insert(t);
@@ -781,24 +844,22 @@ impl SiteIndex {
             }
         }
         let all_scripts_off = script_ex.contains("");
-        let mut seen: HashSet<u32> = HashSet::new();
-        let specific = ids.iter().map(|&i| (i, false));
-        let generic = generic.iter().map(|&i| (i, true));
-        for (id, is_generic) in specific.chain(generic) {
-            if !seen.insert(id) {
+        let mut seen: HashSet<usize> = HashSet::new();
+        for (at, is_generic) in specific.iter().map(|&i| (i, false)).chain(generic.iter().map(|&i| (i, true))) {
+            if !seen.insert(at) {
                 continue;
             }
-            let (k, t) = &self.entries[id as usize];
+            let Some((k, t)) = self.entry(at) else { continue };
             match k {
                 Kind::Hide | Kind::Procedural => {
-                    if (is_generic && no_generic) || (!is_generic && no_specific) || hide_ex.contains(t.as_str()) {
+                    if (is_generic && no_generic) || (!is_generic && no_specific) || hide_ex.contains(t) {
                         continue;
                     }
-                    if *k == Kind::Hide { b.hide.push(t.clone()) } else { b.procedural.push(t.clone()) }
+                    if k == Kind::Hide { b.hide.push(t.to_string()) } else { b.procedural.push(t.to_string()) }
                 }
                 Kind::Scriptlet => {
-                    if !all_scripts_off && !script_ex.contains(t.as_str()) {
-                        b.scriptlets.push(t.clone());
+                    if !all_scripts_off && !script_ex.contains(t) {
+                        b.scriptlets.push(t.to_string());
                     }
                 }
                 _ => {}
@@ -806,58 +867,10 @@ impl SiteIndex {
         }
         b
     }
-
-    /// A compact text form, so Volant can load the index at launch without re-reading the lists.
-    pub fn serialize(&self) -> String {
-        let mut out = String::with_capacity(self.entries.len() * 48);
-        for (i, (k, t)) in self.entries.iter().enumerate() {
-            out.push_str(&format!("e\t{}\t{}\t{}\n", i, *k as u8 as char, t.replace(['\n', '\t'], " ")));
-        }
-        let mut hosts: Vec<(&String, &Vec<u32>)> = self.map.iter().collect();
-        hosts.sort();
-        for (h, ids) in hosts {
-            let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
-            out.push_str(&format!("m\t{h}\t{}\n", ids.join(",")));
-        }
-        for (tag, set) in [("a", &self.page_allow), ("g", &self.ghide), ("x", &self.ehide), ("s", &self.shide)] {
-            for d in set {
-                out.push_str(&format!("{tag}\t{d}\n"));
-            }
-        }
-        out
-    }
-
-    pub fn parse(text: &str) -> Self {
-        let mut s = Self::default();
-        for line in text.lines() {
-            let mut f = line.splitn(4, '\t');
-            match f.next() {
-                Some("e") => {
-                    let (Some(_), Some(k), Some(t)) = (f.next(), f.next(), f.next()) else { continue };
-                    let Some(k) = k.bytes().next().and_then(Kind::from) else { continue };
-                    s.entries.push((k, t.to_string()));
-                }
-                Some("m") => {
-                    let (Some(h), Some(ids)) = (f.next(), f.next()) else { continue };
-                    let ids: Vec<u32> = ids.split(',').filter_map(|x| x.parse().ok()).filter(|&i: &u32| (i as usize) < s.entries.len()).collect();
-                    s.map.insert(h.to_string(), ids);
-                }
-                Some(tag @ ("a" | "g" | "x" | "s")) => {
-                    let Some(d) = f.next() else { continue };
-                    let set = match tag {
-                        "a" => &mut s.page_allow,
-                        "g" => &mut s.ghide,
-                        "x" => &mut s.ehide,
-                        _ => &mut s.shide,
-                    };
-                    set.insert(d.to_string());
-                }
-                _ => {}
-            }
-        }
-        s
-    }
 }
+
+/// Ends the index in its file, before where the hosts start.
+const HOSTS_MARK: &str = "\u{1e}hosts ";
 
 // ---------------------------------------------------------------- the compiler
 
@@ -872,15 +885,6 @@ pub struct Compiled {
     pub extras: String,
     pub sites: SiteIndex,
     pub stats: Stats,
-    /// The same filters for Volant's own engine.
-    pub native: Native,
-}
-
-/// Network filters and element hiding, matched by Volant itself (see [`crate::blocker`]).
-#[derive(Default)]
-pub struct Native {
-    pub network: crate::blocker::Network,
-    pub hiding: crate::blocker::Hiding,
 }
 
 #[derive(Default, Debug)]
@@ -915,18 +919,13 @@ struct Builder {
     generic_hide: Vec<String>,
     seen_generic: HashSet<String>,
     generic_exceptions: HashMap<String, Vec<String>>,
-    /// selector → (include domains, exclude domains) for WebKit-safe site-specific hiding
-    specific: BTreeMap<(Vec<String>, Vec<String>), Vec<String>>,
-    specific_exceptions: HashSet<(String, String)>,
-    sites: SiteIndex,
+    /// Excluded sites → selectors to hide everywhere else (`~site##.ad`).
+    everywhere_but: BTreeMap<Vec<String>, Vec<String>>,
+    sites: SiteBuilder,
     stats: Stats,
     /// Whether the list being read is one of uBlock Origin's own, which alone
     /// may use the `trusted-*` scriptlets (as in uBO).
     trusted_source: bool,
-    /// Network filters for Volant's engine: (canonical form, filter, exception, important).
-    native_net: Vec<(String, crate::blocker::NetFilter, bool, bool)>,
-    native_seen: HashSet<String>,
-    hiding: crate::blocker::Hiding,
 }
 
 /// `||example.com^$script,third-party` → `||example.com^$script,third-party`
@@ -1009,16 +1008,13 @@ impl Builder {
             return false;
         }
         let procedural = is_procedural(body);
-        let entity = include.iter().chain(&exclude).any(|d| d.ends_with(".*"));
         if exception {
             if include.is_empty() {
                 self.stats.skipped += 1;
                 return false;
             }
             for d in &include {
-                self.hiding.add_off(d, body);
                 self.sites.add(d, Kind::HideException, body);
-                self.specific_exceptions.insert((d.clone(), body.to_string()));
                 if let Some(w) = webkit_domain(d) {
                     self.generic_exceptions.entry(body.to_string()).or_default().push(w);
                 }
@@ -1041,7 +1037,6 @@ impl Builder {
             if safe {
                 if self.seen_generic.insert(body.to_string()) {
                     self.generic_hide.push(body.to_string());
-                    self.hiding.add_generic(body);
                 }
             } else {
                 self.sites.add("*", Kind::Hide, body);
@@ -1053,11 +1048,7 @@ impl Builder {
             // `~site##.ad`: everywhere except those sites.
             if safe {
                 let ex: Vec<String> = exclude.iter().filter_map(|d| webkit_domain(d)).collect();
-                self.specific.entry((Vec::new(), ex)).or_default().push(body.to_string());
-                self.hiding.add_generic(body);
-                for d in &exclude {
-                    self.hiding.add_off(d, body);
-                }
+                self.everywhere_but.entry(ex).or_default().push(body.to_string());
             } else {
                 self.sites.add("*", Kind::Hide, body);
                 for d in &exclude {
@@ -1067,19 +1058,8 @@ impl Builder {
             self.stats.cosmetic_rules += 1;
             return true;
         }
-        if safe && !entity && exclude.is_empty() {
-            let inc: Vec<String> = include.iter().filter_map(|d| webkit_domain(d)).collect();
-            if inc.len() == include.len() {
-                let mut inc = inc;
-                inc.sort();
-                self.specific.entry((inc, Vec::new())).or_default().push(body.to_string());
-                for d in &include {
-                    self.hiding.add_site(d, body);
-                }
-                self.stats.cosmetic_rules += 1;
-                return true;
-            }
-        }
+        // Hiding on named sites goes to the site index, not to WebKit's lists:
+        // WebKit would weigh every site's rules for every request of every page.
         for d in &include {
             self.sites.add(d, Kind::Hide, body);
         }
@@ -1111,8 +1091,6 @@ impl Builder {
         let mut cosmetic_off: Option<&str> = None;
         let mut to_domains: Vec<String> = Vec::new();
         let mut entity_domain = false;
-        let mut native = crate::blocker::NetFilter::with_pattern(pattern);
-        let (mut ntypes, mut not_ntypes) = (0u16, 0u16);
         for o in &opts {
             let (neg, name) = match o.strip_prefix('~') {
                 Some(n) => (true, n),
@@ -1120,28 +1098,13 @@ impl Builder {
             };
             let (key, value) = name.split_once('=').unwrap_or((name, ""));
             match key {
-                "third-party" | "3p" | "strict3p" => {
-                    t.load_type = Some(if neg { "first-party" } else { "third-party" });
-                    native.third_party = Some(!neg);
-                }
-                "first-party" | "1p" | "strict1p" => {
-                    t.load_type = Some(if neg { "third-party" } else { "first-party" });
-                    native.third_party = Some(neg);
-                }
-                "match-case" => {
-                    t.case_sensitive = !neg;
-                    native.match_case = !neg;
-                }
+                "third-party" | "3p" | "strict3p" => t.load_type = Some(if neg { "first-party" } else { "third-party" }),
+                "first-party" | "1p" | "strict1p" => t.load_type = Some(if neg { "third-party" } else { "first-party" }),
+                "match-case" => t.case_sensitive = !neg,
                 "important" => important = true,
                 "all" | "" | "reason" => {}
                 "redirect" | "rewrite" | "empty" | "mp4" => {} // block; WebKit can't serve a stand-in resource
                 "domain" | "from" => {
-                    for d in value.split('|').filter(|d| !d.is_empty()) {
-                        match d.strip_prefix('~') {
-                            Some(x) => native.not_page.push(x.to_ascii_lowercase()),
-                            None => native.page.push(d.to_ascii_lowercase()),
-                        }
-                    }
                     for d in value.split('|') {
                         if d.ends_with(".*") {
                             entity_domain = true;
@@ -1160,12 +1123,6 @@ impl Builder {
                     }
                 }
                 "to" => {
-                    for d in value.split('|').filter(|d| !d.is_empty()) {
-                        match d.strip_prefix('~') {
-                            Some(x) => native.not_to.push(x.to_ascii_lowercase()),
-                            None => native.to.push(d.to_ascii_lowercase()),
-                        }
-                    }
                     for d in value.split('|').filter(|d| !d.starts_with('~') && !d.ends_with(".*")) {
                         to_domains.push(d.to_ascii_lowercase());
                     }
@@ -1173,14 +1130,8 @@ impl Builder {
                 "document" | "doc" if exception => page_allow = true,
                 "generichide" | "ghide" | "elemhide" | "ehide" | "specifichide" | "shide" if exception => cosmetic_off = Some(key),
                 k => match resource_type(k) {
-                    Some(rt) if neg => {
-                        not_types.extend_from_slice(rt);
-                        not_ntypes |= crate::blocker::type_bits(k).unwrap_or(0);
-                    }
-                    Some(rt) => {
-                        types.extend_from_slice(rt);
-                        ntypes |= crate::blocker::type_bits(k).unwrap_or(0);
-                    }
+                    Some(rt) if neg => not_types.extend_from_slice(rt),
+                    Some(rt) => types.extend_from_slice(rt),
                     None => {
                         // removeparam, csp, redirect-rule, denyallow, header, replace, urlskip, method, ...
                         self.stats.skipped += 1;
@@ -1254,16 +1205,6 @@ impl Builder {
             t.url_filter = f;
             triggers.push(t);
         }
-        // The same filter for Volant's engine (not regular expressions, which it doesn't match yet).
-        let regex = pattern.len() > 2 && pattern.starts_with('/') && pattern.ends_with('/');
-        let key = format!("{}{canon}", if exception { "@@" } else { "" });
-        if !regex && self.native_seen.insert(key.clone()) {
-            let base = if ntypes == 0 { crate::blocker::ty::ANY } else { ntypes };
-            native.types = if not_ntypes != 0 { base & !not_ntypes } else { ntypes };
-            if native.types != 0 || (ntypes == 0 && not_ntypes == 0) {
-                self.native_net.push((key, native, exception, important));
-            }
-        }
         for tt in triggers {
             if !self.seen.insert(format!("{}{}", if exception { "a" } else { "b" }, tt.key())) {
                 continue;
@@ -1279,25 +1220,7 @@ impl Builder {
         true
     }
 
-    fn finish(mut self, opts: Options, webkit: bool) -> Compiled {
-        // Volant's own engine: the filters $badfilter doesn't cancel.
-        let mut native = Native::default();
-        for (key, f, exception, important) in std::mem::take(&mut self.native_net) {
-            if !self.badfilters.contains(&key) {
-                native.network.add(&f, exception, important);
-            }
-        }
-        native.network.seal();
-        native.network.block_fonts = opts.block_fonts;
-        native.network.block_pings = opts.block_pings;
-        native.hiding = std::mem::take(&mut self.hiding);
-        if !webkit {
-            if !opts.cosmetic {
-                native.hiding = Default::default();
-            }
-            self.stats.network_rules = native.network.len();
-            return Compiled { sites: self.sites, stats: self.stats, native, ..Default::default() };
-        }
+    fn finish(mut self, opts: Options) -> Compiled {
         // $badfilter: drop the filters it names.
         if !self.badfilters.is_empty() {
             let mut kill_block = HashSet::new();
@@ -1340,51 +1263,27 @@ impl Builder {
             network.push(list.finish());
         }
 
-        // Cosmetic: generic hiding batched (separately for selectors with `#@#`
-        // exceptions), site hiding grouped by site; then generichide/elemhide.
+        // Hiding: only what applies to every site (batched, apart from selectors
+        // some sites are left out of), then the sites it's switched off on.
+        // These rules are for documents alone. Without saying so, WebKit gathers
+        // all of them again for each picture and script a page asks for.
+        let document = |t: Trigger| Trigger { url_filter: ".*".into(), resource_types: vec!["document"], ..t };
         let mut cos = RuleList::new();
         if opts.cosmetic {
-            let mut batch = String::new();
-            let mut n = 0;
-            for s in &self.generic_hide {
-                if let Some(doms) = self.generic_exceptions.get(s) {
-                    let t = Trigger { url_filter: ".*".into(), unless_domain: doms.clone(), ..Default::default() };
-                    cos.push(&t, "css-display-none", Some(s));
-                    continue;
-                }
-                if n > 0 {
-                    batch.push_str(", ");
-                }
-                batch.push_str(s);
-                n += 1;
-                if n == 400 {
-                    cos.push(&Trigger::everywhere(), "css-display-none", Some(&batch));
-                    batch.clear();
-                    n = 0;
-                }
+            let (apart, together): (Vec<&String>, Vec<&String>) = self.generic_hide.iter().partition(|s| self.generic_exceptions.contains_key(*s));
+            for s in apart {
+                cos.push(&document(Trigger { unless_domain: self.generic_exceptions[s].clone(), ..Default::default() }), "css-display-none", Some(s));
             }
-            if n > 0 {
-                cos.push(&Trigger::everywhere(), "css-display-none", Some(&batch));
+            let all = document(Trigger::default());
+            for batch in together.chunks(400) {
+                cos.push(&all, "css-display-none", Some(&batch.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
             }
-            // generichide sites: cancel the generic rules above, before the site-specific ones.
-            let ghide: Vec<String> = self.sites.ghide.iter().chain(&self.sites.ehide).filter_map(|d| webkit_domain(d)).collect();
-            for chunk in ghide.chunks(500) {
-                cos.push(&page_allow_trigger(chunk), "ignore-previous-rules", None);
+            for (sites, sels) in &self.everywhere_but {
+                cos.push(&document(Trigger { unless_domain: sites.clone(), ..Default::default() }), "css-display-none", Some(&sels.join(", ")));
             }
-            for ((inc, exc), sels) in &self.specific {
-                let sels: Vec<&String> = sels
-                    .iter()
-                    .filter(|s| !inc.iter().any(|d| self.specific_exceptions.contains(&(d.trim_start_matches('*').to_string(), (*s).clone()))))
-                    .collect();
-                for group in sels.chunks(200) {
-                    let joined = group.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
-                    let t = Trigger { url_filter: ".*".into(), if_domain: inc.clone(), unless_domain: exc.clone(), ..Default::default() };
-                    cos.push(&t, "css-display-none", Some(&joined));
-                }
-            }
-            let off: Vec<String> = self.sites.ehide.iter().chain(&self.sites.shide).chain(&self.sites.page_allow).filter_map(|d| webkit_domain(d)).collect();
+            let off: Vec<String> = self.sites.ghide.iter().chain(&self.sites.ehide).chain(&self.sites.page_allow).filter_map(|d| webkit_domain(d)).collect();
             for chunk in off.chunks(500) {
-                cos.push(&page_allow_trigger(chunk), "ignore-previous-rules", None);
+                cos.push(&document(page_allow_trigger(chunk)), "ignore-previous-rules", None);
             }
         }
         let cosmetic_rules = cos.rules;
@@ -1400,19 +1299,8 @@ impl Builder {
             // WebKit won't compile an empty list; a rule that can never match keeps the shape simple.
             extras.push(&Trigger { url_filter: "^volant-never-matches:".into(), ..Default::default() }, "block", None);
         }
-        if !opts.cosmetic {
-            self.sites.entries.retain(|_| true);
-            // Cosmetic filtering off: keep only scriptlets in the site index.
-            let keep: Vec<bool> = self.sites.entries.iter().map(|(k, _)| matches!(k, Kind::Scriptlet | Kind::ScriptletException)).collect();
-            for ids in self.sites.map.values_mut() {
-                ids.retain(|&i| keep[i as usize]);
-            }
-        }
         self.stats.network_rules = net_rules;
-        if !opts.cosmetic {
-            native.hiding = Default::default();
-        }
-        Compiled { network, cosmetic: if cosmetic_rules > 0 { cos.finish() } else { String::new() }, extras: extras.finish(), sites: self.sites, stats: self.stats, native }
+        Compiled { network, cosmetic: if cosmetic_rules > 0 { cos.finish() } else { String::new() }, extras: extras.finish(), sites: self.sites.finish(opts.cosmetic), stats: self.stats }
     }
 }
 
@@ -1450,7 +1338,7 @@ fn split_options(body: &str) -> (&str, Option<&str>) {
         // A regex pattern runs to its closing slash.
         let pattern = &body[..i];
         let open_regex = pattern.starts_with('/') && pattern.len() > 1 && !pattern.ends_with('/') && looks_like_regex(pattern);
-        if i > 0 && !open_regex && looks_like_options(&body[i + 1..]) {
+        if !open_regex && looks_like_options(&body[i + 1..]) {
             return (pattern, Some(&body[i + 1..]));
         }
         from = i + 1;
@@ -1476,19 +1364,7 @@ pub fn compile(lists: &[(&str, &str)], opts: Options) -> Compiled {
         let after = b.stats.total() + b.blocks.len() + b.allows.len();
         b.stats.per_list.push((id.to_string(), after.saturating_sub(before)));
     }
-    b.finish(opts, true)
-}
-
-/// Like [`compile`], for Volant's own engine alone (no WebKit rule lists): what it needs at launch.
-pub fn compile_native(lists: &[(&str, &str)], opts: Options) -> Compiled {
-    let mut b = Builder::default();
-    for (id, text) in lists {
-        b.trusted_source = is_trusted_list(id);
-        for line in preprocess(text) {
-            b.line(line);
-        }
-    }
-    b.finish(opts, false)
+    b.finish(opts)
 }
 
 /// Splits a scriptlet call (`name, arg one, 'arg, two'`) into its parts the
@@ -1642,6 +1518,8 @@ mod tests {
         assert_eq!(split_options("||a.example^$~third-party"), ("||a.example^", Some("~third-party")));
         assert_eq!(split_options("||a.example/x$y^$image"), ("||a.example/x$y^", Some("image")));
         assert_eq!(split_options("/banner/ad.js"), ("/banner/ad.js", None));
+        assert_eq!(split_options("$removeparam=utm"), ("", Some("removeparam=utm")));
+        assert!(!one("$removeparam=utm\n||a.example^").network.join("").contains("removeparam"));
         assert!(regex_to_webkit("a$b").is_none() && regex_to_webkit("a^b").is_none() && regex_to_webkit("^ab$").is_some());
     }
 
@@ -1653,8 +1531,10 @@ mod tests {
             "news.example##+js(aopr, adBlock)\ngoogle.*##.g-ad\n@@||quiet.example^$document\n@@||nogeneric.example^$ghide\n",
         ));
         assert!(c.cosmetic.contains("\".ad\"") || c.cosmetic.contains(".ad"), "{}", c.cosmetic);
-        assert!(c.cosmetic.contains("*example.com") && c.cosmetic.contains(".promo"));
+        assert!(!c.cosmetic.contains(".promo"), "one site's hiding stays out of the lists every page is matched against");
+        assert_eq!(c.cosmetic.matches("url-filter").count(), c.cosmetic.matches("[\"document\"]").count(), "hiding is for documents alone");
         let b = c.sites.lookup("www.example.com");
+        assert!(b.hide.contains(&".promo".to_string()));
         assert!(b.procedural.contains(&"h1:has-text(Ad)".to_string()));
         assert!(b.scriptlets.is_empty(), "exception cancels the scriptlet");
         assert!(b.hide.contains(&"div:has(> .sponsored)".to_string()), "generic :has goes to the page");
@@ -1664,7 +1544,13 @@ mod tests {
         assert!(c.sites.lookup("www.google.co.uk").hide.contains(&".g-ad".to_string()), "entity domain");
         assert!(c.sites.lookup("quiet.example").is_empty(), "$document turns everything off");
         assert!(!c.sites.lookup("nogeneric.example").hide.contains(&"div:has(> .sponsored)".to_string()), "ghide");
-        let again = SiteIndex::parse(&c.sites.serialize());
+        let again = SiteIndex::parse(c.sites.serialize());
+        assert_eq!(again.sites(), c.sites.sites());
+        for host in ["a.example.com", "news.example", "google.de", "quiet.example", "nowhere.example", "zzz", ""] {
+            assert_eq!(again.lookup(host), c.sites.lookup(host), "{host}");
+        }
+        assert!(SiteIndex::parse("e\t0\th\t.old\n".into()).lookup("example.com").is_empty(), "an older file is an empty index");
+       
         assert_eq!(again.lookup("www.example.com"), b, "index round-trips");
     }
 

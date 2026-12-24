@@ -37,7 +37,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 </head>
 <body>
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
-<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20 }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832 };</script>
+<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832 };</script>
 <script src="volant://app/volant.js"></script>
 
 <div class="wrap">
@@ -55,6 +55,8 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <label class="select" style="min-width:150px"><select class="field" id="suspend">
         <option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="20">After 20 minutes</option>
         <option value="60">After 1 hour</option><option value="0">Never</option></select></label></div>
+    <div class="row"><div class="tx"><b>Speed up pages <span class="powered">Canard</span></b><small>Connects to a link's site as you point at it, and lets pages use scheduling features that keep scrolling smooth.</small></div>
+      <label class="switch"><input type="checkbox" id="canard"><i></i></label></div>
   </div>
 
   <h2>PRIVACY</h2>
@@ -73,14 +75,6 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
   <div class="group">
     <div class="row"><div class="tx"><b id="def-title"></b><small>Links from other apps open in your default browser</small></div>
       <button class="btn primary" id="make-default">Make Default</button></div>
-  </div>
-
-  <h2>EXPERIMENTAL</h2>
-  <div class="group">
-    <div class="row"><div class="tx"><b>Open pages in Canard</b><small>Canard, Volant's own engine, draws web pages it handles well, with their scripts; WebKit takes over for web apps, video, and pages Canard can't show. View → Canard switches a site either way, and Volant remembers.</small></div>
-      <label class="switch"><input type="checkbox" id="simple-default"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Draw Reader with Canard</b><small>Reader view set by Volant's from-scratch engine, natively, instead of WebKit: text, pictures, tables, Find on page, and selecting and copying text.</small></div>
-      <label class="switch"><input type="checkbox" id="engine-reader"><i></i></label></div>
   </div>
 
   <h2>ABOUT</h2>
@@ -112,11 +106,9 @@ function ago(ts) {
 $('#engine').innerHTML = (V.engines || []).map(([id, name]) => `<option value="${esc(id)}"${id === S.engine ? ' selected' : ''}>${esc(name)}</option>`).join('');
 $('#engine').onchange = (e) => { volant.send('set', 'engine=' + e.target.value); toast('Search engine changed'); };
 $('#restore').checked = S.restore_session !== false;
+$('#canard').checked = S.canard !== false;
+$('#canard').onchange = (e) => volant.send('set', 'canard=' + (e.target.checked ? 1 : 0));
 $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.target.checked ? 1 : 0));
-$('#simple-default').checked = !!S.simple_default;
-$('#simple-default').onchange = (e) => volant.send('set', 'simple_default=' + (e.target.checked ? 1 : 0));
-$('#engine-reader').checked = !!S.engine_reader;
-$('#engine-reader').onchange = (e) => volant.send('set', 'engine_reader=' + (e.target.checked ? 1 : 0));
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
 
