@@ -13,6 +13,8 @@ type Step = (f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>);
 thread_local! {
     /// Pages GTK didn't have there.
     static MISSING: Cell<Vec<&'static str>> = const { Cell::new(Vec::new()) };
+    /// The jet flew when something was looked for, and was gone after.
+    static FLEW: Cell<bool> = const { Cell::new(false) };
     /// What the page on the web was called.
     static TITLE: Cell<String> = const { Cell::new(String::new()) };
 }
@@ -146,6 +148,11 @@ pub fn run() {
             actions::open_tab(b, actions::NEWTAB, true);
         })),
         (3.0, Some("7-newtab-dark"), Box::new(|b| native(b, "newtab"))),
+        // The jet, off over the page that's coming.
+        (0.5, None, Box::new(|b| crate::shared::pages::handle(b, None, "go", "example.com"))),
+        (0.35, Some("7-jet-off"), Box::new(|_| {})),
+        (0.45, Some("7-jet-away"), Box::new(|b| FLEW.with(|f| f.set(b.ui.sky.as_ref().is_some_and(|s| s.is_flying()))))),
+        (1.5, Some("7-jet-gone"), Box::new(|b| if b.ui.sky.as_ref().is_some_and(|s| s.is_flying()) { FLEW.with(|f| f.set(false)) })),
         page("settings"),
         (1.2, Some("7-settings-dark"), Box::new(|_| {})),
         page("welcome"),
@@ -176,9 +183,10 @@ pub fn run() {
             let rss = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
             let kb = rss.lines().find_map(|l| l.strip_prefix("Pss:")).unwrap_or("?").trim().to_string();
             let missing = MISSING.with(|m| m.take()).join(" ");
-            let verdict = if title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
+            let flew = FLEW.with(|f| f.get());
+            let verdict = if !flew || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
-                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\n{verdict}\n",
+                "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nthe jet flew by, and was gone after: {flew}\n{verdict}\n",
                 b.tabs.len(),
                 if missing.is_empty() { "none" } else { &missing }
             );

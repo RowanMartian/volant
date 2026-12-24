@@ -3,7 +3,7 @@
 //! Reader is the same page on both.
 
 use super::{favicons, import, logins, spaces, weather};
-use crate::os::{actions, blocking, system, theme, ui, Browser};
+use crate::os::{actions, blocking, jet, system, theme, ui, Browser};
 pub use crate::os::pages::tell;
 use canard::logins::Login;
 use volant_core::json::Obj;
@@ -34,6 +34,8 @@ pub enum News<'a> {
     Update(&'a str),
     DefaultBrowser(bool),
     Blocker,
+    /// The jet, or whether things move.
+    Motion,
 }
 
 /// What Volant's pages in HTML share.
@@ -98,6 +100,10 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 "canard" => blocking::apply_switches(b),
                 "memory_limit" => super::sleep::look(b),
                 "sidebar" => ui::layout(b),
+                "jet" | "flyby" | "motion" => {
+                    theme::apply_motion(b);
+                    tell(b, News::Motion);
+                }
                 _ => {}
             }
         }
@@ -113,12 +119,16 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
         "go" => {
             let text = value.trim();
             if !text.is_empty() {
+                jet::fly(b);
                 let url = volant_core::omnibox::resolve(text, &b.settings.engine);
                 actions::navigate(b, &url);
             }
         }
         // What's in it so far.
-        "typing" => super::instant::consider(b, value, value),
+        "typing" => {
+            jet::typed(b);
+            super::instant::consider(b, value, value)
+        }
         "favAdd" => {
             let (url, title) = value.split_once('\t').unwrap_or((value, ""));
             if b.favorites.add(url, title) {

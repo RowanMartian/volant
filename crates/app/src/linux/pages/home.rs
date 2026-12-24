@@ -3,7 +3,8 @@
 use super::{News, Page};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, add, clamp, class, column, icon, icon_button, label, on_press, row, set_text, show, tip, when, word_button, words, CENTER, END, START};
-use crate::os::{actions, after, ui, with, Browser};
+use crate::os::jet::Sky as Air;
+use crate::os::{actions, after, theme, ui, with, Browser};
 use crate::shared::pages::handle;
 use crate::shared::{favicons, spaces, weather};
 use std::cell::{Cell, RefCell};
@@ -21,6 +22,8 @@ const TILE: c_int = 48;
 
 struct Home {
     root: P,
+    /// Where the jet hangs.
+    air: Rc<Air>,
     /// It shows less: nothing that says whose it is.
     private: bool,
     field: P,
@@ -55,8 +58,12 @@ impl Page for Rc<Home> {
         self.focus();
         true
     }
+    fn sky(&self) -> Option<Rc<Air>> {
+        Some(self.air.clone())
+    }
     fn hear(&self, b: &Browser, news: &News) {
         match news {
+            News::Motion => self.air.settle(b),
             News::Favorites(why) => {
                 set_text(self.add_error, why);
                 show(self.add_error, !why.is_empty());
@@ -307,6 +314,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         let mark = wordmark(280, true);
         gtk_widget_set_halign(mark, CENTER);
         gtk_widget_set_margin_bottom(mark, 30);
+        let air = Air::perch(b, root);
         let field = gtk_entry_new();
         gtk_entry_set_placeholder_text(field, c(&format!("Search {} or enter an address", search::engine(&b.settings.engine).name)).as_ptr());
         gtk_entry_set_icon_from_icon_name(field, 0, c"system-search-symbolic".as_ptr());
@@ -324,7 +332,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         gtk_flow_box_set_row_spacing(sites, 8);
         gtk_widget_set_halign(sites, CENTER);
         gtk_widget_set_margin_top(sites, 36);
-        add(col, &[mark, clamp(field, 560)]);
+        add(col, &[air.area, mark, clamp(field, 560)]);
         if private {
             let said = words("These tabs keep no history, and their cookies and site data go when the last one closes. Downloads and favourites stay. Your network and the sites you visit can still see you.", "dim-label");
             gtk_label_set_justify(said, 2);
@@ -435,7 +443,7 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         show(edit, !private);
         show(sites, !private);
 
-        let home = Rc::new(Home { root, private, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
+        let home = Rc::new(Home { root, air, private, field, sites, list, listed: RefCell::default(), add_url, add_name, add_error, weather, sky, degrees, outlook, place, city, unit, weather_error });
         *me.borrow_mut() = Rc::downgrade(&home);
         // It lives as long as its widgets.
         let kept = home.clone();
@@ -498,11 +506,9 @@ pub fn wordmark(wide: c_int, alive: bool) -> P {
         let mark = Rc::new(Mark { v, letters, glints: RefCell::default(), since: Instant::now(), moving: Cell::new(false) });
         let weak = Rc::downgrade(&mark);
         gtk_drawing_area_set_draw_func(area, draw_mark, Rc::into_raw(mark) as P, Some(gone));
-        let mut animations: c_int = 1;
-        g_object_get(gtk_settings_get_default(), c"gtk-enable-animations".as_ptr(), &mut animations as *mut c_int, NONE);
-        if alive && animations != 0 {
+        if alive {
             when(area, "map", move |b| {
-                if weak.upgrade().is_some_and(|m| !m.moving.replace(true)) {
+                if b.settings.motion && !theme::calm(b) && weak.upgrade().is_some_and(|m| !m.moving.replace(true)) {
                     shine(area, weak.clone(), b.window);
                 }
             });

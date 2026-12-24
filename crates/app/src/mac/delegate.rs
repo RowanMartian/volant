@@ -1,7 +1,7 @@
 //! The application delegate: launch, quit, links from other apps, window
 //! events, text fields, menus and the housekeeping timer.
 
-use super::{actions, command, find, menu, ui, with, Browser};
+use super::{actions, command, find, lights, menu, ui, with, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
@@ -79,25 +79,14 @@ define_class!(
             with(ui::layout);
         }
 
-        // Each of these makes AppKit redo the title bar; put the lights back after it.
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
-            ui::relight_soon();
+            lights::moved();
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _n: &NSNotification) {
-            ui::relight_soon();
-        }
-
-        #[unsafe(method(windowDidEndLiveResize:))]
-        fn did_end_live_resize(&self, _n: &NSNotification) {
-            ui::relight_soon();
-        }
-
-        #[unsafe(method(windowDidChangeBackingProperties:))]
-        fn did_change_backing(&self, _n: &NSNotification) {
-            ui::relight_soon();
+            lights::moved();
         }
     }
 
@@ -162,6 +151,12 @@ define_class!(
         fn tab_menu_action(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
             with(move |b| actions::tab_menu_action(b, tag));
+        }
+
+        /// macOS moved one of the window's buttons, or what they're in.
+        #[unsafe(method(lightsMoved:))]
+        fn lights_moved(&self, _n: &NSNotification) {
+            lights::moved();
         }
 
         #[unsafe(method(tick:))]

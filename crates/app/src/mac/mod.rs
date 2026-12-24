@@ -11,6 +11,7 @@ pub mod blocking;
 pub mod command;
 mod delegate;
 mod find;
+pub mod lights;
 mod menu;
 pub mod system;
 pub mod theme;
@@ -270,6 +271,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
         find::attach(b);
         menu::install(b);
         theme::refresh(b);
+        lights::hold(&b.window, &b.delegate);
         ui::layout(b);
         b.window.makeKeyAndOrderFront(None);
         SHOWN.with(|t| t.set(crate::STARTED.get().map(|s| s.elapsed())));

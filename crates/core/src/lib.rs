@@ -19,6 +19,7 @@
 //! * [`http`]: a small HTTP/1.1 client (redirects, chunked, gzip, limits) over any transport.
 //! * [`deflate`], [`hash`], [`zip`]: DEFLATE both ways, gzip, SHA-256, CRC-32 and
 //!   zip archives, for updates, downloads and packaging.
+//! * [`jet`]: the 3D jet over the new tab page, and how it flies off when you search.
 //! * [`macho`]: universal (fat) Mach-O binaries, as `lipo -create` makes them.
 
 
@@ -28,6 +29,7 @@ pub mod favicon;
 pub mod hash;
 pub mod fuzzy;
 pub mod history;
+pub mod jet;
 pub mod json;
 pub mod macho;
 pub mod html;

@@ -3,7 +3,7 @@
 
 use super::ffi::*;
 use super::gtk::{class, clamp, column, icon, label, on_press, row, show, START, CENTER};
-use super::{actions, keys, ui, Browser};
+use super::{actions, jet, keys, ui, Browser};
 use crate::shared::instant;
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
 use std::ffi::c_int;
@@ -249,6 +249,7 @@ fn go(b: &mut Browser, url: &str, new_tab: bool) {
     if new_tab {
         actions::open_tab(b, url, true);
     } else {
+        jet::fly(b);
         actions::navigate(b, url);
     }
 }

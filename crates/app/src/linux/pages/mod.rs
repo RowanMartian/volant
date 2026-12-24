@@ -40,6 +40,10 @@ pub trait Page {
     fn search(&self) -> bool {
         false
     }
+    /// Where the jet hangs, if it does here.
+    fn sky(&self) -> Option<Rc<super::jet::Sky>> {
+        None
+    }
     /// Shows the part of it with this name.
     fn go(&self, _place: &str) {}
 }

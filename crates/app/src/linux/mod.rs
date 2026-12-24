@@ -12,6 +12,7 @@ mod ffi;
 mod find;
 pub mod gtk;
 mod help;
+pub mod jet;
 mod keys;
 pub mod net;
 pub mod pages;
@@ -263,6 +264,7 @@ fn start(app: P) {
     with(|b| {
         keys::install(b);
         theme::start(b);
+        gtk::when_changed(b.window, "is-active", |b| jet::woke(b));
         bring_icon(b);
         ui::layout(b);
         unsafe { gtk_window_present(b.window) };

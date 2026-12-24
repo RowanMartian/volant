@@ -80,6 +80,9 @@ pub fn select(b: &mut Browser, id: TabId) {
     if b.tabs.active != Some(id) {
         find::close(b);
     }
+    if b.tabs.active != Some(id) {
+        super::jet::front_changed(b);
+    }
     b.tabs.select(id, super::now());
     theme::follow(b);
     pages::open(b, id);
@@ -147,6 +150,7 @@ pub fn navigate(b: &mut Browser, url: &str) {
         open_tab(b, url, true);
         return;
     };
+    super::jet::leave(b);
     if instant::take(b, url) {
         return;
     }

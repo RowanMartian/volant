@@ -74,6 +74,11 @@ pub struct Settings {
     pub reader_font: String,
     /// Canard's speed-ups for the system's engine (the `canard` crate).
     pub canard: bool,
+    /// The jet that hangs over the new tab page, and whether it flies by when you search.
+    pub jet: bool,
+    pub flyby: bool,
+    /// Whether things in the window move into place, or are just there.
+    pub motion: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +111,9 @@ impl Default for Settings {
             reader_size: 20,
             reader_font: "serif".into(),
             canard: true,
+            jet: true,
+            flyby: true,
+            motion: true,
         }
     }
 }
@@ -150,6 +158,9 @@ impl Settings {
                 "lists_updated" => s.lists_updated = v.parse().unwrap_or(0),
                 "reader_size" => s.reader_size = v.parse::<u32>().map(|n| n.clamp(14, 30)).unwrap_or(s.reader_size),
                 "canard" => s.canard = v == "1",
+                "jet" => s.jet = v == "1",
+                "flyby" => s.flyby = v == "1",
+                "motion" => s.motion = v == "1",
                 "reader_font" => s.reader_font = if v == "sans" { "sans".into() } else { "serif".into() },
                 "weather" => s.weather = v == "1",
                 "weather_place" => s.weather_place = v.to_string(),
@@ -166,7 +177,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -190,6 +201,9 @@ impl Settings {
             self.reader_size,
             self.reader_font,
             b(self.canard),
+            b(self.jet),
+            b(self.flyby),
+            b(self.motion),
             b(self.weather),
             self.weather_place,
             self.weather_at.map(|(a, o)| format!("{a},{o}")).unwrap_or_default(),
@@ -211,7 +225,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

@@ -39,6 +39,8 @@ pub struct Ui {
     /// A waking tab's picture, over its page until that's back.
     cover: P,
     progress: P,
+    /// Where the jet flies: over the page, once it's needed.
+    pub sky: Option<std::rc::Rc<super::jet::Sky>>,
     back: P,
     forward: P,
     reload: P,
@@ -354,6 +356,7 @@ impl Ui {
                 stack,
                 cover,
                 progress,
+                sky: None,
                 back,
                 forward,
                 reload,

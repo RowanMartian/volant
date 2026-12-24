@@ -37,6 +37,11 @@ pub fn start(b: &mut Browser) {
             when_changed(look, what, repaint);
         }
     }
+    // What the desktop says first.
+    let on = std::mem::replace(&mut b.settings.motion, true);
+    calm(b);
+    b.settings.motion = on;
+    apply_motion(b);
     refresh(b);
 }
 
@@ -49,6 +54,32 @@ pub fn apply(b: &mut Browser, _: Appearance) {
 pub fn follow(b: &mut Browser) {
     if PRIVATE.with(|p| p.get()) != b.tabs.is_private() {
         refresh(b);
+    }
+}
+
+/// Whether the desktop asks for things not to move.
+pub fn calm(b: &Browser) -> bool {
+    thread_local!(static CALM: Cell<bool> = const { Cell::new(false) });
+    // (While Volant's own setting is off, GTK's says no for it.)
+    if b.settings.motion {
+        let mut on: std::ffi::c_int = 1;
+        unsafe { g_object_get(gtk_settings_get_default(), ANIMATIONS.as_ptr(), &mut on as *mut std::ffi::c_int, NONE) };
+        CALM.with(|c| c.set(on == 0));
+    }
+    CALM.with(|c| c.get())
+}
+
+const ANIMATIONS: &std::ffi::CStr = c"gtk-enable-animations";
+
+/// Things move into place, or are just there: GTK's own, and Volant's.
+pub fn apply_motion(b: &Browser) {
+    unsafe {
+        let all = gtk_settings_get_default();
+        if b.settings.motion {
+            gtk_settings_reset_property(all, ANIMATIONS.as_ptr());
+        } else {
+            g_object_set(all, ANIMATIONS.as_ptr(), 0 as std::ffi::c_int, NONE);
+        }
     }
 }
 
@@ -76,6 +107,7 @@ fn repaint(b: &mut Browser) {
     for w in b.webs.values() {
         web::paint_background(b, w.view.ptr());
     }
+    super::jet::woke(b);
 }
 
 /// The colours of the letter tiles, which are the same in light and dark.

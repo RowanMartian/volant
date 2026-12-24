@@ -274,6 +274,20 @@ extern "C" {
     pub fn gtk_css_provider_new() -> P;
     pub fn gtk_css_provider_load_from_data(p: P, css: Str, len: isize);
     pub fn gtk_settings_get_default() -> P;
+    pub fn gtk_settings_reset_property(s: P, name: Str);
+    pub fn gtk_event_controller_motion_new() -> P;
+    pub fn gtk_event_controller_get_widget(c: P) -> P;
+    pub fn gtk_widget_get_parent(w: P) -> P;
+    pub fn gtk_widget_get_root(w: P) -> P;
+    pub fn gtk_widget_set_opacity(w: P, to: c_double);
+    pub fn gtk_widget_add_tick_callback(w: P, f: unsafe extern "C" fn(P, P, P) -> c_int, data: P, destroy: Option<unsafe extern "C" fn(P)>) -> c_uint;
+    pub fn gtk_widget_insert_before(w: P, parent: P, next: P);
+    pub fn gtk_revealer_new() -> P;
+    pub fn gtk_revealer_set_child(r: P, w: P);
+    pub fn gtk_revealer_set_reveal_child(r: P, on: c_int);
+    pub fn gtk_revealer_set_transition_duration(r: P, ms: c_uint);
+    pub fn gtk_revealer_set_transition_type(r: P, how: c_int);
+    pub fn gdk_frame_clock_get_frame_time(c: P) -> i64;
     pub fn gtk_event_controller_key_new() -> P;
     pub fn gtk_event_controller_set_propagation_phase(c: P, phase: c_int);
     pub fn gtk_event_controller_get_current_event_state(c: P) -> c_uint;
@@ -309,6 +323,13 @@ extern "C" {
     pub fn cairo_set_fill_rule(c: P, rule: c_int);
     pub fn cairo_in_fill(c: P, x: c_double, y: c_double) -> c_int;
     pub fn cairo_new_path(c: P);
+    pub fn cairo_move_to(c: P, x: c_double, y: c_double);
+    pub fn cairo_line_to(c: P, x: c_double, y: c_double);
+    pub fn cairo_close_path(c: P);
+    pub fn cairo_set_line_width(c: P, w: c_double);
+    pub fn cairo_set_line_join(c: P, how: c_int);
+    pub fn cairo_fill_preserve(c: P);
+    pub fn cairo_stroke(c: P);
     pub fn cairo_clip(c: P);
     pub fn cairo_fill(c: P);
 }
@@ -323,6 +344,7 @@ extern "C" {
     pub fn adw_breakpoint_new(condition: P) -> P;
     pub fn adw_breakpoint_condition_parse(s: Str) -> P;
     pub fn adw_style_manager_get_default() -> P;
+    pub fn adw_style_manager_get_dark(m: P) -> c_int;
     pub fn adw_style_manager_set_color_scheme(m: P, scheme: c_int);
     pub fn adw_header_bar_new() -> P;
     pub fn adw_header_bar_pack_start(h: P, w: P);

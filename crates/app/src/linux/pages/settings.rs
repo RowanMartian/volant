@@ -179,6 +179,14 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         canards("Speed Up Pages", "Connects to a link’s site as you point at it, and lets pages use scheduling features that keep scrolling smooth.", "canard", s.canard),
     ]);
 
+    let motion = group("Motion");
+    unsafe { adw_preferences_group_set_description(motion, c"When the desktop is set to reduce animation, all of it keeps still.".as_ptr()) };
+    add_rows(motion, &[
+        toggle("Jet on the New Tab Page", "It hangs above the search field, and comes to rest when you’re away", "jet", s.jet),
+        toggle("Fly-By When You Search", "The jet takes off over the page while your results load", "flyby", s.flyby),
+        toggle("Animate the Window", "Tabs, panels and buttons move into place", "motion", s.motion),
+    ]);
+
     let privacy = group("Privacy");
     let me: Rc<RefCell<Option<Rc<Settings>>>> = Rc::default();
     let m = me.clone();
@@ -247,7 +255,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     }
     add_rows(about, &[volant, action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", "They come from where you installed Volant", &[])]);
 
-    add(page.column, &[general, privacy, spaces, system, about]);
+    add(page.column, &[general, motion, privacy, spaces, system, about]);
     let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), default, make_default, setting: Cell::new(false) });
     *me.borrow_mut() = Some(settings.clone());
     settings.show_spaces(b);
