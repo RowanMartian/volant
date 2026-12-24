@@ -437,8 +437,8 @@ pub fn smoke_test(b: &Browser) {
         switcher::name(b, None);
         b.ui.switcher.field.setStringValue(&super::ns("Work"));
         check(&o, "naming", switcher::is_naming(b));
-        j2("13-new-space");
     }));
+    step(50.4, Box::new(move |_b| j2("13-new-space")));
     step(50.8, Box::new(move |b| {
         switcher::key(b, "insertNewline:");
         actions::open_tab(b, "https://example.com/", false);
