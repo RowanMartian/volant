@@ -231,6 +231,9 @@ impl Page for Rc<Vault> {
         if place == "files" {
             let me = self.clone();
             later(move || with(move |b| me.turn(b, false)));
+        } else if place == "first" {
+            let (me, first) = (self.clone(), self.listed.borrow().first().map(|i| i.id));
+            later(move || with(move |b| first.into_iter().for_each(|id| me.view(b, id))));
         }
     }
     fn key(&self, b: &mut Browser, mods: c_uint, key: c_uint) -> bool {
@@ -253,7 +256,7 @@ impl Page for Rc<Vault> {
                 (0 | 4, _, '-') => self.big.zoom_to(self.big.zoom.get() / 1.4),
                 (0 | 4, _, '0') => self.big.zoom_to(1.0),
                 (0, _, 's') => self.star_big(b),
-                (0, _, ' ') => self.start(b, self.playing.get() == 0),
+                (0, _, ' ') if !matches!(b.stash.shelf.get(self.big.id.get()).map(Item::kind), Some(Kind::Video | Kind::Audio)) => self.start(b, self.playing.get() == 0),
                 _ => return false,
             }
             return true;
@@ -373,6 +376,8 @@ impl Vault {
         show(self.file_side, !narrow || !open);
         show(self.file_desk, !narrow || open);
         show(self.file_back, narrow);
+        set_class(self.file_side, "alone", narrow);
+        unsafe { gtk_widget_set_hexpand(self.file_side, narrow as c_int) };
     }
 
     fn turn(self: &Rc<Self>, b: &mut Browser, photos: bool) {
@@ -476,6 +481,16 @@ impl Vault {
         let at = self.listed.borrow().iter().position(|i| i.id == keep);
         gtk_single_selection_set_selected(self.choice, at.map_or(c_uint::MAX, |i| i as c_uint));
         self.filling.set(false);
+        if at.is_none() && !self.narrow.get() && !self.listed.borrow().is_empty() {
+            // The first one, so there's something to see.
+            let me = self.clone();
+            later(move || with(move |b| {
+                if me.look.id.get() == 0 && !me.of_photos.get() {
+                    gtk_single_selection_set_selected(me.choice, 0);
+                    me.picked(b);
+                }
+            }));
+        }
         if at.is_none() {
             self.look.clear();
             set_text(self.name, "");
@@ -555,7 +570,8 @@ impl Vault {
                     l.only(l.player.ptr());
                     let clear = Color::default();
                     webkit_web_view_set_background_color(l.player.ptr(), &clear);
-                    let how = if i.kind() == Kind::Pdf { "file" } else { "play" };
+                    let starts = i.kind() == Kind::Video && std::ptr::eq(l, &self.big);
+                    let how = if i.kind() == Kind::Pdf { "file" } else if starts { "start" } else { "play" };
                     webkit_web_view_load_uri(l.player.ptr(), c(&format!("volant://vault/{how}/{}", i.id)).as_ptr());
                 }
                 Kind::Text => {
@@ -1020,7 +1036,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let select = icon_button(icon("object-select", 16), "Choose Some");
         let more = word_button("Add…", "suggested-action", |b| system::choose_files(b, stash::add));
         let head = private::head(b, "Vault", &[gtk::spring(), more]);
-        let tools = row(4);
+        let tools = row(2);
         class(tools, "tools");
         add(tools, &[hold, search, starred, smaller, larger, sort, select]);
 
@@ -1086,10 +1102,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let bar_remove = word_button("Delete…", "destructive-action", |_| {});
         let originals = row(8);
         add(originals, &[
-            word_button("Keep Them", "", |b| {
-                b.stash.originals.clear();
-                crate::shared::pages::tell(b, News::Shelf);
-            }),
+            word_button("Keep Them", "", |b| stash::handle(b, "vaultKeep", "")),
             word_button("Move Originals to Trash", "suggested-action", stash::trash_originals),
         ]);
         let bar = row(8);
@@ -1135,6 +1148,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         show(viewer, false);
         let root = gtk_overlay_new();
         class(root, "vault");
+        class(empty, "compact");
         gtk_overlay_set_child(root, page);
         gtk_overlay_add_overlay(root, viewer);
 

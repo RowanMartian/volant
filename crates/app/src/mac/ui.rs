@@ -376,7 +376,6 @@ pub fn layout(b: &mut Browser) {
     ui.downloads.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
     ui.update.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
     place_holder(b);
-    let ui = &b.ui;
     layout_rows(b);
     update_progress(b);
     super::command::layout(b);
@@ -566,7 +565,7 @@ pub fn notice(b: &Browser, what: &str) {
     b.ui.notice.replace(Some(plate.clone()));
     super::after(3.6, move || {
         super::with(move |b| {
-            if b.ui.notice.borrow().as_ref() == Some(&plate) {
+            if b.ui.notice.borrow().as_ref().is_some_and(|n| Retained::as_ptr(n) == Retained::as_ptr(&plate)) {
                 b.ui.notice.replace(None);
                 anim::fade_out(&plate, 0.2, |_| false, |v| v.removeFromSuperview());
             }

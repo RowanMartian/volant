@@ -282,13 +282,15 @@ pub fn bytes_of(s: &Store, id: u64) -> Option<Vec<u8>> {
     s.read(&file(id)).ok()
 }
 
-/// A page that plays one thing: the file comes whole, and stays in memory.
-pub fn player(b: &Browser, id: u64) -> String {
+/// A page that plays one thing, by itself if it `starts`: the file comes whole,
+/// and stays in memory.
+#[cfg(target_os = "linux")]
+pub fn player(b: &Browser, id: u64, starts: bool) -> String {
     let Some(i) = b.stash.shelf.get(id) else { return String::new() };
     let what = if i.kind() == Kind::Audio { "audio" } else { "video" };
     format!(
         "<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><style>html,body{{height:100%;margin:0;background:transparent;overflow:hidden;font:14px system-ui;color:#8b8b90}}body{{display:flex;align-items:center;justify-content:center}}video{{width:100%;height:100%;object-fit:contain}}audio{{width:min(90%,520px)}}</style><p id=p></p><script>fetch('volant://vault/file/{id}').then(r=>r.arrayBuffer()).then(d=>{{const v=document.createElement('{what}');v.controls=true;v.autoplay={};v.src=URL.createObjectURL(new Blob([d],{{type:'{}'}}));v.onerror=()=>{{v.remove();p.textContent='This can’t be played here. Save a copy to play it in another app.'}};document.body.append(v)}}).catch(()=>{{p.textContent='This can’t be read.'}})</script>",
-        i.kind() == Kind::Video,
+        starts,
         volant_core::shelf::kind(&i.name).1,
     )
 }
@@ -314,6 +316,11 @@ pub fn handle(b: &mut Browser, cmd: &str, value: &str) {
         "vaultRemove" => remove(b, &ids),
         "vaultOut" => take_out(b, &ids),
         "vaultTrash" => trash_originals(b),
+        // They stay where they were.
+        "vaultKeep" => {
+            b.stash.originals.clear();
+            tell(b, News::Shelf);
+        }
         _ => {}
     }
 }

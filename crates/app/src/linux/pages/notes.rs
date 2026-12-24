@@ -47,6 +47,7 @@ struct Notes {
     pots_all: Vec<P>,
     nibs: [P; 3],
     pin: P,
+    copy: P,
     undo: P,
     redo: P,
     scroll: P,
@@ -76,7 +77,7 @@ impl Page for Rc<Notes> {
         self.root
     }
     fn focus(&self) {
-        unsafe { gtk_widget_grab_focus(if self.id.get() == 0 { self.search } else { self.view }) };
+        unsafe { gtk_widget_grab_focus(if self.id.get() == 0 { self.list } else { self.view }) };
     }
     fn hear(&self, b: &Browser, news: &News) {
         match news {
@@ -93,11 +94,24 @@ impl Page for Rc<Notes> {
     }
     fn narrow(&self, on: bool) {
         self.narrow.set(on);
+        self.fit();
         self.arrange(self.id.get() != 0 && !on);
     }
     fn search(&self) -> bool {
         unsafe { gtk_widget_grab_focus(self.search) };
         true
+    }
+    fn go(&self, place: &str) {
+        if place == "draw" {
+            let me = self.clone();
+            later(move || with(move |b| {
+                let open = Some(me.id.get()).filter(|i| *i != 0);
+                if let Some(id) = open.or_else(|| b.notes.all.iter().max_by_key(|n| n.edited).map(|n| n.id)) {
+                    me.show(b, id);
+                }
+                me.choose(b, Hand::Pen);
+            }));
+        }
     }
     fn key(&self, b: &mut Browser, mods: c_uint, key: c_uint) -> bool {
         let ch = char::from_u32(key).unwrap_or(' ').to_ascii_lowercase();
@@ -117,6 +131,8 @@ impl Notes {
         show(self.side, !narrow || !page);
         show(self.desk, !narrow || page);
         show(self.back, narrow);
+        set_class(self.side, "alone", narrow);
+        unsafe { gtk_widget_set_hexpand(self.side, narrow as c_int) };
     }
 
     fn fill(self: &Rc<Self>, b: &Browser) {
@@ -184,6 +200,14 @@ impl Notes {
             gtk_widget_set_sensitive(self.undo, !self.past.borrow().is_empty() as c_int);
             gtk_widget_set_sensitive(self.redo, !self.future.borrow().is_empty() as c_int);
         }
+        self.fit();
+    }
+
+    /// In a narrow window there's no room for every tool while drawing.
+    fn fit(&self) {
+        let room = self.hand.get() == Hand::Type || !self.narrow.get();
+        show(self.pin, room);
+        show(self.copy, room);
     }
 
     fn show(&self, b: &Browser, id: u64) {
@@ -560,6 +584,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
             pots_all,
             nibs,
             pin,
+            copy,
             undo,
             redo,
             scroll,

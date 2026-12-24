@@ -40,6 +40,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/private.js"></script>
 
 <div class="wrap">
   <div class="top"><div class="logo" id="logo"></div><h1>Settings</h1></div>
@@ -96,6 +97,18 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <button class="btn danger" id="clear-data">Clear Data…</button></div>
   </div>
 
+  <h2>MAIL, NOTES AND VAULT</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><b>Pass</b><small id="pass-says">They share a private folder on this Mac. With a pass, everything in it is encrypted.</small></div>
+      <button class="btn primary" id="pass-set">Set a Pass…</button><button class="btn" id="pass-change" hidden>Change…</button><button class="btn" id="pass-clear" hidden>Remove…</button><a class="btn" id="pass-open" href="volant://vault" hidden>Unlock…</a></div>
+    <div class="row" id="lock-row" hidden><div class="tx"><b>Lock again</b><small>When none of them has been used for a while</small></div>
+      <label class="select" style="min-width:170px"><select class="field" id="lock_minutes"><option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="30">After 30 minutes</option><option value="60">After 1 hour</option><option value="0">When Volant closes</option></select></label></div>
+    <div class="row"><div class="tx"><b>Mail in the bar</b><small>Always at volant://mail</small></div><label class="switch"><input type="checkbox" id="bar_mail"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Notes in the bar</b><small>Always at volant://notes</small></div><label class="switch"><input type="checkbox" id="bar_notes"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Vault in the bar</b><small>Always at volant://vault</small></div><label class="switch"><input type="checkbox" id="bar_vault"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Load pictures in mail</b><small>They tell the sender you’ve opened the message. Off, each message asks.</small></div><label class="switch"><input type="checkbox" id="mail_pictures"><i></i></label></div>
+  </div>
+
   <div id="spaces" hidden>
   <h2>SPACES</h2>
   <div class="group">
@@ -147,10 +160,27 @@ $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.targe
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
 
-for (const id of ['passwords', 'embeds', 'clean_links', 'jet', 'flyby', 'motion']) {
+for (const id of ['passwords', 'embeds', 'clean_links', 'jet', 'flyby', 'motion', 'bar_mail', 'bar_notes', 'bar_vault']) {
   $('#' + id).checked = S[id] !== false;
   $('#' + id).onchange = (e) => volant.send('set', id + '=' + (e.target.checked ? 1 : 0));
 }
+$('#mail_pictures').checked = !!S.mail_pictures;
+$('#mail_pictures').onchange = (e) => volant.send('set', 'mail_pictures=' + (e.target.checked ? 1 : 0));
+$('#lock_minutes').value = String(S.lock_minutes ?? 10);
+$('#lock_minutes').onchange = (e) => volant.send('set', 'lock_minutes=' + e.target.value);
+window.volantBar = (m, n, v) => { $('#bar_mail').checked = m; $('#bar_notes').checked = n; $('#bar_vault').checked = v; };
+/* The private folder's pass: what's said of it, and what can be done. */
+window.volantLocker = (s) => {
+  $('#pass-says').textContent = s.converting ? 'One moment: everything is being changed over' : s.locked ? 'Locked. Unlock it to change the pass.'
+    : s.pass ? 'Everything is encrypted (AES-256). If you forget it, nobody can open the folder.' : 'They share a private folder on this Mac. With a pass, everything in it is encrypted.';
+  $('#pass-set').hidden = s.pass; $('#pass-change').hidden = $('#pass-clear').hidden = !s.pass || s.locked; $('#pass-open').hidden = !s.locked;
+  $('#lock-row').hidden = !s.pass;
+  for (const b of ['#pass-set', '#pass-change', '#pass-clear']) $(b).disabled = s.converting || s.busy;
+};
+$('#pass-set').onclick = () => askPass('set');
+$('#pass-change').onclick = () => askPass('change');
+$('#pass-clear').onclick = () => askPass('clear');
+volant.send('lockerEnter', 'settings');
 $('#instant').checked = S.instant !== false;
 $('#instant').onchange = (e) => volant.send('set', 'instant=' + (e.target.checked ? 1 : 0));
 // Any limit set by hand in the settings file is kept, and shown.

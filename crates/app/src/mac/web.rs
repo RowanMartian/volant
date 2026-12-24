@@ -8,6 +8,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::NSCopying;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageCompressionFactor};
+use objc2_app_kit::{NSDragOperation, NSDraggingInfo};
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSEventModifierFlags, NSModalResponseOK, NSOpenPanel, NSWorkspace};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObjectNSKeyValueObserverRegistration, NSDistributedNotificationCenter, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
@@ -347,6 +348,12 @@ define_class!(
             let request = unsafe { task.request() };
             let Some(url) = request.URL() else { return };
             let s = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+            // What's in the vault is for the vault's own page.
+            if let Some((what, id)) = s.strip_prefix("volant://vault/").and_then(|p| p.split_once('/')) {
+                let own = request.mainDocumentURL().and_then(|u| u.absoluteString()).is_some_and(|u| u.to_string().trim_end_matches('/') == "volant://vault");
+                let range = request.valueForHTTPHeaderField(&ns("Range")).map(|r| r.to_string());
+                return give(task.retain(), url, what == "thumb", id.parse().ok().filter(|_| own), range);
+            }
             // Volant's pages are for Volant: a website can't show or probe them.
             let outsider = request.mainDocumentURL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() != "volant");
             let (mime, body) = if outsider { None } else { super::try_with(|b| {
@@ -365,7 +372,9 @@ define_class!(
         }
 
         #[unsafe(method(webView:stopURLSchemeTask:))]
-        fn stop_task(&self, _web: &WKWebView, _task: &ProtocolObject<dyn WKURLSchemeTask>) {}
+        fn stop_task(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+            ASKED.with(|a| a.borrow_mut().retain(|(_, t)| !std::ptr::eq(&**t, task)));
+        }
     }
 );
 
@@ -383,6 +392,152 @@ impl WebDelegate {
             ui::watch_downloads(b);
         });
     }
+}
+
+thread_local! {
+    /// Files of the vault that are being read for a page. (WebKit mustn't be answered once it has stopped asking.)
+    static ASKED: std::cell::RefCell<Vec<(u64, Retained<ProtocolObject<dyn WKURLSchemeTask>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The most of a file that's given at once: a film is asked for a part at a time.
+const PART: usize = 8 << 20;
+
+/// `bytes=5-9`: from where, and how many at most.
+fn range_of(r: &str) -> Option<(u64, usize)> {
+    let (from, to) = r.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let from: u64 = from.parse().ok()?;
+    let most = to.parse::<u64>().ok().map_or(PART as u64, |t| t.saturating_sub(from) + 1);
+    Some((from, most.min(PART as u64) as usize))
+}
+
+/// Answers for a file in the vault, or its small picture, once it's been read.
+fn give(task: Retained<ProtocolObject<dyn WKURLSchemeTask>>, url: Retained<NSURL>, small: bool, id: Option<u64>, range: Option<String>) {
+    use crate::shared::{locker, stash};
+    let n = ASK.with(|a| a.replace(a.get() + 1));
+    ASKED.with(|a| a.borrow_mut().push((n, task)));
+    let answer = move |url: &NSURL, status: isize, mime: &str, more: Option<String>, body: &[u8]| {
+        let Some(task) = ASKED.with(|a| {
+            let mut a = a.borrow_mut();
+            a.iter().position(|(i, _)| *i == n).map(|at| a.remove(at).1)
+        }) else { return };
+        let mut head = vec![("Content-Type", mime.to_string()), ("Content-Length", body.len().to_string()), ("Cache-Control", "no-store".into()), ("Accept-Ranges", "bytes".into())];
+        head.extend(more.map(|r| ("Content-Range", r)));
+        let (keys, values): (Vec<_>, Vec<_>) = head.iter().map(|(k, v)| (ns(k), ns(v))).unzip();
+        let fields = NSDictionary::from_retained_objects(&keys.iter().map(|k| &**k).collect::<Vec<_>>(), &values);
+        let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), url, status, Some(&ns("HTTP/1.1")), Some(&fields));
+        if let Some(r) = response {
+            unsafe {
+                task.didReceiveResponse(&r);
+                task.didReceiveData(&NSData::with_bytes(body));
+                task.didFinish();
+            }
+        }
+    };
+    let address = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+    // (Not from inside WebKit's own call.)
+    super::later(move || with(move |b| {
+        let to = NSURL::URLWithString(&ns(&address));
+        let Some(to) = to else { return };
+        let Some(id) = id.filter(|_| b.locker.store.is_some()) else { return answer(&to, 404, "text/plain", None, b"") };
+        let mime = if small { "image/jpeg" } else { b.stash.shelf.get(id).map_or("text/plain", |i| volant_core::shelf::kind(&i.name).1) };
+        let range = range.as_deref().and_then(range_of).filter(|_| !small);
+        locker::work(b, move |s| {
+            if small {
+                return stash::thumb_of(s, id).map(|d| (d, None));
+            }
+            match range {
+                Some((from, most)) => stash::part_of(s, id, from, most).map(|(d, all)| (d, Some((from, all)))),
+                None => stash::bytes_of(s, id).map(|d| (d, None)),
+            }
+        }, move |_, got| {
+            let Some(to) = NSURL::URLWithString(&ns(&address)) else { return };
+            match got {
+                Some((d, Some((from, all)))) if !d.is_empty() => {
+                    let said = format!("bytes {from}-{}/{all}", from + d.len() as u64 - 1);
+                    answer(&to, 206, mime, Some(said), &d)
+                }
+                Some((_, Some((_, all)))) => answer(&to, 416, mime, Some(format!("bytes */{all}")), b""),
+                Some((d, None)) => answer(&to, 200, mime, None, &d),
+                None => answer(&to, 404, "text/plain", None, b""),
+            }
+        });
+    }));
+}
+
+define_class!(
+    /// A page's view. The one that shows the Vault takes files that are let go of
+    /// over it, as files: a page would only get what's in them.
+    // SAFETY: WKWebView may be subclassed, and what's overridden here falls back
+    // on it; PageView does not implement Drop.
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    pub struct PageView;
+
+    impl PageView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.takes(info) {
+                self.dragged(true);
+                return NSDragOperation::Copy;
+            }
+            unsafe { msg_send![super(self), draggingEntered: info] }
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.takes(info) {
+                return NSDragOperation::Copy;
+            }
+            unsafe { msg_send![super(self), draggingUpdated: info] }
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            if self.is_vault() {
+                self.dragged(false);
+            }
+            unsafe { msg_send![super(self), draggingExited: info] }
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.takes(info) || unsafe { msg_send![super(self), prepareForDragOperation: info] }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            if !self.takes(info) {
+                return unsafe { msg_send![super(self), performDragOperation: info] };
+            }
+            self.dragged(false);
+            let paths = files_in(info);
+            with(move |b| crate::shared::stash::add(b, paths));
+            true
+        }
+    }
+);
+
+impl PageView {
+    fn is_vault(&self) -> bool {
+        unsafe { self.URL() }.and_then(|u| u.absoluteString()).is_some_and(|u| u.to_string().trim_end_matches('/') == "volant://vault")
+    }
+
+    /// Files from somewhere else, over the Vault.
+    fn takes(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        self.is_vault() && !files_in(info).is_empty()
+    }
+
+    fn dragged(&self, on: bool) {
+        let js = format!("window.volantDrag && volantDrag({on})");
+        unsafe { self.evaluateJavaScript_completionHandler(&ns(&js), None) };
+    }
+}
+
+fn files_in(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
+    let items = info.draggingPasteboard().pasteboardItems();
+    let urls = items.into_iter().flat_map(|all| all.to_vec()).filter_map(|i| i.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeFileURL }));
+    urls.filter_map(|u| Some(NSURL::URLWithString(&u)?.path()?.to_string().into())).collect()
 }
 
 /// Whether this is a page made ahead, which then isn't used (see [`instant::spoil`]).
@@ -509,7 +664,9 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
         ucc.addScriptMessageHandler_contentWorld_name(ProtocolObject::from_ref(&*b.web_delegate), &WKContentWorld::defaultClientWorld(b.mtm), &ns(canard::logins::HANDLER));
         cfg.setUserContentController(&ucc);
     }
-    let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(b.mtm), b.ui.content.bounds(), &cfg) };
+    let web = PageView::alloc(b.mtm).set_ivars(());
+    let web: Retained<PageView> = unsafe { msg_send![super(web), initWithFrame: b.ui.content.bounds(), configuration: &*cfg] };
+    let web: Retained<WKWebView> = web.into_super();
     unsafe {
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*b.web_delegate)));
         web.setUIDelegate(Some(ProtocolObject::from_ref(&*b.web_delegate)));

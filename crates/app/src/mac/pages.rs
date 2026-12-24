@@ -1,8 +1,9 @@
 //! Volant's own pages on the Mac: HTML, with their data filled in.
 
-use super::{system, updater, web, Browser};
+use super::{system, theme, ui, updater, web, Browser};
 use crate::shared::pages::{asset, real_page, News};
-use crate::shared::{favicons, import, weather};
+use crate::shared::mail::{self, SERVICES};
+use crate::shared::{favicons, import, places, weather};
 use volant_core::json::{self, Obj};
 use volant_core::search::{self, ENGINES};
 
@@ -14,6 +15,9 @@ const BOOKMARKS: &str = include_str!("../../../../assets/pages/bookmarks.html");
 const IMPORT: &str = include_str!("../../../../assets/pages/import.html");
 const PASSWORDS: &str = include_str!("../../../../assets/pages/passwords.html");
 const ERROR: &str = include_str!("../../../../assets/pages/error.html");
+const MAIL: &str = include_str!("../../../../assets/pages/mail.html");
+const NOTES: &str = include_str!("../../../../assets/pages/notes.html");
+const VAULT: &str = include_str!("../../../../assets/pages/vault.html");
 const BLOCKER: &str = include_str!("../../../../assets/pages/blocker.html");
 
 fn engines_json() -> String {
@@ -37,6 +41,11 @@ fn settings_json(b: &Browser) -> String {
         .bool("jet", s.jet)
         .bool("flyby", s.flyby)
         .bool("motion", s.motion)
+        .bool("bar_mail", s.bar_mail)
+        .bool("bar_notes", s.bar_notes)
+        .bool("bar_vault", s.bar_vault)
+        .bool("mail_pictures", s.mail_pictures)
+        .num("lock_minutes", s.lock_minutes)
         .done()
 }
 
@@ -130,6 +139,12 @@ pub fn serve(b: &Browser, url: &str, private: bool) -> (&'static str, Vec<u8>) {
         "bookmarks" => ("text/html", fill(b, BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
         "import" => ("text/html", fill(b, IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
         "passwords" => ("text/html", fill(b, PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
+        "mail" => {
+            let services = json::array(SERVICES.iter().map(|s| json::array([s.id, s.name, s.domains, s.how, s.at].map(json::string))));
+            ("text/html", fill(b, MAIL, &Obj::new().raw("services", &services).done()))
+        }
+        "notes" => ("text/html", fill(b, NOTES, "{}")),
+        "vault" => ("text/html", fill(b, VAULT, "{}")),
         "blocker" => ("text/html", fill(b, BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         "error" | "reader" => ("text/html", real_page(url)),
         _ => ("text/html", fill(b, ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
@@ -143,16 +158,105 @@ pub fn error_page(url: &str, message: &str, code: isize) -> String {
 
 /// Runs a script in every open Volant page.
 fn notify(b: &Browser, js: &str) {
-    for (id, w) in &b.webs {
-        if b.tabs.get(*id).map(|t| t.url.starts_with("volant://")).unwrap_or(false) {
-            web::eval(w, js);
-        }
+    notify_at(b, &["volant://"], || js.to_string());
+}
+
+/// Runs a script in the open pages whose addresses begin like these. It's only
+/// made if there are any.
+fn notify_at(b: &Browser, at: &[&str], js: impl FnOnce() -> String) {
+    let there: Vec<_> = b.webs.iter().filter(|(id, _)| b.tabs.get(**id).is_some_and(|t| at.iter().any(|a| t.url.starts_with(a)))).collect();
+    if !there.is_empty() {
+        let js = js();
+        there.into_iter().for_each(|(_, w)| web::eval(w, &js));
     }
+}
+
+/// How the private folder is, for the pages that need it.
+fn locker_json(b: &Browser) -> String {
+    let l = &b.locker;
+    Obj::new()
+        .bool("open", l.store.is_some())
+        .bool("pass", l.has_pass())
+        .bool("locked", l.is_locked())
+        .bool("busy", l.busy)
+        .bool("converting", l.converting)
+        .bool("offered", b.settings.pass_offered)
+        .done()
+}
+
+fn message_json(b: &Browser, w: &mail::Which, m: &volant_core::mime::Message) -> String {
+    let files = m.attachments.iter().map(|a| json::array([json::string(&a.name), a.data.len().to_string(), json::string(volant_core::shelf::kind(&a.name).0.name())]));
+    let to: Vec<&str> = m.to.iter().chain(&m.cc).map(|p| p.shown()).collect();
+    Obj::new()
+        .str("which", &mail::word(w))
+        .str("subject", &m.subject)
+        .str("from", m.from.shown())
+        .str("email", &m.from.email)
+        .str("to", &to.join(", "))
+        .num("date", mail::head(b, *w).map_or(m.date, |h| h.date))
+        .bool("html", m.html.is_some())
+        .bool("asks", !b.settings.mail_pictures && mail::calls_out(m))
+        .str("page", &mail::page(m, b.settings.mail_pictures, theme::current().dark))
+        .raw("files", &json::array(files))
+        .done()
+}
+
+/// Tells the private pages about a change; or gives back what wasn't for them.
+fn tell_private<'a>(b: &Browser, news: News<'a>) -> Option<News<'a>> {
+    const MAIL_AT: &[&str] = &["volant://mail"];
+    const NOTES_AT: &[&str] = &["volant://notes"];
+    const VAULT_AT: &[&str] = &["volant://vault"];
+    match news {
+        News::Say(what) => ui::notice(b, what),
+        News::Bar => {
+            let on = places::shown(b);
+            notify_at(b, &["volant://settings"], || format!("window.volantBar && volantBar({}, {}, {})", on[0], on[1], on[2]));
+        }
+        News::Locker(note) => {
+            notify_at(b, &[MAIL_AT[0], NOTES_AT[0], VAULT_AT[0], "volant://settings"], || format!("window.volantLocker && volantLocker({}, {})", locker_json(b), json::string(note)));
+            if !note.is_empty() && !b.locker.is_locked() {
+                ui::notice(b, note);
+            }
+        }
+        News::Mail(role) if b.mail.loaded => notify_at(b, MAIL_AT, || format!("window.volantMail && volantMail({})", mail::json(&b.mail, role))),
+        News::Mail(_) => {}
+        News::MailAdded(why) => notify_at(b, MAIL_AT, || format!("window.volantMailAdded && volantMailAdded({}, {})", json::string(why), b.mail.adding)),
+        News::MailOpen(w, Ok(m)) => notify_at(b, MAIL_AT, || format!("window.volantMailOpen && volantMailOpen({}, {})", json::string(&mail::word(&w)), message_json(b, &w, &m))),
+        News::MailOpen(w, Err(why)) => notify_at(b, MAIL_AT, || format!("window.volantMailOpen && volantMailOpen({}, null, {})", json::string(&mail::word(&w)), json::string(&why))),
+        News::Notes if b.notes.loaded => notify_at(b, NOTES_AT, || {
+            let all = volant_core::notes::sorted(&b.notes.all, "").into_iter().map(|n| json::array([n.id.to_string(), json::string(&n.title()), json::string(&n.more()), n.edited.to_string(), n.pinned.to_string(), json::string(&n.text)]));
+            format!("window.volantNotes && volantNotes({})", json::array(all))
+        }),
+        News::Notes => {}
+        News::NoteAdded(id) => {
+            if let Some(n) = crate::shared::notes::get(b, id) {
+                notify_at(b, NOTES_AT, || {
+                    let note = Obj::new().num("id", n.id).str("text", &n.text).bool("pinned", n.pinned).raw("ink", &volant_core::notes::ink_json(&n.ink)).done();
+                    format!("window.volantNote && volantNote({note})")
+                });
+            }
+        }
+        News::Shelf => notify_at(b, VAULT_AT, || {
+            let s = &b.stash;
+            let mut o = Obj::new().bool("loaded", s.loaded).num("originals", s.originals.len()).raw("adding", &s.adding.map_or("null".into(), |(i, n)| format!("[{i},{n}]")));
+            // (While many are added, they aren't all sent for each.)
+            if s.adding.is_none_or(|(i, n)| n < 40 || i % 25 == 0) {
+                o = o.raw("items", &json::array(s.shelf.items.iter().map(volant_core::shelf::item_json)));
+            }
+            format!("window.volantShelf && volantShelf({})", o.done())
+        }),
+        News::Added(_) => {}
+        other => return Some(other),
+    }
+    None
 }
 
 /// Tells the open pages about a change.
 pub fn tell(b: &Browser, news: News) {
+    let Some(news) = tell_private(b, news) else { return };
     let js = match news {
+        // (Those were for the private pages.)
+        News::Say(_) | News::Bar | News::Locker(_) | News::Mail(_) | News::MailAdded(_) | News::MailOpen(..) | News::Notes | News::NoteAdded(_) | News::Shelf | News::Added(_) => return,
         News::Icon(host) => format!("window.volantIconReady && volantIconReady({})", json::string(host)),
         News::Memory { used, limit, tabs, asleep } => format!("window.volantMemory && volantMemory({used}, {limit}, {tabs}, {asleep})"),
         News::Spaces => format!("window.volantSpaces && volantSpaces({})", spaces_json(b)),

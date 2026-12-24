@@ -88,6 +88,192 @@ fn widest(b: &Browser) -> String {
     found.join(" > ")
 }
 
+/// Mail, Notes and the Vault: with a pass, without one, and what's in them.
+fn private() -> Vec<Step> {
+    use crate::shared::{locker, mail, notes, stash};
+    use volant_core::notes::{Stroke, Tool};
+    let look = |name: &'static str| -> Step {
+        (1.6, None, Box::new(move |b| {
+            actions::navigate(b, &format!("volant://{name}"));
+            native(b, name);
+        }))
+    };
+    let key = |k: u32| -> Step { (0.9, None, Box::new(move |b| { super::keys::act(b, k, 0); })) };
+    let size = |w: i32, h: i32| -> Step { (0.6, None, Box::new(move |b| unsafe { super::ffi::gtk_window_set_default_size(b.window, w, h) })) };
+    let go = |place: &'static str| -> Step {
+        (0.3, None, Box::new(move |b| {
+            if let Some(p) = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()).map(|p| p.held()) {
+                p.go(place);
+            }
+        }))
+    };
+    let files = std::env::var("VOLANT_SMOKE_FILES").or_else(|_| std::env::var("VOLANT_SMOKE_DIR")).unwrap_or_default();
+    vec![
+        page("mail"),
+        (1.2, Some("p-mail-first"), Box::new(|b| check("the folder is open", b.locker.store.is_some() && !b.locker.is_locked()))),
+        (0.2, None, Box::new(mail::pretend)),
+        look("mail"),
+        go("first"),
+        (1.2, Some("p-mail"), Box::new(|_| {})),
+        look("notes"),
+        (0.8, None, Box::new(|b| {
+            let id = notes::add(b);
+            notes::write(b, id, Some("Books\nStick and Rudder\nWind, Sand and Stars".into()), None);
+            let id = notes::add(b);
+            notes::write(b, id, Some("Saturday\n\nTen at the harbour. Jonas brings the thermos, and the bad map.\n\nAsk Mira about the ridge.".into()), None);
+            let line = |color, width, f: &dyn Fn(f64) -> (f64, f64)| Stroke { tool: Tool::Pen, color, width, points: (0..=60).map(|i| f(i as f64 / 60.0)).map(|(x, y)| [x, y, 0.6]).collect() };
+            let ink = vec![
+                line(0, 3.0, &|t| (60.0 + 420.0 * t, 330.0 - 110.0 * (t * 9.0).sin().abs() * (1.0 - (t - 0.5).abs()))),
+                line(3, 3.0, &|t| (430.0 + 26.0 * (t * 6.3).cos(), 190.0 + 26.0 * (t * 6.3).sin())),
+                line(1, 5.0, &|t| (60.0 + 420.0 * t, 350.0 + 6.0 * (t * 30.0).sin())),
+            ];
+            notes::write(b, id, None, Some(ink));
+        })),
+        look("history"),
+        look("notes"),
+        go("draw"),
+        (1.0, Some("p-notes"), Box::new(|b| check("notes", b.notes.all.len() == 2))),
+        look("vault"),
+        (0.5, Some("p-vault-empty"), Box::new(|_| {})),
+        (0.3, None, Box::new(move |b| {
+            let mut all: Vec<_> = std::fs::read_dir(&files).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            all.sort();
+            all.truncate(20);
+            stash::add(b, all);
+        })),
+        (6.0, Some("p-vault"), Box::new(|b| check("files came in", b.stash.adding.is_none() && !b.stash.shelf.items.is_empty()))),
+        (0.2, None, Box::new(|b| {
+            b.stash.originals.clear();
+            locker::set_pass(b, "", "correct horse");
+        })),
+        (4.0, None, Box::new(|b| check("a pass was set", b.locker.has_pass() && !b.locker.is_locked() && !b.locker.converting))),
+        (0.1, None, Box::new(locker::lock)),
+        (1.2, Some("p-locked"), Box::new(|b| {
+            check("locked", b.locker.is_locked() && b.stash.shelf.items.is_empty() && b.notes.all.is_empty() && b.mail.open.is_none());
+            native(b, "vault");
+            locker::unlock(b, "wrong horse");
+        })),
+        (2.0, Some("p-wrong"), Box::new(|b| check("still locked", b.locker.is_locked()))),
+        (0.4, None, Box::new(|b| locker::unlock(b, "correct horse"))),
+        (3.0, Some("p-vault-again"), Box::new(|b| check("unlocked", !b.locker.is_locked() && !b.stash.shelf.items.is_empty()))),
+        go("first"),
+        (3.0, Some("p-video"), Box::new(|_| {})),
+        key(0xff53),
+        (0.6, Some("p-viewer"), Box::new(|_| {})),
+        key(0x2b),
+        (0.6, Some("p-viewer-near"), Box::new(|_| {})),
+        key(0xff53),
+        key(0xff1b),
+        go("files"),
+        (1.5, Some("p-files"), Box::new(|_| {})),
+        key(0x20),
+        key(0xff1b),
+        size(480, 800),
+        (1.0, Some("p-narrow-files"), Box::new(|b| native(b, "vault"))),
+        look("notes"),
+        (0.8, Some("p-narrow-notes"), Box::new(|b| native(b, "notes"))),
+        go("draw"),
+        (0.8, Some("p-narrow-draw"), Box::new(|b| native(b, "notes"))),
+        (0.1, None, Box::new(mail::pretend)),
+        look("mail"),
+        (0.8, Some("p-narrow-mail"), Box::new(|b| native(b, "mail"))),
+        go("first"),
+        (0.8, Some("p-narrow-message"), Box::new(|b| native(b, "mail"))),
+        size(1320, 860),
+        (0.6, None, Box::new(|b| {
+            b.settings.appearance = Appearance::Dark;
+            theme::refresh(b);
+            mail::pretend(b);
+        })),
+        go("first"),
+        (1.4, Some("p-mail-dark"), Box::new(|_| {})),
+        look("notes"),
+        go("draw"),
+        (0.8, Some("p-notes-dark"), Box::new(|_| {})),
+        look("vault"),
+        (1.6, Some("p-vault-dark"), Box::new(|_| {})),
+        look("settings"),
+        (0.6, None, Box::new(|b| {
+            b.settings.appearance = Appearance::Light;
+            theme::refresh(b);
+            locker::clear_pass(b, "correct horse");
+        })),
+        (4.0, None, Box::new(|b| check("the pass is gone", !b.locker.has_pass() && !b.locker.converting && !b.stash.shelf.items.is_empty()))),
+    ]
+}
+
+/// Mail from a real server: $VOLANT_SMOKE_IMAP, with an address and a password. It's one
+/// made for this, with `Köln` in one subject and a message with a file.
+fn posted(server: &str) -> Vec<Step> {
+    use crate::shared::mail::{self, Which};
+    use volant_core::imap::Role;
+    let (server, whose) = server.split_once(' ').unwrap_or((server, ""));
+    let (server, whose) = (server.to_string(), whose.to_string());
+    let find = |b: &Browser, words: &str, role: Role| -> Option<Which> { mail::list(b, role, None, words, false).first().map(|m| (m.0, m.1, m.2.uid)) };
+    fn seen(b: &Browser, what: &str) {
+        let n = |r| mail::list(b, r, None, "", false).len();
+        eprintln!("mail: {what}: inbox {}, archive {}, trash {}, sent {}, unread {}", n(Role::Inbox), n(Role::Archive), n(Role::Trash), n(Role::Sent), mail::unread(b, None));
+    }
+    vec![
+        page("mail"),
+        (0.6, None, Box::new(move |b| {
+            let (email, pass) = whose.split_once(' ').unwrap_or_default();
+            mail::add(b, "other", email, "not this one", &server);
+            let (server, email, pass) = (server.clone(), email.to_string(), pass.to_string());
+            super::after(5.0, move || with(move |b| {
+                check("a wrong password is refused", b.mail.accounts.is_empty() && !b.mail.adding);
+                mail::add(b, "other", &email, &pass, &server);
+            }));
+        })),
+        (11.0, Some("m-inbox"), Box::new(move |b| {
+            seen(b, "signed in");
+            check("mail came", b.mail.accounts.len() == 1 && mail::list(b, Role::Inbox, None, "", false).len() >= 40 && mail::has_more(b, Role::Inbox, None));
+            if let Some(w) = find(b, "newsletter", Role::Inbox) {
+                mail::open(b, w);
+            }
+        })),
+        (2.0, None, Box::new(move |b| {
+            check("a message opened", b.mail.open.as_ref().is_some_and(|o| o.1.html.is_some() && mail::calls_out(&o.1)));
+            if let Some(w) = find(b, "a file", Role::Inbox) {
+                mail::mark(b, w, "flagged", true);
+                mail::open(b, w);
+            }
+            mail::more(b, Role::Inbox);
+        })),
+        (3.0, None, Box::new(move |b| {
+            seen(b, "more asked for");
+            check("a file came whole", b.mail.open.as_ref().is_some_and(|o| o.1.attachments.iter().any(|a| a.data.len() == 1_024_000 && a.name == "Übersicht – plan.bin")));
+            mail::save(b, 0, true);
+            mail::search(b, "Number 77.");
+        })),
+        (3.0, None, Box::new(move |b| {
+            check("found on the server", b.mail.found.as_ref().is_some_and(|f| f.1.iter().any(|m| m.2.subject == "Older message 77")));
+            check("kept in the vault", b.stash.shelf.items.iter().any(|i| i.size == 1_024_000));
+            if let Some(w) = find(b, "Köln", Role::Inbox) {
+                mail::put(b, w, Role::Archive);
+            }
+            mail::look(b, Role::Sent);
+            if let Some(w) = find(b, "newsletter", Role::Inbox) {
+                mail::put(b, w, Role::Trash);
+            }
+        })),
+        (3.0, None, Box::new(|b| {
+            mail::look(b, Role::Archive);
+            mail::look(b, Role::Trash);
+        })),
+        (3.0, Some("m-after"), Box::new(move |b| {
+            seen(b, "moved");
+            check("archived", find(b, "Köln", Role::Archive).is_some() && find(b, "Köln", Role::Inbox).is_none());
+            check("in the trash", find(b, "newsletter", Role::Trash).is_some() && find(b, "newsletter", Role::Inbox).is_none());
+            check("sent mail", find(b, "Sent one", Role::Sent).is_some());
+            for a in b.mail.accounts.iter().map(|a| a.id).collect::<Vec<_>>() {
+                mail::remove(b, a);
+            }
+            check("the account went", b.mail.accounts.is_empty());
+        })),
+    ]
+}
+
 pub fn run() {
     let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_else(|_| "/tmp/volant-smoke".into());
     let _ = std::fs::create_dir_all(&dir);
@@ -101,7 +287,7 @@ pub fn run() {
             std::thread::spawn(move || std::process::Command::new("import").args(["-window", "root", &path]).status());
         }
     };
-    let steps: Vec<Step> = vec![
+    let mut steps: Vec<Step> = vec![
         (4.0, Some("1-welcome"), Box::new(|_| {})),
         (1.5, None, Box::new(move |b| {
             b.settings.onboarded = true;
@@ -267,6 +453,17 @@ pub fn run() {
             spaces::remove(b, work);
         })),
         (0.6, None, Box::new(|b| check("all gone", spaces::places(b).len() == 2 && b.tabs.list.iter().all(|t| t.space == 0) && super::ui::rows_match(b) && switcher::is_right(b)))),
+    ];
+    steps.extend(private());
+    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") {
+        steps = vec![(2.0, None, Box::new(|b| b.settings.onboarded = true))];
+        steps.extend(private());
+    }
+    if let Ok(server) = std::env::var("VOLANT_SMOKE_IMAP") {
+        steps = vec![(2.0, None, Box::new(|b| b.settings.onboarded = true))];
+        steps.extend(posted(&server));
+    }
+    steps.push(
         (1.0, None, Box::new(move |b| {
             let title = TITLE.with(|t| t.take());
             let live = b.webs.values().filter(|w| !web::uri(w).is_empty()).count();
@@ -275,7 +472,9 @@ pub fn run() {
             let missing = MISSING.with(|m| m.take()).join(" ");
             let wrong = WRONG.with(|w| w.take()).join(", ");
             let rows = ROWS.with(|r| r.get());
-            let verdict = if !wrong.is_empty() || !rows || title.is_empty() || live < 4 || !missing.is_empty() { "FAIL" } else { "PASS" };
+            // (A part of it has no pages from the web, and no tabs that come and go.)
+            let part = std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| !p.is_empty()) || std::env::var("VOLANT_SMOKE_IMAP").is_ok();
+            let verdict = if !wrong.is_empty() || !part && (!rows || title.is_empty() || live < 4) || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
                 "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nwhat went wrong with the jet and spaces: {}\na row for each tab after some came and went: {rows}\n{verdict}\n",
                 b.tabs.len(),
@@ -286,7 +485,7 @@ pub fn run() {
             let _ = std::fs::write(format!("{dir}/report.txt"), report);
             super::quit();
         })),
-    ];
+    );
     next(steps.into_iter(), shot);
 }
 

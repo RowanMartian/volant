@@ -32,6 +32,7 @@ define_class!(
             super::try_with(|b| {
                 b.session_dirty = true;
                 actions::save_session(b);
+                crate::shared::locker::quitting(b);
             });
             NSApplicationTerminateReply::TerminateNow
         }
@@ -279,6 +280,23 @@ pub fn smoke_test(b: &Browser) {
         r.lock().unwrap().push_str(&line);
         eprint!("{line}");
     };
+    let finish = {
+        let (report, dir) = (report.clone(), dir.clone());
+        move |_b: &mut Browser| {
+            let mut all = report.lock().unwrap();
+            let bad = ["NOT LEVEL", "WENT WRONG", "DIDN'T FLY", "DIDN'T GLIDE"].iter().any(|w| all.contains(w));
+            all.push_str(if bad { "FAIL\n" } else { "PASS\n" });
+            let _ = std::fs::write(format!("{dir}/report.txt"), all.as_str());
+            drop(all);
+            NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).terminate(None);
+        }
+    };
+    let tale = super::smoke::Tale { report: report.clone(), shot: std::sync::Arc::new(shot.clone()) };
+    // Only Mail, Notes and the Vault, when that's what is asked for.
+    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") {
+        let took = super::smoke::private(3.0, tale);
+        return step(took + 5.0, Box::new(finish));
+    }
     let since_exec = super::SHOWN.with(|t| t.get()).unwrap_or_default();
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
     let (s1, s2, s3, s4, s5, s6, s7, s8) = (shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone(), shot.clone());
@@ -314,8 +332,6 @@ pub fn smoke_test(b: &Browser) {
     }));
     step(41.5, Box::new(look("after the window was resized")));
     let (m1, m2) = (mem.clone(), mem);
-    let rep = report.clone();
-    let dir2 = dir.clone();
     step(5.0, Box::new(move |_b| {
         m1("idle, welcome page");
         s1("1-welcome");
@@ -509,14 +525,7 @@ pub fn smoke_test(b: &Browser) {
         let bad = spaces_ok.lock().unwrap().join(", ");
         r.lock().unwrap().push_str(&if bad.is_empty() { "spaces and private tabs came and went as they should\n".to_string() } else { format!("SPACES WENT WRONG: {bad}\n") });
     }));
-    step(57.0, Box::new(move |_b| {
-        let mut all = rep.lock().unwrap();
-        let bad = ["NOT LEVEL", "SPACES WENT WRONG", "DIDN'T FLY", "DIDN'T GLIDE"].iter().any(|w| all.contains(w));
-        all.push_str(if bad { "FAIL\n" } else { "PASS\n" });
-        let _ = std::fs::write(format!("{dir2}/report.txt"), all.as_str());
-        drop(all);
-        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-        app.terminate(None);
-    }));
+    let took = super::smoke::private(57.0, tale);
+    step(59.0 + took, Box::new(finish));
 }
 

@@ -126,6 +126,9 @@ pub fn handle(b: &mut Browser, cmd: &str, value: &str) {
                 write(b, id, Some(n.text), Some(n.ink));
             }
         }
+        // The Mac's page has the names of them all, and one whole.
+        #[cfg(target_os = "macos")]
+        "noteOpen" => tell(b, News::NoteAdded(id)),
         "notePin" => pin(b, id, rest == "1"),
         "noteRemove" => remove(b, id),
         "noteCopy" => {

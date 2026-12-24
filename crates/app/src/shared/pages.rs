@@ -55,6 +55,7 @@ pub enum News<'a> {
     /// What's in the vault.
     Shelf,
     /// This many files went into it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Added(usize),
     /// Something to say for a moment.
     Say(&'a str),
@@ -65,6 +66,10 @@ pub fn asset(path: &str) -> Option<(&'static str, String)> {
     Some(match path {
         "app/style.css" => ("text/css", STYLE.to_string() + &crate::os::pages::look()),
         "app/volant.js" => ("text/javascript", SCRIPT.into()),
+        #[cfg(target_os = "macos")]
+        "app/private.css" => ("text/css", include_str!("../../../../assets/pages/private.css").into()),
+        #[cfg(target_os = "macos")]
+        "app/private.js" => ("text/javascript", include_str!("../../../../assets/pages/private.js").into()),
         "app/icon.svg" => ("image/svg+xml", ICON.into()),
         _ => return None,
     })

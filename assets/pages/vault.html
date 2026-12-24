@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vault</title>
+<link rel="stylesheet" href="volant://app/style.css">
+<link rel="stylesheet" href="volant://app/private.css">
+<style>
+.tools{display:flex;align-items:center;gap:4px;padding:0 20px 10px}
+.tools .field{flex:1;min-width:0;margin:0 4px}
+#photos{flex:1;overflow:auto;min-height:0;padding:0 24px}
+#room{position:relative}
+#room h2{position:absolute;left:0;font-size:15px;font-weight:650;letter-spacing:-.01em}
+.shot{position:absolute;border-radius:8px;overflow:hidden;background:var(--fill)}
+.shot img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .3s cubic-bezier(.2,.7,.2,1)}
+.shot:hover img{transform:scale(1.02)}
+.shot>.i{position:absolute;inset:0;display:grid;place-items:center;color:var(--text3)}
+.shot>.i svg{width:30px;height:30px;stroke-width:1.1}
+.shot .badge{position:absolute;bottom:7px;width:24px;height:24px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;display:grid;place-items:center}
+.shot .badge svg{width:11px;height:11px;fill:currentColor;stroke:currentColor;stroke-width:1}
+.shot .tick{position:absolute;right:7px;top:7px;width:22px;height:22px;border-radius:50%;background:rgba(255,255,255,.7);color:transparent;display:none;place-items:center}
+.shot .tick svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2}
+.choosing .shot .tick{display:grid}
+.shot.on img{opacity:.72}
+.shot.on .tick{background:var(--accent);color:#fff}
+.side{width:300px;padding-left:20px}
+.item{display:flex;gap:12px;align-items:center;height:52px;padding:0 10px}
+.item .pic{width:36px;height:36px;border-radius:8px;overflow:hidden;background:var(--fill);display:grid;place-items:center;color:var(--text2);flex:none}
+.item .pic img{width:100%;height:100%;object-fit:cover}
+.item .tx{min-width:0;flex:1}
+#files .list{position:relative}
+.desk{flex:1;min-width:0;display:flex;flex-direction:column;padding:0 20px 14px 8px}
+.stage{flex:1;min-height:0;position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;overflow:hidden;border-radius:12px}
+.stage>img,.stage>video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
+.stage>audio{width:min(90%,520px)}
+.stage>iframe{width:100%;height:100%;border:0;border-radius:12px;background:#fff}
+.stage>pre{width:100%;height:100%;margin:0;padding:16px;overflow:auto;background:var(--fill-soft);border-radius:12px;font:12px/1.55 ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;white-space:pre-wrap;overflow-wrap:anywhere}
+.stage .big{width:96px;height:96px;border-radius:24px;background:var(--fill-soft);display:grid;place-items:center;color:var(--text3)}
+.stage .big svg{width:42px;height:42px;fill:none;stroke:currentColor;stroke-width:1}
+.foot{display:flex;align-items:center;gap:8px;padding:10px 0 0 4px}
+.foot b,.top b{font-weight:600}
+.bar{display:flex;align-items:center;gap:8px;padding:10px 20px 14px}
+#viewer{position:fixed;inset:0;background:var(--bg);z-index:20;display:flex;flex-direction:column;animation:grow .2s cubic-bezier(.2,.7,.2,1)}
+@keyframes grow{from{opacity:0;transform:scale(.985)}}
+#viewer .top{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
+#viewer .stage{border-radius:0}
+#viewer .stage.near{overflow:auto;place-items:start;cursor:grab}
+#viewer .stage.near>img{max-width:none;max-height:none}
+.arrow{position:absolute;top:50%;margin-top:-20px;width:40px;height:40px;border-radius:50%;background:var(--fill);display:grid;place-items:center;opacity:.85}
+.arrow:hover{opacity:1;background:var(--fill-hover)}
+.arrow svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.mid{position:relative;flex:1;min-height:0;display:flex}
+.strip{display:flex;gap:4px;justify-content:center;padding:10px}
+.strip button{width:52px;height:40px;border-radius:8px;overflow:hidden;background:var(--fill);display:grid;place-items:center;color:var(--text3);opacity:.55;transition:opacity .13s;flex:none}
+.strip button:hover{opacity:.85}
+.strip button.on{opacity:1}
+.strip img{width:100%;height:100%;object-fit:cover}
+#drop{position:fixed;inset:12px;border-radius:18px;background:var(--accent);opacity:.94;color:#fff;display:grid;place-items:center;font-size:20px;font-weight:650;z-index:35;pointer-events:none}
+@media (max-width:640px){.desk{display:none;padding-left:20px}.body.reading .desk{display:flex}.body.reading .side{display:none}.strip button:nth-child(n+7){display:none}}
+</style>
+</head>
+<body>
+<script id="volant-data" type="application/json">__VOLANT_DATA__</script>
+<script>window.VOLANT_SAMPLE = window.VOLANT_SAMPLE || { shelf: { loaded: true, adding: null, originals: 3, items: [] } };</script>
+<script src="volant://app/volant.js"></script>
+<script src="volant://app/private.js"></script>
+
+<div class="page" id="page">
+  <div class="head"><h1>Vault</h1><button class="btn primary" id="add">Add…</button></div>
+  <div class="tools"><div class="hold" id="tabs"><button data-t="photos">Photos</button><button data-t="files">Files</button></div>
+    <input class="field" id="q" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+    <button class="ico star" id="starred" data-i="star" title="Only Starred"></button>
+    <button class="ico" id="smaller" data-i="minus" title="Smaller"></button><button class="ico" id="larger" data-i="plus" title="Larger"></button>
+    <button class="ico" id="sort" data-i="sort" title="Sort"></button><button class="ico" id="choose" data-i="check" title="Choose Some"></button></div>
+  <div id="photos"><div id="room"></div></div>
+  <div class="body" id="files" hidden>
+    <div class="side"><div class="list" id="list"><div id="rows" style="position:relative"></div></div></div>
+    <div class="desk"><div class="stage" id="stage"></div><div class="foot"><button class="ico narrow-only" id="back" data-i="back" title="All Files"></button><div class="cut"><b id="name"></b><div class="dim cut" id="about"></div></div><button class="ico" id="menu" data-i="more" title="More"></button></div></div>
+  </div>
+  <div class="none" id="none" hidden><div class="big" data-i="photo"></div><h2></h2><p></p><button class="btn primary">Add Files…</button></div>
+  <div class="bar" id="bar" hidden><span class="cut" id="says"></span><button class="btn" id="b-star">Star</button><button class="btn" id="b-out">Save Copies</button><button class="btn danger" id="b-del">Delete…</button><button class="btn" id="b-keep">Keep Them</button><button class="btn primary" id="b-trash">Move Originals to Trash</button></div>
+</div>
+<div id="viewer" hidden>
+  <div class="top"><button class="ico" id="close" data-i="back" title="Back (Esc)"></button><div class="cut"><b id="v-name"></b><div class="dim cut" id="v-about"></div></div>
+    <button class="ico" id="show" data-i="play" title="Slideshow (Space)"></button><button class="ico star" id="v-star" data-i="star" title="Star (S)"></button><button class="ico" id="v-menu" data-i="more" title="More"></button></div>
+  <div class="mid"><div class="stage" id="big" style="width:100%"></div><button class="arrow" id="prev" style="left:14px" data-i="back" title="Previous (Left)"></button><button class="arrow" id="next" style="right:14px" data-i="next" title="Next (Right)"></button></div>
+  <div class="strip" id="strip"></div>
+</div>
+<div id="drop" hidden>Let go to put them in the Vault</div>
+
+<script>
+draw();
+let shelf = { items: [], adding: null, originals: 0, loaded: false }, tab = 'photos', star = false, by = 'newest', high = 190, choosing = false, viewing = 0, looking = 0, zoom = 1, playing = 0;
+let all = [], lines = [];
+const chosen = new Set();
+const url = (i, what) => i.src || `volant://vault/${what}/${i.id}`;
+const find = (id) => shelf.items.find((i) => i.id === id);
+const sign = (k) => ({ photo: 'photo', video: 'video', audio: 'audio', pdf: 'text2', text: 'text2' }[k] || 'file');
+const about = (i) => [allOf(i.kind === 'photo' || i.kind === 'video' ? i.taken : i.added), bytes(i.size), ...(i.wide && i.kind === 'photo' ? [`${i.wide} × ${i.high}`] : [])].join('  ·  ');
+const shape = (i) => Math.max(0.4, Math.min(3.2, i.wide && i.high ? i.wide / i.high : 1));
+
+/* ---- what's shown */
+function render() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean), photos = tab === 'photos';
+  all = shelf.items.filter((i) => (!photos || i.kind === 'photo' || i.kind === 'video') && (!star || i.starred) && words.every((w) => i.name.toLowerCase().includes(w)));
+  const name = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id - b.id;
+  all.sort(photos ? (a, b) => b.taken - a.taken || b.id - a.id : by === 'name' ? name : by === 'size' ? (a, b) => b.size - a.size || name(a, b) : (a, b) => b.added - a.added || name(a, b));
+  for (const id of chosen) if (!find(id)) chosen.delete(id);
+  $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
+  $('#starred').classList.toggle('on', star);
+  $('#choose').classList.toggle('on', choosing);
+  $('#page').classList.toggle('choosing', choosing);
+  $('#smaller').hidden = $('#larger').hidden = $('#choose').hidden = !photos;
+  $('#sort').hidden = photos;
+  const none = shelf.loaded && !all.length, empty = !shelf.items.length;
+  $('#photos').hidden = !photos || none; $('#files').hidden = photos || none; $('#none').hidden = !none;
+  if (none) {
+    $('#none h2').textContent = empty ? 'Nothing Here Yet' : 'Nothing Found';
+    $('#none p').textContent = empty ? 'Drop photos and files here, or add them. They’re copied into your private folder.' : photos && !words.length && !star ? 'There are no photos or videos yet. The rest is under Files.' : '';
+    $('#none .btn').hidden = !empty;
+  } else if (photos) layOut();
+  else {
+    draw2();
+    if (!all.some((i) => i.id === looking)) { looking = 0; $('#stage').innerHTML = ''; if (innerWidth > 640 && all[0]) look(all[0].id); }
+    else sayFile();
+  }
+  if (viewing) { const i = find(viewing); i ? sayBig(i) : close(); }
+  foot();
+}
+function foot() {
+  const a = shelf.adding, n = chosen.size, o = shelf.originals;
+  $('#says').textContent = a ? (a[1] ? `Adding ${Math.min(a[0] + 1, a[1])} of ${a[1]}` : 'Adding…') : choosing ? (n ? `${n} chosen` : 'Pick the ones you mean') : `${o} ${o === 1 ? 'file' : 'files'} copied in. The originals are still where they were.`;
+  $('#b-keep').hidden = $('#b-trash').hidden = !!a || choosing || !o;
+  $('#b-star').hidden = $('#b-out').hidden = $('#b-del').hidden = !!a || !choosing || !n;
+  $('#bar').hidden = !a && !choosing && !o;
+}
+/* `items` is left out while only the count of what's being added has changed. */
+window.volantShelf = (s) => { const had = shelf.items; shelf = { ...s, items: s.items || had }; s.items ? render() : foot(); };
+window.volantDrag = (on) => { $('#drop').hidden = !on; };
+
+/* ---- photos, in rows as wide as the page (as in shelf.rs) */
+const GAP = 6;
+function rowsOf(shapes, width, high) {
+  const out = [];
+  let from = 0;
+  const at = (sum, n) => Math.max(1, width - GAP * Math.max(0, n - 1)) / sum;
+  while (from < shapes.length) {
+    let sum = 0, n = 0;
+    while (from + n < shapes.length) {
+      const next = sum + shapes[from + n];
+      if (n > 0 && at(next, n + 1) < high && high - at(next, n + 1) > at(sum, n) - high) break;
+      sum = next; n++;
+      if (at(sum, n) <= high) break;
+    }
+    const last = from + n === shapes.length, above = out.length ? out.at(-1)[1] : high * 1.15;
+    out.push([n, Math.min(at(sum, n), last ? Math.max(above, high * 0.6) : high * 2)]);
+    from += n;
+  }
+  return out;
+}
+const month = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+function layOut() {
+  const wide = $('#photos').clientWidth - 48;
+  if (wide < 100) return;
+  lines = [];
+  let y = 0, from = 0;
+  const key = (i) => { const d = new Date(i.taken * 1000); return d.getFullYear() * 12 + d.getMonth(); };
+  while (from < all.length) {
+    const k = key(all[from]);
+    let to = from;
+    while (to < all.length && key(all[to]) === k) to++;
+    lines.push({ y, h: 44, title: month.format(new Date(all[from].taken * 1000)) });
+    y += 44;
+    const some = all.slice(from, to), shapes = some.map(shape);
+    let at = 0;
+    for (const [n, h] of rowsOf(shapes, wide, high)) {
+      let x = 0;
+      lines.push({ y, h, cells: some.slice(at, at + n).map((i, j) => { const w = shapes[at + j] * h, c = [i, x, w]; x += w + GAP; return c; }) });
+      at += n; y += h + GAP;
+    }
+    from = to;
+  }
+  $('#room').style.height = y + 24 + 'px';
+  $('#room').replaceChildren();
+  drawn.clear();
+  window_();
+}
+const drawn = new Map();
+function window_() {
+  const s = $('#photos'), a = s.scrollTop - 500, b = s.scrollTop + s.clientHeight + 500;
+  for (const [n, els] of drawn) if (lines[n].y + lines[n].h < a || lines[n].y > b) { els.forEach((e) => e.remove()); drawn.delete(n); }
+  lines.forEach((l, n) => {
+    if (l.y + l.h < a || l.y > b || drawn.has(n)) return;
+    const els = l.title ? [el(`<h2 style="top:${l.y + 16}px">${esc(l.title)}</h2>`)] : l.cells.map(([i, x, w]) => el(`<button class="shot${chosen.has(i.id) ? ' on' : ''}" data-id="${i.id}" title="${esc(i.name)}" style="left:${x}px;top:${l.y}px;width:${w}px;height:${l.h}px">
+      ${i.thumb ? `<img src="${esc(url(i, 'thumb'))}" alt="" draggable="false">` : icon(sign(i.kind))}${i.kind === 'video' ? `<span class="badge" style="left:7px">${svg('play')}</span>` : ''}${i.starred ? `<span class="badge" style="right:7px">${svg('star')}</span>` : ''}<span class="tick">${svg('check')}</span></button>`));
+    $('#room').append(...els);
+    drawn.set(n, els);
+  });
+}
+$('#photos').onscroll = window_;
+$('#room').onclick = (e) => {
+  const s = e.target.closest('.shot');
+  if (!s) return;
+  const id = +s.dataset.id;
+  if (!choosing) return view(id);
+  chosen.has(id) ? chosen.delete(id) : chosen.add(id);
+  s.classList.toggle('on', chosen.has(id));
+  foot();
+};
+let width = innerWidth;
+addEventListener('resize', () => { if (innerWidth !== width) { width = innerWidth; if (tab === 'photos') layOut(); } else window_(); if (tab === 'files') draw2(); if (zoom > 1) near(1); });
+const bigger = (k) => { high = Math.max(90, Math.min(460, high * k)); layOut(); };
+$('#smaller').onclick = () => bigger(1 / 1.3);
+$('#larger').onclick = () => bigger(1.3);
+
+/* ---- files */
+const ROW = 54;
+function draw2() {
+  const l = $('#list'), a = Math.max(0, Math.floor(l.scrollTop / ROW) - 6), b = Math.ceil((l.scrollTop + l.clientHeight) / ROW) + 6;
+  $('#rows').style.height = all.length * ROW + 'px';
+  $('#rows').innerHTML = all.slice(a, b).map((i, n) => `<button class="item${i.id === looking ? ' on' : ''}" data-id="${i.id}" tabindex="-1" style="position:absolute;top:${(a + n) * ROW}px">
+    <span class="pic">${i.thumb ? `<img src="${esc(url(i, 'thumb'))}" alt="" draggable="false">` : icon(sign(i.kind))}</span><span class="tx"><span class="cut" style="display:block">${esc(i.name)}</span><span class="dim">${bytes(i.size)}  ·  ${when(i.added)}</span></span>${i.starred ? icon('star', 's gold') : ''}</button>`).join('');
+}
+$('#list').onscroll = draw2;
+$('#list').onclick = (e) => { const b = e.target.closest('.item'); if (b) { look(+b.dataset.id); $('.body').classList.add('reading'); } };
+$('#list').ondblclick = () => looking && view(looking);
+$('#back').onclick = () => $('.body').classList.remove('reading');
+function look(id) {
+  looking = id;
+  fill($('#stage'), find(id), false);
+  sayFile();
+  const n = all.findIndex((i) => i.id === id), l = $('#list');
+  if (n * ROW < l.scrollTop) l.scrollTop = n * ROW; else if ((n + 1) * ROW > l.scrollTop + l.clientHeight) l.scrollTop = (n + 1) * ROW - l.clientHeight;
+  draw2();
+}
+function sayFile() { const i = find(looking); if (i) { $('#name').textContent = i.name; $('#about').textContent = about(i); } }
+
+/* ---- what's in a file */
+function fill(stage, i, starts) {
+  stage.dataset.id = i.id;
+  $$('video,audio', stage).forEach((m) => { m.pause(); m.removeAttribute('src'); m.load(); });
+  stage.replaceChildren();
+  const lost = () => { if (stage.dataset.id === String(i.id)) stage.replaceChildren(el(`<div class="none"><div class="big">${svg(sign(i.kind))}</div><p>This can’t be shown here. Save a copy to open it in another app.</p></div>`)); };
+  if (i.kind === 'photo') {
+    // The small one until the whole one is there.
+    const im = el('<img alt="" draggable="false">');
+    if (i.thumb) im.src = url(i, 'thumb');
+    const whole = new Image();
+    whole.src = url(i, 'file');
+    whole.decode().then(() => { if (stage.dataset.id === String(i.id)) im.src = whole.src; }).catch(() => { if (!i.thumb) lost(); });
+    stage.append(im);
+  } else if (i.kind === 'video' || i.kind === 'audio') {
+    const m = document.createElement(i.kind);
+    m.controls = true; m.playsInline = true; m.autoplay = starts; m.src = url(i, 'file');
+    m.onerror = () => {
+      if (m.dataset.whole || i.size > 1.5e9) return lost();
+      // It wouldn't come in pieces: all of it, then.
+      m.dataset.whole = 1;
+      fetch(url(i, 'file')).then((r) => r.blob()).then((b) => { m.src = URL.createObjectURL(b); }).catch(lost);
+    };
+    stage.append(m);
+  } else if (i.kind === 'pdf') stage.append(el(`<iframe src="${esc(url(i, 'file'))}" title="${esc(i.name)}"></iframe>`));
+  else if (i.kind === 'text') {
+    const p = document.createElement('pre');
+    stage.append(p);
+    fetch(url(i, 'file'), { headers: { Range: 'bytes=0-262143' } }).then((r) => r.arrayBuffer()).then((b) => { p.textContent = new TextDecoder().decode(b.slice(0, 262144)); }).catch(lost);
+  } else stage.append(el(`<div class="big">${svg('file')}</div>`));
+}
+
+/* ---- filling the page */
+function view(id) {
+  const i = find(id);
+  if (!i) return;
+  viewing = id; near(1);
+  $('#viewer').hidden = false;
+  fill($('#big'), i, true);
+  sayBig(i);
+  const at = all.findIndex((x) => x.id === id);
+  $('#prev').hidden = at <= 0; $('#next').hidden = at < 0 || at + 1 >= all.length;
+  $('#strip').innerHTML = all.slice(Math.max(0, at - 6), at + 7).map((x) => `<button class="${x.id === id ? 'on' : ''}" data-id="${x.id}" title="${esc(x.name)}">${x.thumb ? `<img src="${esc(url(x, 'thumb'))}" alt="">` : icon(sign(x.kind))}</button>`).join('');
+  // The next one will be there when it's asked for.
+  const next = all[at + 1];
+  if (next && next.kind === 'photo') new Image().src = url(next, 'file');
+}
+function sayBig(i) { $('#v-name').textContent = i.name; $('#v-about').textContent = about(i); $('#v-star').classList.toggle('on', i.starred); $('#v-star').title = i.starred ? 'Remove the Star (S)' : 'Star (S)'; }
+function close() { viewing = 0; play(false); $$('video,audio', $('#big')).forEach((m) => m.pause()); $('#big').replaceChildren(); $('#viewer').hidden = true; }
+function step(by) { const at = all.findIndex((x) => x.id === viewing), to = all[at + by]; if (to) view(to.id); return !!to; }
+$('#strip').onclick = (e) => { const b = e.target.closest('button'); if (b) view(+b.dataset.id); };
+$('#prev').onclick = () => step(-1);
+$('#next').onclick = () => step(1);
+$('#close').onclick = close;
+/* Closer: what's under the pointer stays there. */
+function near(k, x, y) {
+  const s = $('#big'), im = $('img', s);
+  k = k < 1.05 ? 1 : Math.min(12, k);
+  if (!im || k === zoom) { if (k === 1) { zoom = 1; s.classList.remove('near'); } return; }
+  const r = s.getBoundingClientRect();
+  x = x === undefined ? r.width / 2 : x - r.left; y = y === undefined ? r.height / 2 : y - r.top;
+  const fx = (s.scrollLeft + x) / (zoom * r.width), fy = (s.scrollTop + y) / (zoom * r.height);
+  zoom = k;
+  s.classList.toggle('near', k > 1);
+  im.style.width = k > 1 ? r.width * k + 'px' : ''; im.style.height = k > 1 ? r.height * k + 'px' : '';
+  s.scrollLeft = fx * r.width * k - x; s.scrollTop = fy * r.height * k - y;
+}
+$('#big').addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); near(zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.004)), e.clientX, e.clientY); } }, { passive: false });
+$('#big').ondblclick = (e) => { if (e.target.tagName === 'IMG') near(zoom > 1 ? 1 : 2.5, e.clientX, e.clientY); };
+let grab = null;
+$('#big').onpointerdown = (e) => { if (zoom > 1 && !e.button) { grab = [e.clientX, e.clientY, $('#big').scrollLeft, $('#big').scrollTop]; $('#big').setPointerCapture(e.pointerId); } };
+$('#big').onpointermove = (e) => { if (grab) { $('#big').scrollLeft = grab[2] + grab[0] - e.clientX; $('#big').scrollTop = grab[3] + grab[1] - e.clientY; } };
+$('#big').onpointerup = $('#big').onpointercancel = () => { grab = null; };
+function play(on) {
+  clearInterval(playing); playing = 0;
+  if (on) playing = setInterval(() => { if (!step(1) && all[0]) view(all[0].id); }, 4000);
+  $('#show').innerHTML = svg(on ? 'pause' : 'play');
+}
+$('#show').onclick = () => play(!playing);
+
+/* ---- what can be done */
+$('#add').onclick = $('#none .btn').onclick = () => volant.send('vaultAdd');
+$('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { tab = b.dataset.t; choosing = false; chosen.clear(); b.blur(); render(); } };
+$('#q').oninput = render;
+$('#starred').onclick = () => { star = !star; render(); };
+$('#choose').onclick = () => { choosing = !choosing; chosen.clear(); render(); };
+$('#sort').onclick = (e) => menu(e.currentTarget, [['Newest First', 'newest'], ['By Name', 'name'], ['Biggest First', 'size']].map(([w, k]) => [w, () => { by = k; render(); }, by === k]));
+const starOne = (id) => volant.send('vaultStar', id + '\t' + (find(id).starred ? 0 : 1));
+function del(ids) {
+  const what = ids.length === 1 ? `“${find(ids[0]).name}”` : `${ids.length} files`;
+  ask({ title: `Delete ${what}?`, text: 'It’s deleted from the Vault for good, not moved to the Trash.', ok: 'Delete', danger: true, done: () => {
+    if (viewing && !step(1) && !step(-1)) close();
+    volant.send('vaultRemove', ids.join(','));
+    choosing = false; chosen.clear();
+  } });
+}
+const doings = (id, big) => [...(big ? [] : [['Fill the Page', () => view(id)]]), [find(id).starred ? 'Remove the Star' : 'Star', () => starOne(id)],
+  ['Rename…', () => ask({ title: 'Rename', fields: [['Name', 'text', find(id).name]], ok: 'Rename', done: (n) => volant.send('vaultRename', id + '\t' + n) })],
+  ['Save a Copy to Downloads', () => volant.send('vaultOut', id)], null, ['Delete…', () => del([id])]];
+$('#menu').onclick = (e) => looking && menu(e.currentTarget, doings(looking, false));
+$('#v-menu').onclick = (e) => menu(e.currentTarget, doings(viewing, true));
+$('#v-star').onclick = () => starOne(viewing);
+$('#b-star').onclick = () => { volant.send('vaultStar', [...chosen].join(',') + '\t1'); choosing = false; chosen.clear(); render(); };
+$('#b-out').onclick = () => { volant.send('vaultOut', [...chosen].join(',')); choosing = false; chosen.clear(); render(); };
+$('#b-del').onclick = () => del([...chosen]);
+$('#b-keep').onclick = () => volant.send('vaultKeep');
+$('#b-trash').onclick = () => volant.send('vaultTrash');
+addEventListener('keydown', (e) => {
+  if (typing(e) || e.altKey) return;
+  const k = e.key, media = $('video,audio', $('#big'));
+  if (viewing) {
+    if (k === 'ArrowLeft' || k === 'ArrowUp') step(-1);
+    else if (k === 'ArrowRight' || k === 'ArrowDown') step(1);
+    else if (k === 'Escape') close();
+    else if ((k === '+' || k === '=') && !e.metaKey) near(zoom * 1.4);
+    else if (k === '-' && !e.metaKey) near(zoom / 1.4);
+    else if (k === '0' && !e.metaKey) near(1);
+    else if (k === 's' && !e.metaKey) starOne(viewing);
+    else if (k === 'Delete' || k === 'Backspace') del([viewing]);
+    else if (k === ' ') media ? (media.paused ? media.play() : media.pause()) : play(!playing);
+    else return;
+  } else if (tab === 'files' && !e.metaKey) {
+    const at = all.findIndex((i) => i.id === looking);
+    if (k === 'ArrowDown' || k === 'ArrowUp') { const to = all[Math.max(0, Math.min(all.length - 1, at + (k === 'ArrowDown' ? 1 : -1)))]; if (to && to.id !== looking) look(to.id); }
+    else if ((k === ' ' || k === 'Enter') && looking) view(looking);
+    else if ((k === 'Delete' || k === 'Backspace') && looking) del([looking]);
+    else return;
+  } else if (k === 'Escape' && choosing) { choosing = false; chosen.clear(); render(); }
+  else return;
+  e.preventDefault();
+});
+render();
+guard('vault');
+if (!volant.live && V.shelf) volantShelf(V.shelf);
+</script>
+</body>
+</html>

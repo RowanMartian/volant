@@ -29,7 +29,7 @@ const EVERY_SECS: u64 = 300;
 pub struct Service {
     pub id: &'static str,
     pub name: &'static str,
-    domains: &'static str,
+    pub domains: &'static str,
     host: &'static str,
     port: u16,
     /// What to do to get a password for it.
@@ -53,6 +53,7 @@ pub fn service(id: &str) -> &'static Service {
 }
 
 /// Whose an address is.
+#[cfg(any(target_os = "linux", test))]
 pub fn service_of(email: &str) -> &'static Service {
     let domain = email.rsplit_once('@').map(|(_, d)| d.trim().to_ascii_lowercase()).unwrap_or_default();
     SERVICES.iter().find(|s| s.domains.split(' ').any(|d| d == domain) && !domain.is_empty()).unwrap_or(&SERVICES[6])
@@ -804,13 +805,83 @@ pub fn page(m: &Message, pictures: bool, dark: bool) -> String {
     let from = if pictures { "data: https: http:" } else { "data:" };
     let head = format!("<!doctype html><html><head><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {from}; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'\"><meta name=referrer content=no-referrer><meta http-equiv=x-dns-prefetch-control content=off><base target=_blank>");
     match &m.html {
-        Some(html) => format!("{head}<style>html{{background:#fff;color-scheme:light}}body{{font:14px/1.55 -apple-system,system-ui,sans-serif;color:#1d1d1f;margin:20px;overflow-wrap:anywhere}}img{{max-width:100%;height:auto}}</style></head><body>{html}"),
+        Some(html) => format!("{head}<style>html{{background:#fff;color-scheme:light}}body{{font:14px/1.55 -apple-system,system-ui,sans-serif;color:#1d1d1f;margin:20px;overflow-wrap:anywhere}}img{{max-width:100%;height:auto}}</style></head><body>{}", tamed(html)),
         None => {
             let (text, quote) = if dark { ("#f5f5f7", "#a1a1a6") } else { ("#1d1d1f", "#6e6e73") };
             let link = if dark { "#4aa6ff" } else { "#0078f0" };
             format!("{head}<style>html{{background:transparent;color-scheme:{}}}body{{font:14px/1.6 -apple-system,system-ui,sans-serif;color:{text};margin:20px;white-space:pre-wrap;overflow-wrap:anywhere}}a{{color:{link}}}.q{{color:{quote}}}</style></head><body>{}", if dark { "dark" } else { "light" }, linked(&m.text))
         }
     }
+}
+
+/// A message's HTML without the tags that could reach out of the page in spite
+/// of the rules in its head: another base, a jump elsewhere, a connection
+/// made ahead of time.
+fn tamed(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).take(8).collect::<String>().to_ascii_lowercase();
+        if matches!(name.as_str(), "link" | "meta" | "base" | "script" | "iframe" | "object" | "embed") {
+            out.push_str("x-");
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A message, as the Mac's page lists it.
+#[cfg(any(target_os = "macos", test))]
+fn head_json(account: u32, role: Role, h: &Head) -> String {
+    use volant_core::json::{array, string};
+    array([
+        string(&word(&(account, role, h.uid))),
+        string(h.from.shown()),
+        string(&h.to),
+        string(&h.subject),
+        string(h.preview.as_deref().unwrap_or("")),
+        h.date.to_string(),
+        (h.seen as u8).to_string(),
+        (h.flagged as u8).to_string(),
+        (h.attached as u8).to_string(),
+    ])
+}
+
+/// Which message, in a word: `account.folder.number`.
+#[cfg(any(target_os = "macos", test))]
+pub fn word(w: &Which) -> String {
+    format!("{}.{}.{}", w.0, w.1.name(), w.2)
+}
+
+/// The accounts and how they are, what was found, and a folder: this one, or all
+/// that anyone has looked at.
+#[cfg(any(target_os = "macos", test))]
+pub fn json(m: &State, role: Option<Role>) -> String {
+    use volant_core::json::{array, string, Obj};
+    let accounts = m.accounts.iter().map(|a| {
+        let bad = if let Some(Health::Bad(why)) = m.health.get(&a.id) { why.as_str() } else { "" };
+        array([a.id.to_string(), string(&a.email), string(a.service), string(bad)])
+    });
+    let mut folders = Obj::new();
+    for r in volant_core::imap::ROLES.into_iter().filter(|r| role.is_none_or(|x| x == *r)) {
+        let of: Vec<(u32, &Folder)> = m.folders.iter().filter(|((_, x), _)| *x == r).map(|((id, _), f)| (*id, f)).collect();
+        let mut heads: Vec<(u32, &Head)> = of.iter().flat_map(|(id, f)| f.heads.iter().map(|h| (*id, h))).collect();
+        heads.sort_by_key(|(id, h)| (std::cmp::Reverse(h.date), *id, std::cmp::Reverse(h.uid)));
+        let folder = Obj::new()
+            .bool("more", of.iter().any(|(_, f)| (f.heads.len() as u32) < f.exists))
+            .raw("unread", &array(of.iter().map(|(id, f)| format!("[{id},{}]", f.heads.iter().filter(|h| !h.seen).count()))))
+            .raw("list", &array(heads.into_iter().map(|(id, h)| head_json(id, r, h))));
+        folders = folders.raw(r.name(), &folder.done());
+    }
+    let found = m.found.as_ref().map_or("null".into(), |(q, all)| array([string(q), array(all.iter().map(|(id, r, h)| head_json(*id, *r, h)))]));
+    Obj::new()
+        .raw("accounts", &array(accounts))
+        .bool("busy", m.health.values().any(|h| *h == Health::Busy))
+        .raw("found", &found)
+        .raw("folders", &folders.done())
+        .done()
 }
 
 /// Text as HTML, its addresses made links, and what it quotes set back.
@@ -846,6 +917,7 @@ fn linked(text: &str) -> String {
 pub fn pretend(b: &mut Browser) {
     let t = now();
     b.mail.pretend = true;
+    b.mail.folders.clear();
     b.mail.loaded = true;
     b.mail.accounts = [("gmail", "ada@gmail.com"), ("icloud", "ada@icloud.com"), ("proton", "ada@proton.me")].iter().zip(1..).map(|((s, e), id)| Account { id, service: service(s).id, email: e.to_string(), host: String::new(), port: 0 }).collect();
     let all: [(u32, &str, &str, &str, &str, u64, bool, bool, bool); 9] = [
@@ -949,6 +1021,25 @@ mod tests {
         assert_eq!(charset("shift_jis", b"\x93\xfa\x96{").as_deref(), Some("日本"));
         assert_eq!(charset("koi8-r", b"\xf0\xd2\xc9").as_deref(), Some("При"));
         assert_eq!(charset("no-such-charset", b"x"), None);
+    }
+
+    #[test]
+    fn a_page_in_html_gets_it_all() {
+        let mut m = State::default();
+        m.accounts.push(Account { id: 3, service: "gmail", email: "a@b.c".into(), host: String::new(), port: 1 });
+        m.health.insert(3, Health::Bad("no \"luck\"".into()));
+        let head = |uid, date, seen| Head { uid, date, seen, subject: "Hi".into(), ..Head::default() };
+        m.folders.insert((3, Role::Inbox), Folder { exists: 9, heads: vec![head(1, 10, true), head(2, 20, false)], ..Folder::default() });
+        let v = volant_core::json::parse(&json(&m, Some(Role::Inbox))).unwrap();
+        let inbox = v.get("folders").unwrap().get("inbox").unwrap();
+        assert_eq!(inbox.get("list").unwrap().as_array().iter().map(|h| h.as_array()[0].as_str().unwrap()).collect::<Vec<_>>(), ["3.inbox.2", "3.inbox.1"]);
+        assert_eq!(v.get("accounts").unwrap().as_array()[0].as_array()[3].as_str(), Some("no \"luck\""));
+    }
+
+    #[test]
+    fn nothing_reaches_out() {
+        let t = tamed("<p>a < b</p><LINK rel=preconnect href=x><Meta http-equiv=refresh><a href=y>z</a></base>");
+        assert_eq!(t, "<p>a < b</p><x-LINK rel=preconnect href=x><x-Meta http-equiv=refresh><a href=y>z</a></base>");
     }
 
     #[test]

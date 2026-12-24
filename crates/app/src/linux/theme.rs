@@ -247,7 +247,10 @@ const CSS: &str = "
 .volant .private .sheet .offer, .volant .private .letterbox .offer { margin: 0; }
 .volant .private .emblem { background-color: alpha(currentColor, .07); border-radius: 18px; padding: 18px; }
 .volant .private .lock entry, .volant .private .sheet entry { border-radius: 10px; }
+.volant .private entry, .volant .private passwordentry { outline: none; transition: background-color 130ms ease-out; }
+.volant .private entry:focus-within { background-color: alpha(currentColor, .13); }
 .volant .private .side { padding: 0 4px 12px 18px; }
+.volant .private .side.alone { padding-right: 18px; }
 .volant .private .side list, .volant .private .side listview { background: none; padding: 0; }
 .volant .private .tools { padding: 4px 18px; }
 .volant .private .notes > row { padding: 9px 12px; margin: 0 0 2px 0; border-radius: 10px; min-height: 0; }
@@ -257,6 +260,7 @@ const CSS: &str = "
 .volant .private button.dip { min-width: 28px; min-height: 32px; padding: 0; border-radius: 9px; }
 .volant .private button.dip.on { background-color: alpha(currentColor, .14); }
 .volant .private .pot { min-width: 16px; min-height: 16px; border-radius: 8px; }
+.volant .private .pot.pot0 { background-color: currentColor; }
 .volant .private .nib { background-color: currentColor; border-radius: 99px; }
 .volant .private button.chooser { min-height: 28px; padding: 0 10px; border-radius: 8px; font-weight: 600; background-color: alpha(currentColor, .07); }
 .volant .private button.chooser.on { background-color: @accent_bg_color; color: @accent_fg_color; }

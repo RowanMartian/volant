@@ -57,8 +57,8 @@ jobs:
           START=$(date +%s)
           ( dist/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
           PID=$!
-          for i in $(seq 1 100); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill -0 $PID 2>/dev/null && { echo "still running after 100s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
+          for i in $(seq 1 170); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 170s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
           echo "ran for $(( $(date +%s) - START ))s" >> smoke/log.txt
           cat smoke/log.txt smoke/report.txt 2>/dev/null || true
           ls -la smoke

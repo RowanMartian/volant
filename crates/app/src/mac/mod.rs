@@ -26,6 +26,7 @@ mod views;
 pub mod net;
 pub mod pages;
 mod palette;
+mod smoke;
 pub mod vault;
 pub mod web;
 

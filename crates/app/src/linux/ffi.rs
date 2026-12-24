@@ -346,7 +346,7 @@ extern "C" {
     pub fn gtk_text_view_set_bottom_margin(t: P, px: c_int);
     pub fn gtk_text_view_set_pixels_below_lines(t: P, px: c_int);
     pub fn gtk_widget_get_visible(w: P) -> c_int;
-    pub fn gtk_widget_set_opacity(w: P, o: c_double);
+    pub fn webkit_website_policies_new_with_policies(name: Str, ...) -> P;
     pub fn gtk_widget_set_cursor_from_name(w: P, name: Str);
     pub fn g_value_get_int(v: P) -> c_int;
     pub fn gdk_display_get_default() -> P;

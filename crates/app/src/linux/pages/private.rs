@@ -71,9 +71,12 @@ impl Page for Rc<Private> {
         self.inner.borrow().as_ref().is_some_and(|p| p.search())
     }
     fn go(&self, place: &str) {
-        self.place.replace(place.into());
-        if let Some(p) = self.inner.borrow().as_ref() {
-            p.go(place);
+        // (For when it's unlocked, if it isn't yet.)
+        match self.inner.borrow().as_ref() {
+            Some(p) => p.go(place),
+            None => {
+                self.place.replace(place.into());
+            }
         }
     }
     fn key(&self, b: &mut Browser, mods: c_uint, key: c_uint) -> bool {
@@ -94,7 +97,7 @@ impl Private {
                 gtk_stack_add_child(self.root, p.root());
                 gtk_stack_set_visible_child(self.root, p.root());
             }
-            p.go(&self.place.borrow());
+            p.go(&self.place.take());
             self.inner.replace(Some(p.clone()));
             gtk::set_entry(self.entry, "");
             later(move || p.focus());
@@ -358,7 +361,9 @@ pub fn frame(scripts: bool) -> Obj {
         let session = Obj::own(webkit_network_session_new_ephemeral());
         let settings = Obj::own(webkit_settings_new());
         g_object_set(settings.ptr(), c"enable-javascript".as_ptr(), scripts as c_int, c"enable-page-cache".as_ptr(), 0 as c_int, c"enable-html5-local-storage".as_ptr(), 0 as c_int, NONE);
-        let view = g_object_new(webkit_web_view_get_type(), c"network-session".as_ptr(), session.ptr(), c"settings".as_ptr(), settings.ptr(), NONE);
+        // (What's played was asked for.)
+        let policies = Obj::own(webkit_website_policies_new_with_policies(c"autoplay".as_ptr(), 0 as c_int, NONE));
+        let view = g_object_new(webkit_web_view_get_type(), c"website-policies".as_ptr(), policies.ptr(), c"network-session".as_ptr(), session.ptr(), c"settings".as_ptr(), settings.ptr(), NONE);
         gtk_widget_set_vexpand(view, 1);
         gtk_widget_set_hexpand(view, 1);
         // (The files in the vault are for these, and nothing else.)

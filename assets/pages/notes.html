@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes</title>
+<link rel="stylesheet" href="volant://app/style.css">
+<link rel="stylesheet" href="volant://app/private.css">
+<style>
+.side{width:250px}
+.item b{font-weight:600}
+.desk{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.tools{display:flex;align-items:center;gap:4px;padding:0 20px 8px 14px}
+.tools .gap{flex:1}
+.scroll{flex:1;overflow:auto;min-height:0}
+.sheet{position:relative;width:680px;margin:0 auto;min-height:100%}
+.sheet textarea{position:absolute;inset:0;width:100%;height:100%;padding:24px 40px;border:0;background:none;resize:none;font:15px/1.6 -apple-system,system-ui,sans-serif;color:var(--text);-webkit-user-select:text;user-select:text;overflow:hidden}
+.sheet textarea::placeholder{color:var(--text3)}
+.sheet canvas{position:absolute;left:0;top:0;pointer-events:none}
+.sheet.draws canvas{pointer-events:auto;cursor:crosshair;touch-action:none}
+.sheet.rubs canvas{cursor:cell}
+.pots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;background:var(--fill);border-radius:16px;padding:4px 8px;animation:arrive2 .18s ease-out}
+@keyframes arrive2{from{opacity:0;transform:translate(-50%,8px)}}
+.pots button{width:30px;height:32px;border-radius:9px;display:grid;place-items:center}
+.pots button.on{background:var(--fill-hover)}
+.pots i{display:block;border-radius:50%;width:16px;height:16px}
+.pots .nib{background:var(--text)}
+.pots .gap{width:10px}
+@media (max-width:640px){.desk:not(.on){display:none}.desk.on{display:flex}.desk.on ~ *,.body.reading .side{display:none}}
+</style>
+</head>
+<body>
+<script id="volant-data" type="application/json">__VOLANT_DATA__</script>
+<script>window.VOLANT_SAMPLE = { notes: [[2,'Saturday','Ten at the harbour. Jonas brings the thermos.',1798150000,false],[1,'Books','Stick and Rudder',1798140000,true]],
+  note: { id: 2, text: 'Saturday\n\nTen at the harbour. Jonas brings the thermos, and the bad map.\n\nAsk Mira about the ridge.', pinned: false,
+    ink: [[0,0,40,Array.from({length:61},(_,i)=>[600+70*i,3300-1100*Math.abs(Math.sin(i*.15)),50]).flat()],[1,1,160,Array.from({length:61},(_,i)=>[600+70*i,3500+60*Math.sin(i*.5),50]).flat()],[0,3,40,Array.from({length:61},(_,i)=>[4300+260*Math.cos(i*.105),1900+260*Math.sin(i*.105),100*Math.abs(Math.sin(i*.05))]).flat()]] } };</script>
+<script src="volant://app/volant.js"></script>
+<script src="volant://app/private.js"></script>
+
+<div class="page">
+  <div class="head"><h1>Notes</h1><button class="ico" id="add" data-i="plus" title="New Note"></button></div>
+  <div class="body">
+    <div class="side"><input class="field" id="q" type="search" placeholder="Search notes" autocomplete="off" spellcheck="false"><div class="list" id="list"></div></div>
+    <div class="desk" id="desk">
+      <div class="tools" id="tools" hidden>
+        <button class="ico narrow-only" id="back" data-i="back" title="All Notes"></button>
+        <div class="hold" id="hands"><button class="ic" data-h="type" data-i="text" title="Write"></button><button class="ic" data-h="pen" data-i="pen" title="Pen"></button><button class="ic" data-h="marker" data-i="marker" title="Marker"></button><button class="ic" data-h="eraser" data-i="eraser" title="Eraser"></button></div>
+        <span class="gap"></span>
+        <button class="ico" id="undo" data-i="undo" title="Undo"></button><button class="ico" id="redo" data-i="redo" title="Redo"></button>
+        <button class="ico" id="pin" data-i="pin" title="Pin to the Top"></button><button class="ico" id="copy" data-i="copy" title="Copy the Text"></button><button class="ico" id="del" data-i="trash" title="Delete"></button>
+      </div>
+      <div class="scroll" id="scroll" hidden><div class="sheet" id="sheet"><textarea id="text" placeholder="Write something, or take a pen and draw" spellcheck="true"></textarea><canvas id="dry"></canvas><canvas id="wet"></canvas></div></div>
+      <div class="pots" id="pots" hidden></div>
+      <div class="none" id="none" hidden><div class="big" data-i="pen"></div><h2>No Notes Yet</h2><p>Write, draw, or both on one page.</p><button class="btn primary" id="first">New Note</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+draw();
+const PALETTE = [['#1d1d1f', '#f5f5f7'], ['#0078f0', '#3ea2ff'], ['#e5372b', '#ff6259'], ['#1f9d48', '#3ddc68'], ['#e08a00', '#ffb340'], ['#8a4bf0', '#b18aff']];
+const NIBS = [2, 4, 8], WIDE = 680, dark = matchMedia('(prefers-color-scheme: dark)');
+let notes = V.notes || [], loaded = false, id = 0, ink = [], past = [], future = [], hand = 'type', color = 0, nib = 1, pinned = false;
+
+/* ---- the list */
+function render() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = notes.filter((n) => words.every((w) => (n[5] || n[1] + ' ' + n[2]).toLowerCase().includes(w)));
+  $('#list').innerHTML = shown.map((n) => `<button class="item${n[0] === id ? ' on' : ''}" data-id="${n[0]}"><span class="line"><b class="cut">${esc(n[1])}</b>${n[4] ? icon('pin', 's') : ''}</span>
+    <span class="line dim"><span class="num">${when(n[3])}</span><span class="cut">${esc(n[2])}</span></span></button>`).join('');
+  $('#none').hidden = !loaded || !!notes.length;
+  if (id && !notes.some((n) => n[0] === id)) { id = 0; showing(false); }
+  if (!id && notes.length && innerWidth > 640 && !words.length) volant.send('noteOpen', notes[0][0]);
+}
+function showing(on) {
+  $('#tools').hidden = $('#scroll').hidden = !on;
+  $('#pots').hidden = !on || !draws();
+  $('#desk').classList.toggle('on', on);
+  $('.body').classList.toggle('reading', on);
+}
+window.volantNotes = (list) => { notes = list; loaded = true; render(); };
+window.volantNote = (n) => {
+  save();
+  id = n.id; pinned = n.pinned; past = []; future = [];
+  ink = n.ink.map(([tool, color, width, p]) => ({ tool, color, width: width / 10, points: triples(p) }));
+  $('#text').value = n.text;
+  showing(true); stretch(); marks(); render();
+  $('#scroll').scrollTop = 0;
+  if (hand === 'type') $('#text').focus({ focusVisible: false });
+};
+const triples = (p) => { const out = []; for (let i = 0; i + 2 < p.length; i += 3) out.push([p[i] / 10, p[i + 1] / 10, p[i + 2] / 100]); return out; };
+$('#list').onclick = (e) => { const b = e.target.closest('.item'); if (b) volant.send('noteOpen', b.dataset.id); };
+$('#q').oninput = render;
+$('#add').onclick = $('#first').onclick = () => { save(); volant.send('noteAdd'); };
+$('#back').onclick = () => { save(); id = 0; showing(false); render(); };
+$('#pin').onclick = () => { pinned = !pinned; volant.send('notePin', id + '\n' + (pinned ? 1 : 0)); marks(); };
+$('#copy').onclick = () => { save(); volant.send('noteCopy', id); };
+$('#del').onclick = () => ask({ title: 'Delete This Note?', text: 'It’s gone for good, not moved to the Trash.', ok: 'Delete', danger: true, done: () => { clearTimeout(timer); timer = 0; volant.send('noteRemove', id); } });
+function marks() {
+  $('#pin').classList.toggle('on', pinned);
+  $('#pin').title = pinned ? 'Unpin' : 'Pin to the Top';
+  $('#undo').hidden = $('#redo').hidden = hand === 'type';
+  $('#undo').disabled = !past.length; $('#redo').disabled = !future.length;
+}
+
+/* ---- saving, a moment after the last change */
+let timer = 0;
+const changed = () => { clearTimeout(timer); timer = setTimeout(save, 350); };
+function save() {
+  if (!timer || !id) return;
+  clearTimeout(timer); timer = 0;
+  const flat = ink.map((s) => [s.tool, s.color, Math.round(s.width * 10), s.points.flatMap((p) => [Math.round(p[0] * 10), Math.round(p[1] * 10), Math.round(p[2] * 100)])]);
+  volant.send('noteWrite', id + '\n' + JSON.stringify({ text: $('#text').value, ink: flat }));
+}
+addEventListener('pagehide', save);
+addEventListener('visibilitychange', save);
+$('#text').oninput = () => { stretch(); changed(); };
+
+/* ---- the page is as long as what's on it, and always has room for more */
+function stretch() {
+  const t = $('#text'), sheet = $('#sheet');
+  sheet.style.height = 'auto';
+  t.style.height = '0';
+  const need = Math.max(t.scrollHeight + 60, ink.reduce((m, s) => s.points.reduce((m, p) => Math.max(m, p[1] + s.width), m), 0) + 320, $('#scroll').clientHeight);
+  t.style.height = '';
+  sheet.style.height = need + 'px';
+  for (const c of [$('#dry'), $('#wet')]) {
+    const k = Math.min(devicePixelRatio, Math.sqrt(60e6 / (WIDE * need)));
+    c.width = WIDE * k; c.height = need * k; c.style.width = WIDE + 'px'; c.style.height = need + 'px';
+    c.getContext('2d').setTransform(k, 0, 0, k, 0, 0);
+  }
+  paint();
+}
+function paint() {
+  const c = $('#dry').getContext('2d');
+  c.clearRect(0, 0, WIDE, 1e6);
+  ink.forEach((s) => line(c, s));
+}
+const wideAt = (s, p) => (s.tool ? s.width : s.width * (0.45 + 1.1 * p));
+/* A line, smooth through the middles of where it went. */
+function line(c, s) {
+  const p = s.points;
+  c.strokeStyle = PALETTE[s.color % 6][+dark.matches];
+  c.globalAlpha = s.tool ? 0.38 : 1;
+  c.lineCap = c.lineJoin = 'round';
+  const even = s.tool || p.every((q) => Math.abs(q[2] - p[0][2]) < 0.02);
+  c.lineWidth = wideAt(s, p[0][2]);
+  c.beginPath(); c.moveTo(p[0][0], p[0][1]);
+  if (p.length === 1) c.lineTo(p[0][0], p[0][1] + 0.01);
+  for (let i = 1; i < p.length; i++) {
+    const last = i + 1 === p.length;
+    const to = last ? p[i] : [(p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2];
+    c.quadraticCurveTo(p[i][0], p[i][1], to[0], to[1]);
+    if (!even) { c.lineWidth = wideAt(s, p[i][2]); c.stroke(); c.beginPath(); c.moveTo(to[0], to[1]); }
+  }
+  c.stroke();
+  c.globalAlpha = 1;
+}
+dark.onchange = () => { paint(); pots(); };
+addEventListener('resize', () => id && stretch());
+
+/* ---- drawing */
+const draws = () => hand === 'pen' || hand === 'marker';
+function choose(h) {
+  hand = h;
+  $$('#hands button').forEach((b) => b.classList.toggle('on', b.dataset.h === h));
+  $('#sheet').classList.toggle('draws', h !== 'type');
+  $('#sheet').classList.toggle('rubs', h === 'eraser');
+  $('#pots').hidden = !draws() || !id;
+  if (h === 'type' && id) $('#text').focus({ focusVisible: false }); else $('#text').blur();
+  marks();
+}
+$('#hands').onclick = (e) => { const b = e.target.closest('button'); if (b) choose(b.dataset.h); };
+function pots() {
+  $('#pots').innerHTML = PALETTE.map((c, i) => `<button data-c="${i}" class="${i === color ? 'on' : ''}" title="${['Black', 'Blue', 'Red', 'Green', 'Orange', 'Purple'][i]}"><i style="background:${c[+dark.matches]}"></i></button>`).join('') + '<span class="gap"></span>' +
+    NIBS.map((n, i) => `<button data-n="${i}" class="${i === nib ? 'on' : ''}" title="${['Thin', 'Middling', 'Thick'][i]}"><i class="nib" style="width:${3 + i * 4}px;height:${3 + i * 4}px"></i></button>`).join('');
+}
+$('#pots').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.c) color = +b.dataset.c; else nib = +b.dataset.n; pots(); };
+let now = null, erased = false;
+const wet = $('#wet');
+const spot = (e) => { const r = wet.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top, e.pointerType === 'pen' || (e.pressure > 0 && e.pressure !== 0.5) ? e.pressure : 0.5]; };
+const remember = () => { past.push([...ink]); if (past.length > 80) past.shift(); future = []; };
+wet.onpointerdown = (e) => {
+  if (e.button) return;
+  wet.setPointerCapture(e.pointerId);
+  erased = false;
+  if (hand === 'eraser') { now = 'rub'; return rub(...spot(e)); }
+  const tool = hand === 'marker' ? 1 : 0;
+  now = { tool, color, width: NIBS[nib] * (tool ? 5 : 1), points: [spot(e)] };
+  show();
+};
+wet.onpointermove = (e) => {
+  if (!now) return;
+  for (const m of e.getCoalescedEvents ? e.getCoalescedEvents() : [e]) {
+    const p = spot(m);
+    if (now === 'rub') rub(...p);
+    else { const l = now.points.at(-1); if (Math.hypot(l[0] - p[0], l[1] - p[1]) >= 0.8) now.points.push(p); }
+  }
+  if (now !== 'rub') show();
+};
+function show() { const c = wet.getContext('2d'); c.clearRect(0, 0, WIDE, 1e6); line(c, now); }
+wet.onpointerup = wet.onpointercancel = () => {
+  if (now && now !== 'rub') { remember(); ink.push(now); inked(); }
+  else if (erased) inked();
+  now = null;
+  wet.getContext('2d').clearRect(0, 0, WIDE, 1e6);
+};
+function rub(x, y) {
+  const hit = (s) => {
+    const r = 7 + s.width / 2, p = s.points;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[i + 1] || a, dx = b[0] - a[0], dy = b[1] - a[1], len = dx * dx + dy * dy;
+      const t = len ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / len)) : 0;
+      if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= r) return true;
+    }
+    return false;
+  };
+  if (!ink.some(hit)) return;
+  if (!erased) { remember(); erased = true; }
+  ink = ink.filter((s) => !hit(s));
+  paint();
+}
+function inked() { stretch(); marks(); changed(); }
+function step(from, to) { if (!from.length) return; to.push(ink); ink = from.pop(); inked(); }
+$('#undo').onclick = () => step(past, future);
+$('#redo').onclick = () => step(future, past);
+addEventListener('keydown', (e) => {
+  if (e.metaKey && e.key.toLowerCase() === 'z' && hand !== 'type' && !$('.veil')) { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); }
+});
+
+pots(); choose('type'); showing(false);
+guard('notes');
+if (!volant.live && V.note) { volantNotes(V.notes); volantNote(V.note); choose('pen'); }
+</script>
+</body>
+</html>

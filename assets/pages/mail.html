@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mail</title>
+<link rel="stylesheet" href="volant://app/style.css">
+<link rel="stylesheet" href="volant://app/private.css">
+<style>
+.side{width:340px}
+.filters{display:flex;gap:6px}
+.pick{height:28px;padding:0 10px;border-radius:8px;background:var(--fill);font-weight:600;display:flex;align-items:center;gap:6px;min-width:0}
+.pick span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick:hover{background:var(--fill-hover)}
+.pick.on{background:var(--accent);color:var(--on-accent)}
+#new{margin-left:auto}
+#state{font-size:12px;color:var(--text2);padding:0 4px;white-space:pre-line}
+#state.bad{color:var(--danger)}
+.item .from,.item .sub{font-weight:400}
+.item.new .from,.item.new .sub{font-weight:650}
+.item .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
+.item .sub{margin-top:1px}
+.desk{flex:1;min-width:0;display:flex;flex-direction:column}
+.letter{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;padding:0 24px 18px 20px;animation:arrive .2s cubic-bezier(.2,.7,.2,1)}
+.tools{display:flex;gap:4px}
+.tools .gap{flex:1}
+.letter h2{font-size:19px;font-weight:700;letter-spacing:-.015em;-webkit-user-select:text;user-select:text}
+.who{display:flex;gap:12px;align-items:center}
+.face{width:40px;height:40px;border-radius:11px;color:#fff;font-weight:650;font-size:16px;display:grid;place-items:center;flex:none}
+.who .tx{min-width:0;flex:1;-webkit-user-select:text;user-select:text}
+.who b{font-weight:600}
+.letter .offer{margin:0}
+.paper{flex:1;min-height:0;border-radius:12px;overflow:hidden}
+.paper.white{background:#fff}
+.paper iframe{width:100%;height:100%;border:0;display:block}
+.clips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow:auto}
+.chip{height:34px;border-radius:10px;background:var(--fill);padding:0 12px;display:flex;align-items:center;gap:8px;font-weight:500;max-width:260px}
+.chip:hover{background:var(--fill-hover)}
+.form{flex:1;overflow:auto;padding:20px}
+.form form{width:min(560px,100%);margin:0 auto;display:grid;gap:14px}
+.form h2{font-size:20px;font-weight:700;letter-spacing:-.015em}
+.kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+.kind{border-radius:14px;background:var(--fill-soft);padding:14px 6px 11px;display:grid;gap:7px;justify-items:center;font-weight:500}
+.kind:hover{background:var(--fill)}
+.kind.on{background:var(--accent-soft)}
+.form .offer{margin:0}
+.fields{display:grid;gap:8px}
+.fields .field{height:40px;border-radius:10px}
+.ends{display:flex;gap:8px;justify-content:flex-end}
+.wrong{color:var(--danger)}
+@media (max-width:640px){.desk{display:none}.body.reading .desk{display:flex}.body.reading .side{display:none}}
+</style>
+</head>
+<body>
+<script id="volant-data" type="application/json">__VOLANT_DATA__</script>
+<script>window.VOLANT_SAMPLE = { services: [['gmail','Gmail','gmail.com','Gmail wants an app password here, not your usual one. Turn on 2-Step Verification, then make one for Volant.','https://x'],['icloud','iCloud','icloud.com','iCloud wants an app-specific password.','https://x'],['proton','Proton Mail','proton.me','Proton Mail needs its Bridge app.','https://x'],['yahoo','Yahoo','yahoo.com','','https://x'],['fastmail','Fastmail','fastmail.com','','https://x'],['outlook','Outlook','outlook.com','Microsoft no longer lets other apps sign in.','https://x'],['other','Other','','Use the IMAP server your mail service names.','']],
+  mail: { accounts: [[1,'ada@gmail.com','gmail',''],[2,'ada@proton.me','proton','']], adding: false, busy: false, found: null, folders: { inbox: { more: true, unread: [[1,1],[2,1]], list: [
+    ['1.inbox.100','Mira Solberg','Ada','Photos from the ridge','The light lasted about four minutes. I kept twelve of them.',1798150000,0,1,1],['2.inbox.99','Harbour Library','Ada','Your book is ready to collect','Stick and Rudder is on the shelf by the door.',1798140000,0,0,0],['1.inbox.98','Jonas Weir','Ada','Re: Saturday','Ten works. I’ll bring the big thermos.',1798100000,1,0,0]] } } },
+  letter: { which: '1.inbox.100', subject: 'Photos from the ridge', from: 'Mira Solberg', email: 'mira@example.com', to: 'Ada', date: 1798150000, html: false, asks: true, page: '<!doctype html><meta name=color-scheme content="light dark"><style>body{font:14px/1.6 system-ui;margin:20px;white-space:pre-wrap}</style>Hi Ada,\n\nThe light lasted about four minutes. I kept twelve of them, and the third is the one I’d print.\n\nMira', files: [['ridge-03.jpg',2400000,'photo'],['route.pdf',88000,'pdf']] } };</script>
+<script src="volant://app/volant.js"></script>
+<script src="volant://app/private.js"></script>
+
+<div class="page">
+  <div class="head"><h1>Mail</h1><button class="ico" id="check" data-i="refresh" title="Check for Mail"></button><button class="ico" id="more-menu" data-i="more" title="Accounts"></button></div>
+  <div class="body" id="both" hidden>
+    <div class="side">
+      <div class="filters"><button class="pick" id="folder" title="Which folder"></button><button class="pick" id="whose" title="Whose mail"></button><button class="pick" id="new">Unread</button></div>
+      <input class="field" id="q" type="search" placeholder="Search mail" autocomplete="off" spellcheck="false">
+      <div id="state" hidden></div>
+      <div class="list" id="list"></div>
+    </div>
+    <div class="desk">
+      <div class="letter" id="letter" hidden>
+        <div class="tools"><button class="ico narrow-only" id="back" data-i="back" title="All Messages"></button><span class="gap"></span><button class="ico" id="seen" data-i="unread"></button><button class="ico star" id="star" data-i="star"></button><button class="ico" id="archive" data-i="archive" title="Archive"></button><button class="ico" id="trash" data-i="trash" title="Move to the Trash (Delete)"></button></div>
+        <h2 id="subject"></h2>
+        <div class="who"><span class="face" id="face"></span><div class="tx"><div class="cut"><b id="from"></b> <span class="dim" id="email"></span></div><div class="dim cut" id="to"></div><div class="dim" id="at"></div></div></div>
+        <div class="offer" id="pictures" hidden><p>This message has pictures on other servers. Loading them tells the sender you’ve opened it.</p><button class="btn">Load Pictures</button></div>
+        <div class="paper" id="paper"></div>
+        <div class="clips" id="clips"></div>
+      </div>
+      <div class="none" id="none"><div class="big" data-i="mail"></div><h2>Pick a Message</h2></div>
+    </div>
+  </div>
+  <div class="form" id="form" hidden><form>
+    <h2>Add an Account</h2>
+    <p class="muted" id="welcome">Gmail, iCloud, Proton Mail and any other service with IMAP, in one list. Mail goes straight from their servers to this Mac.</p>
+    <div class="kinds" id="kinds"></div>
+    <div class="offer"><p id="how"></p><button type="button" class="btn" id="link"></button></div>
+    <div class="fields" id="fields"><input class="field" id="em" type="email" placeholder="Email address" autocomplete="off" spellcheck="false"><input class="field" id="pw" type="password" placeholder="App password" autocomplete="off"><input class="field" id="sv" placeholder="IMAP server, such as imap.example.com" autocomplete="off" spellcheck="false">
+      <small class="dim">The password is kept in your Mac’s keychain, not by Volant.</small></div>
+    <p id="wrong" role="status" hidden></p>
+    <div class="ends"><button type="button" class="btn" id="cancel">Cancel</button><button class="btn primary" id="go">Add Account</button></div>
+  </form></div>
+</div>
+
+<script>
+draw();
+const ROLES = [['inbox', 'Inbox'], ['sent', 'Sent'], ['archive', 'Archive'], ['junk', 'Junk'], ['trash', 'Trash']];
+const SERVICES = V.services || [];
+let mail = { accounts: [], folders: {}, found: null }, loaded = false, role = 'inbox', whose = 0, unread = false, open = null, letter = null, service = 0, adding = false, loads = null;
+const face = (name) => [(name.match(/[\p{L}\p{N}]/u) || ['•'])[0].toUpperCase(), tileColor(name)];
+
+/* ---- the list */
+function shown() {
+  const q = $('#q').value.trim(), mine = (m) => !whose || +m[0].split('.')[0] === whose;
+  if (mail.found && q && mail.found[0] === q) return mail.found[1].filter(mine);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return (mail.folders[role]?.list || []).filter((m) => mine(m) && (!unread || !m[6] || m[0] === open) && words.every((w) => [m[1], m[2], m[3], m[4]].join(' ').toLowerCase().includes(w)));
+}
+function render() {
+  if (!loaded) return;
+  const none = !mail.accounts.length;
+  if (none) adding = true;
+  $('#form').hidden = !adding; $('#both').hidden = adding;
+  $('#cancel').hidden = none; $('#welcome').hidden = !none;
+  $('#check').hidden = none;
+  if (whose && !mail.accounts.some((a) => a[0] === whose)) whose = 0;
+  const n = (mail.folders.inbox?.unread || []).filter((u) => !whose || u[0] === whose).reduce((s, u) => s + u[1], 0);
+  $('#folder').innerHTML = `<span>${ROLES.find((r) => r[0] === role)[1]}${role === 'inbox' && n ? '&ensp;' + n : ''}</span>${icon('down', 's')}`;
+  $('#whose').innerHTML = `<span>${esc(whose ? mail.accounts.find((a) => a[0] === whose)[1] : 'All accounts')}</span>${icon('down', 's')}`;
+  $('#whose').hidden = mail.accounts.length < 2;
+  $('#new').classList.toggle('on', unread);
+  const bad = mail.accounts.filter((a) => a[3]).map((a) => a[1] + ': ' + a[3]);
+  $('#state').textContent = bad.length ? bad.join('\n') : mail.busy ? 'Checking…' : '';
+  $('#state').hidden = !bad.length && !mail.busy;
+  $('#state').classList.toggle('bad', !!bad.length);
+  const all = shown(), q = $('#q').value.trim(), found = mail.found && mail.found[0] === q;
+  const row = (m) => `<button class="item${m[6] ? '' : ' new'}${m[0] === open ? ' on' : ''}" data-w="${m[0]}">
+    <span class="line">${m[6] ? '' : '<span class="dot"></span>'}<span class="cut from">${esc(role === 'sent' && !found ? 'To ' + m[2] : m[1])}</span><span class="dim num">${when(m[5])}</span></span>
+    <span class="line sub"><span class="cut">${esc(m[3] || 'No subject')}</span>${m[8] ? icon('clip', 's dim') : ''}${m[7] ? icon('star', 's gold') : ''}</span>${m[4] ? `<span class="dim cut" style="display:block">${esc(m[4])}</span>` : ''}</button>`;
+  const more = q ? !found : mail.folders[role]?.more;
+  const at = $('#list').scrollTop;
+  $('#list').innerHTML = (all.length ? all.map(row).join('') : `<div class="none">${mail.busy ? '' : q ? 'Nothing found' : unread ? 'Everything’s been read' : 'Nothing here'}</div>`) +
+    (more ? `<div style="text-align:center;padding:8px"><button class="btn" id="more">${q ? 'Search All Mail' : 'Older Messages'}</button></div>` : '');
+  $('#list').scrollTop = at;
+  const h = open && head(open);
+  if (h) {
+    $('#star').classList.toggle('on', !!h[7]); $('#star').title = h[7] ? 'Remove the Star' : 'Star';
+    $('#seen').innerHTML = svg(h[6] ? 'unread' : 'mail'); $('#seen').title = h[6] ? 'Mark as Unread' : 'Mark as Read';
+  }
+}
+const head = (w) => { for (const f of Object.values(mail.folders)) { const m = f.list.find((m) => m[0] === w); if (m) return m; } return mail.found && mail.found[1].find((m) => m[0] === w); };
+/* `folders` has only those that changed. */
+window.volantMail = (m) => { mail = { ...m, folders: { ...mail.folders, ...m.folders } }; loaded = true; render(); };
+$('#list').onclick = (e) => {
+  if (e.target.id === 'more') { const q = $('#q').value.trim(); return q ? volant.send('mailSearch', q) : volant.send('mailMore', role); }
+  const b = e.target.closest('.item'); if (b) show(b.dataset.w);
+};
+$('#q').oninput = render;
+$('#q').onkeydown = (e) => { if (e.key === 'Enter' && e.target.value.trim()) volant.send('mailSearch', e.target.value.trim()); };
+$('#new').onclick = () => { unread = !unread; render(); };
+$('#check').onclick = () => volant.send('mailCheck');
+$('#folder').onclick = (e) => menu(e.currentTarget, ROLES.map(([r, name]) => [name, () => { role = r; $('#q').value = ''; shut(); volant.send('mailLook', r); render(); }, r === role]));
+$('#whose').onclick = (e) => menu(e.currentTarget, [[0, 'All accounts'], ...mail.accounts].map((a) => [a[1], () => { whose = a[0]; render(); }, whose === a[0]]));
+$('#more-menu').onclick = (e) => menu(e.currentTarget, [['Add Account…', () => { adding = true; pick(0); render(); $('#em').focus(); }], ...(mail.accounts.length ? [null] : []),
+  ...mail.accounts.map((a) => [`Remove ${a[1]}…`, () => ask({ title: `Remove ${a[1]}?`, text: 'Its mail stays on its servers. What Volant kept of it here is deleted, and so is its password.', ok: 'Remove', danger: true, done: () => volant.send('mailRemove', a[0]) })])]);
+
+/* ---- the message */
+function show(w) {
+  open = w;
+  $('.body').classList.add('reading');
+  volant.send('mailOpen', w);
+  render();
+  $(`.item[data-w="${w}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+function shut() { open = null; letter = null; $('#letter').hidden = true; $('#none').hidden = false; $('#paper').innerHTML = ''; $('.body').classList.remove('reading'); }
+window.volantMailOpen = (w, m, why) => {
+  if (w !== open) return;
+  if (!m) { $('#state').hidden = false; $('#state').textContent = why; return; }
+  letter = m;
+  const [ch, color] = face(m.from);
+  $('#face').textContent = ch; $('#face').style.background = color;
+  $('#subject').textContent = m.subject || 'No subject';
+  $('#from').textContent = m.from; $('#email').textContent = m.email === m.from ? '' : m.email;
+  $('#to').textContent = m.to ? 'To ' + m.to : ''; $('#at').textContent = allOf(m.date);
+  $('#pictures').hidden = !m.asks || loads === w;
+  paper();
+  $('#clips').hidden = !m.files.length;
+  $('#clips').innerHTML = m.files.map((f, i) => `<button class="chip" data-n="${i}">${icon({ photo: 'photo', video: 'video', audio: 'audio', other: 'clip' }[f[2]] || 'text2')}<span class="cut">${esc(f[0])}</span><span class="dim">${bytes(f[1])}</span></button>`).join('');
+  $('#none').hidden = true;
+  const l = $('#letter'); l.hidden = true; void l.offsetWidth; l.hidden = false;
+};
+/* A message can't run anything, and gets nothing from elsewhere unless its pictures are asked for. */
+function paper() {
+  const f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+  f.srcdoc = loads === letter.which ? letter.page.replace('img-src data:;', 'img-src data: https: http:;') : letter.page;
+  $('#paper').classList.toggle('white', letter.html);
+  $('#paper').replaceChildren(f);
+}
+$('#pictures .btn').onclick = () => { loads = open; $('#pictures').hidden = true; paper(); };
+$('#clips').onclick = (e) => {
+  const c = e.target.closest('.chip');
+  if (c) menu(c, [['Save to Downloads', () => volant.send('mailSave', 'downloads\t' + c.dataset.n)], ['Keep in the Vault', () => volant.send('mailSave', 'vault\t' + c.dataset.n)]]);
+};
+const flip = (cmd, at) => { const h = open && head(open); if (h) volant.send(cmd, open + '\t' + (h[at] ? 0 : 1)); };
+$('#seen').onclick = () => flip('mailSeen', 6);
+$('#star').onclick = () => flip('mailFlagged', 7);
+function put(to) {
+  if (!open) return;
+  const all = shown(), i = all.findIndex((m) => m[0] === open), next = all[i + 1] || all[i - 1];
+  volant.send('mailPut', open + '\t' + to);
+  if (next && innerWidth > 640) show(next[0]); else { shut(); render(); }
+}
+$('#archive').onclick = () => put('archive');
+$('#trash').onclick = () => put('trash');
+$('#back').onclick = () => { shut(); render(); };
+addEventListener('keydown', (e) => {
+  if (typing(e) || adding || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const all = shown(), i = all.findIndex((m) => m[0] === open), to = all[i < 0 ? 0 : Math.max(0, Math.min(all.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    if (to && to[0] !== open) show(to[0]);
+  } else if (e.key === 'Delete' || e.key === 'Backspace') put('trash');
+  else if (e.key === 'Escape' && open) { shut(); render(); }
+  else return;
+  e.preventDefault();
+});
+
+/* ---- another account */
+$('#kinds').innerHTML = SERVICES.map((s, i) => { const [ch, color] = face(s[1]); return `<button type="button" class="kind" data-n="${i}"><span class="face" style="background:${color}">${ch}</span>${esc(s[1])}</button>`; }).join('');
+function pick(i) {
+  service = i;
+  const s = SERVICES[i];
+  if (!s) return;
+  $$('.kind').forEach((k, n) => k.classList.toggle('on', n === i));
+  $('#how').textContent = s[3];
+  $('#link').hidden = !s[4];
+  $('#link').textContent = { proton: 'Get Bridge', outlook: 'Open Outlook' }[s[0]] || 'Make One';
+  $('#sv').hidden = s[0] !== 'other';
+  $('#fields').hidden = $('#go').hidden = s[0] === 'outlook';
+  $('#wrong').hidden = true;
+}
+$('#kinds').onclick = (e) => { const k = e.target.closest('.kind'); if (k) pick(+k.dataset.n); };
+$('#em').oninput = () => {
+  const d = $('#em').value.split('@')[1]?.trim().toLowerCase();
+  const i = d ? SERVICES.findIndex((s) => s[2].split(' ').includes(d)) : -1;
+  if (i >= 0 && i !== service) pick(i);
+};
+$('#link').onclick = () => window.open(SERVICES[service][4], '_blank');
+$('#cancel').onclick = () => { adding = false; render(); };
+$('#form form').onsubmit = (e) => {
+  e.preventDefault();
+  const s = SERVICES[service][0];
+  volant.send('mailAdd', [s, $('#em').value.trim(), $('#pw').value, s === 'other' ? $('#sv').value.trim() : ''].join('\n'));
+};
+window.volantMailAdded = (why, busy) => {
+  $('#go').disabled = busy;
+  if (why === 'ok') { $('#em').value = $('#pw').value = $('#sv').value = ''; $('#wrong').hidden = true; adding = false; whose = 0; return render(); }
+  $('#wrong').hidden = !why && !busy;
+  $('#wrong').classList.toggle('wrong', !busy);
+  $('#wrong').textContent = busy ? 'Signing in…' : why;
+};
+pick(0);
+guard('mail');
+if (!volant.live && V.mail) { volantMail(V.mail); show('1.inbox.100'); volantMailOpen('1.inbox.100', V.letter); }
+</script>
+</body>
+</html>

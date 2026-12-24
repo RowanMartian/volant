@@ -461,8 +461,8 @@ unsafe fn serve_vault(req: P, what: &str) {
     let to = To(Obj::own(g_object_ref(req)));
     let Some((how, id)) = what.split_once('/').and_then(|(how, id)| Some((how.to_string(), id.parse::<u64>().ok()?))) else { return answer(to, "text/plain", b"") };
     with(move |b| {
-        if how == "play" {
-            return answer(to, "text/html", crate::shared::stash::player(b, id).as_bytes());
+        if how == "play" || how == "start" {
+            return answer(to, "text/html", crate::shared::stash::player(b, id, how == "start").as_bytes());
         }
         let mime = b.stash.shelf.get(id).map_or("text/plain", |i| volant_core::shelf::kind(&i.name).1);
         crate::shared::locker::work(b, move |s| crate::shared::stash::bytes_of(s, id), move |_, got| answer(to, mime, &got.unwrap_or_default()));

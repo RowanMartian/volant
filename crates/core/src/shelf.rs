@@ -76,7 +76,7 @@ impl Item {
     }
     /// Its shape. (A square, until that's known.)
     pub fn aspect(&self) -> f64 {
-        if self.wide == 0 || self.high == 0 { 1.0 } else { (self.wide as f64 / self.high as f64).clamp(0.4, 3.0) }
+        if self.wide == 0 || self.high == 0 { 1.0 } else { (self.wide as f64 / self.high as f64).clamp(0.4, 3.2) }
     }
 }
 
@@ -134,7 +134,7 @@ impl Shelf {
         let mut all: Vec<&Item> = self.items.iter().filter(|i| (!photos || i.is_seen()) && (!starred || i.starred) && { let n = i.name.to_lowercase(); words.iter().all(|w| n.contains(w)) }).collect();
         match by {
             _ if photos => all.sort_by_key(|i| (std::cmp::Reverse(i.taken), std::cmp::Reverse(i.id))),
-            By::Newest => all.sort_by_key(|i| (std::cmp::Reverse(i.added), std::cmp::Reverse(i.id))),
+            By::Newest => all.sort_by_key(|i| (std::cmp::Reverse(i.added), i.name.to_lowercase(), i.id)),
             By::Name => all.sort_by_key(|i| (i.name.to_lowercase(), i.id)),
             By::Size => all.sort_by_key(|i| (std::cmp::Reverse(i.size), i.id)),
         }
@@ -200,8 +200,10 @@ pub fn rows(shapes: &[f64], width: f64, high: f64, gap: f64) -> Vec<(usize, f64)
                 break;
             }
         }
-        // The last row isn't blown up to fill it.
-        out.push((n, at(sum, n).min(if from + n == shapes.len() { high * 1.15 } else { high * 2.0 })));
+        // The last row isn't blown up to fill it, and is no higher than the one above.
+        let last = from + n == shapes.len();
+        let above = out.last().map_or(high * 1.15, |r: &(usize, f64)| r.1);
+        out.push((n, at(sum, n).min(if last { above.max(high * 0.6) } else { high * 2.0 })));
         from += n;
     }
     out

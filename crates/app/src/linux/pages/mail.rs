@@ -4,7 +4,7 @@ use super::lists::Clock;
 use super::private::{self, frame, Head};
 use super::{News, Page};
 use crate::os::ffi::*;
-use crate::os::gtk::{self, add, class, column, icon, icon_button, item, label, row, set_class, set_icon, set_text, show, tip, when, when_clicked, word_button, words, CENTER, START};
+use crate::os::gtk::{self, add, class, column, icon, icon_button, item, label, row, set_class, set_icon, set_text, show, tip, when, when_clicked, word_button, words, CENTER};
 use crate::os::{actions, later, with, Browser};
 use crate::shared::mail::{self, Health, Which, SERVICES};
 use crate::shared::palette::tile;
@@ -89,7 +89,7 @@ impl Page for Rc<Mail> {
         self.root
     }
     fn focus(&self) {
-        unsafe { gtk_widget_grab_focus(if self.is_adding() { self.services[0] } else { self.search }) };
+        unsafe { gtk_widget_grab_focus(if self.is_adding() { self.email } else { self.list }) };
     }
     fn hear(&self, b: &Browser, news: &News) {
         match news {
@@ -135,6 +135,12 @@ impl Page for Rc<Mail> {
         unsafe { gtk_widget_grab_focus(self.search) };
         true
     }
+    fn go(&self, place: &str) {
+        if place == "first" {
+            let me = self.clone();
+            later(move || with(move |b| me.step(b, 0)));
+        }
+    }
     fn key(&self, b: &mut Browser, mods: c_uint, key: c_uint) -> bool {
         // The arrows go from message to message, unless something's being typed.
         let typing = unsafe {
@@ -177,6 +183,7 @@ impl Mail {
         show(self.side, !narrow || !open);
         show(self.desk, !narrow || open);
         show(self.back, narrow);
+        set_class(self.side, "alone", narrow);
         unsafe { gtk_widget_set_hexpand(self.side, narrow as c_int) };
     }
 
@@ -253,7 +260,7 @@ impl Mail {
             set_text(l.preview, preview);
             show(l.preview, !preview.is_empty());
             set_class(l.root, "new", !h.seen);
-            unsafe { gtk_widget_set_opacity(l.dot, !h.seen as c_int as f64) };
+            show(l.dot, !h.seen);
             show(l.star, h.flagged);
             show(l.clip, h.attached);
             let whose = b.mail.accounts.iter().find(|a| a.id == *account).map_or("", |a| &a.email);
@@ -409,7 +416,10 @@ fn set_label(b: P, t: &str) {
 fn chooser(hint: &str) -> P {
     let inner = row(6);
     let l = label("");
-    unsafe { gtk_label_set_max_width_chars(l, 22) };
+    unsafe {
+        gtk_label_set_max_width_chars(l, 22);
+        gtk_widget_set_hexpand(l, 0);
+    }
     add(inner, &[l, icon("pan-down", 12)]);
     let b = gtk::button(inner, hint);
     class(b, "chooser");
@@ -533,13 +543,13 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         gtk_flow_box_set_max_children_per_line(clips, 6);
         gtk_flow_box_set_column_spacing(clips, 6);
         gtk_flow_box_set_row_spacing(clips, 6);
-        gtk_widget_set_halign(clips, START);
         let letter = column(12);
         class(letter, "letterbox");
         add(letter, &[tools, subject, who, pictures, held, clips]);
         let empty = adw_status_page_new();
         adw_status_page_set_icon_name(empty, c"mail-unread-symbolic".as_ptr());
         adw_status_page_set_title(empty, c"Pick a Message".as_ptr());
+        class(empty, "compact");
         gtk_widget_set_vexpand(empty, 1);
         gtk_widget_set_hexpand(empty, 1);
         show(letter, false);

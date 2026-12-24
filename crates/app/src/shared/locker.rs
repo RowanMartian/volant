@@ -60,6 +60,7 @@ impl Store {
     }
 
     /// Part of a file, and how long all of it is.
+    #[cfg(any(target_os = "macos", test))]
     pub fn part(&self, name: &str, from: u64, most: usize) -> io::Result<(Vec<u8>, u64)> {
         let mut r = self.open(name)?;
         Ok((r.read_at(cipher()?, from, most)?, r.len()))
@@ -398,6 +399,24 @@ pub fn handle(b: &mut Browser, cmd: &str, value: &str) {
         }
         "lockerClear" => clear_pass(b, value),
         "lockerTouch" => touch(b),
+        // A page of the Mac's is there, and wants what it shows.
+        #[cfg(target_os = "macos")]
+        "lockerEnter" => {
+            enter(b);
+            tell(b, News::Locker(""));
+            if b.locker.store.is_some() {
+                match value {
+                    "mail" => {
+                        mail::look(b, volant_core::imap::Role::Inbox);
+                        tell(b, News::Mail(None));
+                    }
+                    "notes" => tell(b, News::Notes),
+                    _ => tell(b, News::Shelf),
+                }
+            }
+        }
+        // Nothing's to be said any more.
+        "lockerSaid" => tell(b, News::Locker("")),
         _ => {}
     }
 }
