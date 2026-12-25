@@ -20,6 +20,11 @@ pub fn set_lively(on: bool) {
     LIVELY.with(|l| l.set(on));
 }
 
+/// Whether they're just there (for the smoke test).
+pub fn is_calm() -> bool {
+    !LIVELY.with(|l| l.get())
+}
+
 /// What a plate is filled with.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ink {

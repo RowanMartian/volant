@@ -350,6 +350,21 @@ fn every_menu() -> Vec<Step> {
         step(1.0, None, |b| ui::ask(b, "tab")),
         step(0.7, Some("n-private-tab"), |_| {}),
         step(0.4, None, |_| { menu::close(); }),
+        // With the setting off, a menu's just there: no springs, and nothing fading in.
+        step(0.5, None, |b| {
+            b.settings.motion = false;
+            theme::apply_motion(b);
+            ui::settings_menu(b);
+        }),
+        step(0.12, Some("n-still"), |b| {
+            check("nothing moves with that off", !theme::lively(b) && super::water::is_calm() && menu::says().1);
+            b.settings.motion = true;
+            theme::apply_motion(b);
+        }),
+        step(0.4, None, |b| {
+            check("and it does with it on", theme::lively(b));
+            menu::close();
+        }),
         page("mail"),
         step(1.0, None, |_| {}),
     ]
