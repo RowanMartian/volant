@@ -402,8 +402,7 @@ impl Panel {
         }
         all.push(s.to);
         self.since.set(CACurrentMediaTime());
-        anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
-        anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+        self.carry(ui, &all);
         if s.to == 0.0 {
             anim::fade(&ui.show_sidebar.hit, 0.0, 0.3);
         }
@@ -417,12 +416,28 @@ impl Panel {
         });
     }
 
+    /// The sheet goes through these.
+    fn carry(&self, ui: &Ui, all: &[f64]) {
+        anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
+        anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+    }
+
     /// It's where it belongs.
     fn rest(&self, ui: &Ui, there: bool) {
         self.there.set(Spring::new(there as u8 as f64));
         self.moves.set(false);
         anim::release(&ui.sidebar);
         anim::release(&ui.content);
+    }
+}
+
+/// Holds the sidebar where it is when that much of it is there, or lets it go (for the smoke test).
+pub fn hold_sidebar(b: &mut Browser, p: Option<f64>) {
+    b.ui.panel.turn.set(b.ui.panel.turn.get() + 1);
+    b.ui.panel.moves.set(p.is_some());
+    layout(b);
+    if let Some(p) = p {
+        b.ui.panel.carry(&b.ui, &[p, p, p]);
     }
 }
 
