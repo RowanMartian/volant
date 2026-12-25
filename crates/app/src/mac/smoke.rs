@@ -10,6 +10,7 @@ use objc2::{define_class, msg_send, AnyThread};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use volant_core::imap::Role;
 use volant_core::notes::{Stroke, Tool};
 
@@ -308,16 +309,50 @@ fn posted(server: &str) -> Vec<Step> {
     ]
 }
 
-/// Starts it all this many seconds from now, and says how many it takes.
-pub fn private(from: f64, tale: Tale) -> f64 {
+/// What a test does, and when: so many seconds after it began.
+#[derive(Default)]
+pub struct Plan(std::cell::RefCell<Vec<(f64, Box<dyn FnOnce(&mut Browser) + Send>)>>);
+
+impl Plan {
+    pub fn at(&self, secs: f64, f: Box<dyn FnOnce(&mut Browser) + Send>) {
+        self.0.borrow_mut().push((secs, f));
+    }
+
+    /// Off it goes, a step at a time. When one's held up (a Mac that's busy can
+    /// take seconds over a picture), so are the ones after it: what the app was
+    /// to have time for, it has time for.
+    pub fn go(self, report: Arc<Mutex<String>>) {
+        let mut all = self.0.into_inner();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        std::thread::spawn(move || {
+            let (began, mut late) = (Instant::now(), 0.0f64);
+            for (secs, f) in all {
+                let due = Duration::from_secs_f64(secs + late);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+                let (tx, rx) = std::sync::mpsc::channel();
+                super::on_main(move || {
+                    let now = Instant::now();
+                    with(f);
+                    let _ = tx.send(now);
+                });
+                let Ok(now) = rx.recv() else { continue };
+                let behind = now.duration_since(began).as_secs_f64() - secs;
+                if behind > late + 1.0 {
+                    report.lock().unwrap().push_str(&format!("(the test was held up for {:.1} s before {secs:.1} s, so the rest comes later)\n", behind - late));
+                }
+                late = late.max(behind);
+            }
+        });
+    }
+}
+
+/// Plans it all from this many seconds on, and says how many it takes.
+pub fn private(from: f64, tale: Tale, plan: &Plan) -> f64 {
     let mut at = from;
     for (secs, f) in steps() {
         at += secs;
         let t = tale.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs_f64(at));
-            super::on_main(move || with(move |b| f(b, &t)));
-        });
+        plan.at(at, Box::new(move |b| f(b, &t)));
     }
     at - from
 }

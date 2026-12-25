@@ -257,12 +257,8 @@ pub fn smoke_test(b: &Browser) {
     let _ = std::fs::create_dir_all(&dir);
     let window_id = b.window.windowNumber();
     let report = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let step = move |secs: f64, f: Box<dyn FnOnce(&mut Browser) + Send>| {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-            super::on_main(move || with(f));
-        });
-    };
+    let plan = super::smoke::Plan::default();
+    let step = |secs: f64, f: Box<dyn FnOnce(&mut Browser) + Send>| plan.at(secs, f);
     let shot = {
         let dir = dir.clone();
         move |name: &str| {
@@ -294,8 +290,9 @@ pub fn smoke_test(b: &Browser) {
     let tale = super::smoke::Tale { report: report.clone(), shot: std::sync::Arc::new(shot.clone()) };
     // Only Mail, Notes and the Vault, or only a mail server, when that's what is asked for.
     if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private" || p == "mail") {
-        let took = super::smoke::private(3.0, tale);
-        return step(took + 5.0, Box::new(finish));
+        let took = super::smoke::private(3.0, tale, &plan);
+        step(took + 5.0, Box::new(finish));
+        return plan.go(report);
     }
     let since_exec = super::SHOWN.with(|t| t.get()).unwrap_or_default();
     report.lock().unwrap().push_str(&format!("window shown {:.0} ms after the process started\n", since_exec.as_secs_f64() * 1000.0));
@@ -532,7 +529,8 @@ pub fn smoke_test(b: &Browser) {
         let bad = spaces_ok.lock().unwrap().join(", ");
         r.lock().unwrap().push_str(&if bad.is_empty() { "spaces and private tabs came and went as they should\n".to_string() } else { format!("SPACES WENT WRONG: {bad}\n") });
     }));
-    let took = super::smoke::private(58.6, tale);
+    let took = super::smoke::private(58.6, tale, &plan);
     step(60.6 + took, Box::new(finish));
+    plan.go(report);
 }
 
