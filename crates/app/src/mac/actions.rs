@@ -2,19 +2,19 @@
 //! menus and keyboard shortcuts alike.
 
 use super::command::{self, Mode};
-use super::views::{Click, Kind};
-use super::{anim, find, jet, ns, switcher, theme, ui, web, with, Browser};
+use super::views::{Click, Hit, Kind};
+use super::{anim, find, jet, ns, sheet, switcher, theme, ui, web, with, Browser};
 use crate::shared::places::PLACES;
-use crate::shared::{flights, instant, logins, sleep, spaces};
+use crate::shared::{flights, instant, logins, menus, sleep, spaces};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{sel, MainThreadOnly};
-use objc2_app_kit::{NSMenu, NSMenuItem, NSWorkspace};
+use objc2::Message;
+use objc2_app_kit::{NSPrintInfo, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSURL};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use volant_core::store::Session;
-use volant_core::tabs::{SpaceId, TabId, PRIVATE};
+use volant_core::tabs::{SpaceId, TabId};
 
 pub const NEWTAB: &str = "volant://newtab";
 
@@ -65,7 +65,7 @@ fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
         (Kind::Reader, _) => toggle_reader(b),
         (Kind::Update, _) => {
             if !b.update.installing {
-                super::later(super::updater::offer);
+                super::updater::offer(b);
             }
         }
         (Kind::ShowSidebar, _) => toggle_sidebar(b),
@@ -76,7 +76,7 @@ fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
                 open_or_switch(b, "volant://blocker");
             }
         }
-        (Kind::Key, _) => super::later(use_key),
+        (Kind::Key, _) => use_key(b),
         (Kind::Space, Click::Primary) => spaces::go(b, data as SpaceId),
         (Kind::AddSpace, _) => switcher::name(b, None),
         (Kind::ClosePrivate, _) => spaces::close_private(b),
@@ -93,154 +93,43 @@ pub fn current_url(b: &Browser) -> String {
     b.tabs.active_tab().map(|t| t.url.clone()).filter(|u| u != NEWTAB).unwrap_or_default()
 }
 
-/// Tab context menu (right-click on a tab).
-pub fn tab_menu(id: TabId) -> Option<Retained<NSMenu>> {
-    super::try_with(|b| {
-        let pinned = b.tabs.get(id)?.pinned;
-        let menu = NSMenu::new(b.mtm);
-        let items: [(&str, u64); 5] = [
-            (if pinned { "Unpin Tab" } else { "Pin Tab" }, 0),
-            ("Duplicate Tab", 1),
-            ("Copy Link", 4),
-            ("Close Tab", 2),
-            ("Close Other Tabs", 3),
-        ];
-        for (title, op) in items {
-            if op == 2 {
-                menu.addItem(&NSMenuItem::separatorItem(b.mtm));
-            }
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(title), Some(sel!(tabMenu:)), &ns("")) };
-            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag((id * 32 + op) as isize);
-            menu.addItem(&item);
-        }
-        menu.addItem(&NSMenuItem::separatorItem(b.mtm));
-        for (i, (_, words)) in spaces::elsewhere(b, id).into_iter().enumerate() {
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&words), Some(sel!(tabMenu:)), &ns("")) };
-            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag((id * 32 + 8 + i as u64) as isize);
-            menu.addItem(&item);
-        }
-        Some(menu)
-    })
-    .flatten()
-}
-
-/// Right-click on the shield.
-pub fn shield_menu() -> Option<Retained<NSMenu>> {
-    super::try_with(|b| {
-        let menu = NSMenu::new(b.mtm);
-        for (title, tag) in [("Block Element…", 1isize), ("Blocker Settings…", 2)] {
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(title), Some(sel!(shieldMenu:)), &ns("")) };
-            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag(tag);
-            menu.addItem(&item);
-        }
-        menu
-    })
+/// Has a menu come out of one of the clickable views. False if that has none.
+pub fn asked(kind: Kind, data: u64, by: &Hit) -> bool {
+    use Kind::*;
+    if !matches!(kind, Tab | CloseTab | NewTab | Address | Settings | Shield | Space | Key | Place) {
+        return false;
+    }
+    let by = by.retain();
+    with(move |b| {
+        switcher::named(b);
+        sheet::open(b, &by, move |b| match kind {
+            Tab | CloseTab => menus::tab(b, data),
+            NewTab => Some(menus::new_tab(b)),
+            Address => menus::address(b),
+            Settings => Some(menus::settings(b)),
+            Shield => Some(menus::shield(b)),
+            Space => menus::space(b, data as SpaceId),
+            Key => Some(menus::key(b)),
+            _ => Some(menus::place(b, (data as usize).min(2))),
+        });
+    });
+    true
 }
 
 /// The key beside the address: fills in the password, or asks which.
-fn use_key() {
-    let made = super::try_with(|b| {
-        let all = logins::choices(b);
-        if all.len() < 2 {
-            logins::fill(b, 0);
-            return None;
-        }
-        let menu = NSMenu::new(b.mtm);
-        for (i, l) in all.iter().enumerate() {
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&logins::words(l)), Some(sel!(loginMenu:)), &ns("")) };
-            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag(i as isize);
-            menu.addItem(&item);
-        }
-        Some((menu, b.ui.key.hit.clone()))
-    });
-    if let Some((menu, under)) = made.flatten() {
-        pop_up(&menu, &under);
+fn use_key(b: &mut Browser) {
+    if logins::choices(b).len() < 2 {
+        return logins::fill(b, 0);
     }
+    let by = b.ui.key.hit.clone();
+    sheet::open(b, &by, |b| Some(menus::key(b)));
 }
 
-fn pop_up(menu: &NSMenu, under: &objc2_app_kit::NSView) {
-    let at = objc2_foundation::NSPoint::new(0.0, under.bounds().size.height + 4.0);
-    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(under));
-}
-
-/// Right-click on Mail, Notes or the Vault.
-pub fn place_menu(i: u64) -> Option<Retained<NSMenu>> {
-    super::try_with(|b| {
-        let menu = NSMenu::new(b.mtm);
-        let words = format!("Remove {} From Here", PLACES[i as usize].name);
-        let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(&words), Some(sel!(placeMenu:)), &ns("")) };
-        unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-        item.setTag(i as isize);
-        menu.addItem(&item);
-        menu
-    })
-}
-
-/// Right-click on one of the switcher's places.
-pub fn space_menu(space: u64) -> Option<Retained<NSMenu>> {
-    super::try_with(|b| {
-        let menu = NSMenu::new(b.mtm);
-        let open = b.tabs.list.iter().any(|t| t.space == PRIVATE);
-        let items: &[(&str, u64)] = match space as SpaceId {
-            PRIVATE if open => &[("New Private Tab", 0), ("Close Private Tabs", 1)],
-            PRIVATE => &[("New Private Tab", 0)],
-            0 => &[("Rename…", 2)],
-            _ => &[("Rename…", 2), ("Delete…", 3)],
-        };
-        for (title, op) in items {
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(b.mtm), &ns(title), Some(sel!(spaceMenu:)), &ns("")) };
-            unsafe { item.setTarget(Some(&b.delegate as &AnyObject)) };
-            item.setTag((space * 8 + op) as isize);
-            menu.addItem(&item);
-        }
-        menu
-    })
-}
-
-pub fn space_menu_action(b: &mut Browser, tag: isize) {
-    let (id, op) = ((tag as u64 / 8) as SpaceId, tag as u64 % 8);
-    match op {
-        0 => spaces::private(b),
-        1 => spaces::close_private(b),
-        2 => switcher::name(b, Some(id)),
-        _ => spaces::ask_remove(b, id),
-    }
-}
-
-pub fn shield_menu_action(b: &mut Browser, tag: isize) {
-    match tag {
-        1 => super::blocking::pick_element(b),
-        _ => open_or_switch(b, "volant://blocker"),
-    }
-}
-
-pub fn tab_menu_action(b: &mut Browser, tag: isize) {
-    let (id, op) = ((tag as u64) / 32, (tag as u64) % 32);
-    match op {
-        0 => toggle_pin(b, id),
-        1 => sleep::duplicate(b, id),
-        2 => close_tab(b, id),
-        3 => {
-            let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
-            for o in others {
-                close_tab(b, o);
-            }
-        }
-        4 => {
-            if let Some(url) = b.tabs.get(id).map(|t| t.url.clone()) {
-                super::system::copy_text(b, &url);
-            }
-        }
-        i @ 8.. => {
-            if let Some((to, _)) = spaces::elsewhere(b, id).get(i as usize - 8) {
-                spaces::send(b, id, *to);
-            }
-        }
-        _ => {}
+pub fn print(b: &mut Browser) {
+    if let Some(w) = active_web(b) {
+        let info = NSPrintInfo::sharedPrintInfo();
+        let op = unsafe { w.printOperationWithPrintInfo(&info) };
+        unsafe { op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&b.window, None, None, std::ptr::null_mut()) };
     }
 }
 

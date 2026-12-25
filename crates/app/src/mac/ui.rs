@@ -5,13 +5,15 @@ use super::delegate::Delegate;
 use super::theme::{self, Rgba};
 use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Scroller, Weight};
 use super::switcher::{self, Switcher};
-use super::{anim, ns, rect, Browser};
+use super::water::{Paper, Pool};
+use super::{anim, ns, rect, sheet, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use std::cell::Cell;
+use std::rc::Rc;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField, NSView,
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
@@ -147,6 +149,9 @@ pub struct Ui {
     holder: Retained<Flipped>,
     pub places: [IconButton; 3],
     news: Retained<Flipped>,
+    /// The water behind the buttons at the top, the ones in the address, the
+    /// tabs, and Mail, Notes and the Vault.
+    pools: [Rc<Pool>; 4],
     pub downloads: Retained<Hit>,
     pub downloads_label: Retained<NSTextField>,
     pub update: Retained<Hit>,
@@ -156,7 +161,7 @@ pub struct Ui {
     /// A waking tab's picture, over its page until that's back.
     cover: std::cell::RefCell<Option<Retained<Hit>>>,
     /// What's being said over the page.
-    notice: std::cell::RefCell<Option<Retained<Flipped>>>,
+    notice: std::cell::RefCell<Option<Rc<Paper>>>,
     pub progress: Retained<Flipped>,
     /// The tab whose loading the line shows.
     loading: Cell<Option<TabId>>,
@@ -205,6 +210,7 @@ impl Ui {
         for b in [&back, &forward, &reload] {
             sidebar.addSubview(&b.hit);
         }
+        let nav = Pool::with(&sidebar, 9.0, &[&back.hit, &forward.hit, &reload.hit]);
 
         let address = Hit::new(Kind::Address, 0, rect(10.0, 50.0, SIDEBAR_W - 20.0, 36.0), true, mtm);
         if let Some(l) = address.layer() {
@@ -222,6 +228,7 @@ impl Ui {
         let key = IconButton::new(Kind::Key, "key", 12.0, rect(SIDEBAR_W - 20.0 - 90.0, 6.0, 26.0, 24.0), "Fill in your password", mtm);
         key.hit.setHidden(true);
         address.addSubview(&key.hit);
+        let pill = Pool::with(&address, 7.0, &[&key.hit, &shield.hit, &reader.hit]);
         address.setToolTip(Some(&ns("Search or enter an address (⌘L)")));
         sidebar.addSubview(&address);
 
@@ -253,6 +260,7 @@ impl Ui {
         scroll.setScrollerStyle(NSScrollerStyle::Overlay);
         let list = Flipped::new(rect(0.0, 0.0, SIDEBAR_W, 10.0), mtm);
         scroll.setDocumentView(Some(&list));
+        let tabs = Pool::new(&list, 9.0);
         sidebar.addSubview(&scroll);
 
         let settings = IconButton::new(Kind::Settings, "gearshape", 14.0, rect(10.0, h - 38.0, 28.0, 28.0), "Settings (⌘,)", mtm);
@@ -282,6 +290,7 @@ impl Ui {
         });
         let news = plate(rect(18.0, 4.0, 6.0, 6.0), 3.0, mtm);
         news.setHidden(true);
+        let bar = Pool::with(&holder, 7.0, &places.each_ref().map(|p| &*p.hit));
         places[0].hit.addSubview(&news);
         sidebar.addSubview(&holder);
 
@@ -323,6 +332,7 @@ impl Ui {
             holder,
             places,
             news,
+            pools: [nav, pill, tabs, bar],
             downloads,
             downloads_label,
             update,
@@ -394,6 +404,7 @@ fn place_holder(b: &Browser) {
     }
     ui.holder.setHidden(!shown.contains(&true));
     ui.holder.setFrame(rect(((SIDEBAR_W - x) / 2.0).round(), ui.root.frame().size.height - 38.0, x, 28.0));
+    ui.pools[3].choose(places::front(b).and_then(|i| ui.places.get(i)).filter(|p| !p.hit.isHidden()).map(|p| &*p.hit as &NSView));
 }
 
 /// The holder in the middle of the bottom bar: what's in it, which one is in front, and whether there's mail.
@@ -428,9 +439,22 @@ fn layout_rows(b: &Browser) {
     // Which of them is under the pointer now.
     let at = b.window.mouseLocationOutsideOfEventStream();
     let in_list = inside(&ui.scroll, at);
+    let mut near = None;
     for r in &ui.rows {
-        r.hit.set_hover(in_list && inside(&r.hit, at));
+        let here = in_list && inside(&r.hit, at) && !sheet::is_open();
+        r.hit.set_hover(here);
+        near = near.or(here.then_some(&r.hit));
     }
+    mark_tab(b);
+    match near {
+        Some(h) => ui.pools[2].point(h, true),
+        None => ui.pools[2].leave(),
+    }
+}
+
+/// The plate goes behind the tab in front.
+fn mark_tab(b: &Browser) {
+    b.ui.pools[2].choose(b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active).map(|r| &*r.hit as &NSView));
 }
 
 fn inside(v: &objc2_app_kit::NSView, at: NSPoint) -> bool {
@@ -450,6 +474,7 @@ fn make_row(b: &Browser, id: TabId) -> Row {
     if let Some(l) = close.layer() {
         l.setCornerRadius(6.0);
     }
+    hit.wet(&b.ui.pools[2]);
     let close_img = views::image_view(symbol("xmark", 10.0, Weight::Semibold).as_deref(), rect(0.0, 0.0, 22.0, 22.0), Some(t.text2), mtm);
     close.addSubview(&close_img);
     close.setToolTip(Some(&ns("Close Tab (⌘W)")));
@@ -529,6 +554,7 @@ pub fn sync_tabs(b: &mut Browser) {
     for r in &b.ui.rows {
         fill_row(b, r);
     }
+    mark_tab(b);
     update_chrome(b);
     super::mark_dirty(b);
 }
@@ -550,24 +576,29 @@ pub fn scroll_to_active(b: &Browser) {
 pub fn notice(b: &Browser, what: &str) {
     let t = theme::current();
     if let Some(old) = b.ui.notice.take() {
-        old.removeFromSuperview();
+        old.view.removeFromSuperview();
     }
     let words = label(what, 13.0, Weight::Medium, t.text, b.mtm);
     let size = words.intrinsicContentSize();
     let area = b.ui.content.bounds().size;
     let w = (size.width.ceil() + 32.0).min(area.width - 40.0);
-    let plate = plate(rect(((area.width - w) / 2.0).round(), area.height - 58.0, w, 38.0), 12.0, b.mtm);
-    fill(&plate, t.side);
+    // It wells up at the foot of the page, and sinks back.
+    let paper = Rc::new(Paper::new(19.0, b.mtm));
+    paper.set_frame(rect(((area.width - w) / 2.0).round(), area.height - 62.0, w, 38.0));
+    paper.paint(t.sheet);
     words.setFrame(rect(16.0, 10.0, w - 32.0, 18.0));
-    plate.addSubview(&words);
-    b.ui.content.addSubview(&plate);
-    anim::arrive(&plate, 8.0);
-    b.ui.notice.replace(Some(plate.clone()));
+    paper.body.addSubview(&words);
+    b.ui.content.addSubview(&paper.view);
+    let small = rect(w / 2.0 - 20.0, 28.0, 40.0, 10.0);
+    paper.pour(small, rect(0.0, 0.0, w, 38.0));
+    anim::rise(&words, 2, 0.0, 8.0);
+    b.ui.notice.replace(Some(paper.clone()));
     super::after(3.6, move || {
         super::with(move |b| {
-            if b.ui.notice.borrow().as_ref().is_some_and(|n| Retained::as_ptr(n) == Retained::as_ptr(&plate)) {
+            if b.ui.notice.borrow().as_ref().is_some_and(|n| Rc::ptr_eq(n, &paper)) {
                 b.ui.notice.replace(None);
-                anim::fade_out(&plate, 0.2, |_| false, |v| v.removeFromSuperview());
+                paper.flow(small);
+                anim::fade_out(&paper.view, 0.2, |_| false, |v| v.removeFromSuperview());
             }
         })
     });
@@ -660,13 +691,8 @@ pub fn update_chrome(b: &Browser) {
 
 /// Asks the person something. `then` gets the number of the word that was
 /// pressed; the last one is the likely answer.
-pub fn question(_: &mut Browser, text: &str, words: &[&'static str], then: impl FnOnce(&mut Browser, usize) + 'static) {
-    let (text, words) = (text.to_string(), words.iter().rev().copied().collect::<Vec<_>>());
-    // It runs a loop of its own, so not while the state is in use.
-    super::later(move || {
-        let answer = words.len() - 1 - super::web::alert(&text, "", &words).min(words.len() - 1);
-        super::with(move |b| then(b, answer));
-    });
+pub fn question(b: &mut Browser, text: &str, words: &[&'static str], then: impl FnOnce(&mut Browser, usize) + 'static) {
+    sheet::ask(b, text, words, then);
 }
 
 /// Shows a tab's picture over the page, if the page is still that size.
@@ -787,6 +813,9 @@ pub fn repaint(b: &mut Browser) {
     fill(&ui.content, t.content);
     fill(&ui.progress, t.accent);
     ui.address.set_fill(Some(t.fill));
+    for (p, plate) in ui.pools.iter().zip([t.active, t.active, t.active, t.raised]) {
+        p.paint(plate, t.hover);
+    }
     for btn in [&ui.back, &ui.forward, &ui.reload, &ui.settings, &ui.toggle, &ui.reader, &ui.show_sidebar, &ui.shield, &ui.key] {
         views::tint(&btn.img, t.text2);
         btn.hit.restyle();

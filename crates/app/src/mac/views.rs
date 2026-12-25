@@ -2,18 +2,20 @@
 //! with a fill colour and rounded corners.
 
 use super::theme::{self, Rgba};
-use super::{actions, anim, ns, rect};
+use super::water::Pool;
+use super::{actions, anim, ns, rect, sheet};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSEvent, NSFont, NSFontWeight, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSScrollView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSEvent, NSEventModifierFlags, NSFont, NSFontWeight, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSScrollView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
     NSView,
 };
 use objc2_foundation::{NSPoint, NSRect};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// What a click on a [`Hit`] view means.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,6 +83,8 @@ pub struct HitIvars {
     fill: Cell<Option<Rgba>>,
     /// The fill it has now.
     now: Cell<Rgba>,
+    /// The water that goes along behind it and those beside it, instead of a fill of its own.
+    pool: RefCell<Option<Rc<Pool>>>,
 }
 
 define_class!(
@@ -117,12 +121,43 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _e: &NSEvent) {
+        fn mouse_down(&self, e: &NSEvent) {
             let (k, d) = (Kind::from(self.ivars().kind.get()), self.ivars().data.get());
-            if k == Kind::Panel {
+            if k == Kind::Panel || e.modifierFlags().contains(NSEventModifierFlags::Control) && actions::asked(k, d, self) {
                 return;
             }
+            if self.ivars().hoverable.get() && !matches!(k, Kind::Tab | Kind::Suggestion | Kind::Space) {
+                anim::press(self, anim::Press::Give);
+            }
             actions::hit(k, d, Click::Primary);
+        }
+
+        // A menu opens as the button goes down, and it can be let go over a line of it.
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, e: &NSEvent) {
+            if !actions::asked(Kind::from(self.ivars().kind.get()), self.ivars().data.get(), self) {
+                unsafe { msg_send![super(self), rightMouseDown: e] }
+            }
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, e: &NSEvent) {
+            sheet::pointed(e.locationInWindow());
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, e: &NSEvent) {
+            sheet::released(e.locationInWindow(), false);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) {
+            sheet::pointed(e.locationInWindow());
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) {
+            sheet::released(e.locationInWindow(), false);
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -140,30 +175,26 @@ define_class!(
 
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _e: &NSEvent) {
+            if sheet::is_open() {
+                return;
+            }
             self.ivars().hover.set(true);
             self.restyle();
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _e: &NSEvent) {
+            if sheet::is_from(self) {
+                return;
+            }
             self.ivars().hover.set(false);
             self.restyle();
         }
 
-        #[unsafe(method_id(menuForEvent:))]
-        fn menu_for_event(&self, _e: &NSEvent) -> Option<Retained<NSMenu>> {
-            match Kind::from(self.ivars().kind.get()) {
-                Kind::Tab => actions::tab_menu(self.ivars().data.get()),
-                Kind::Shield => actions::shield_menu(),
-                Kind::Space => actions::space_menu(self.ivars().data.get()),
-                Kind::Place => actions::place_menu(self.ivars().data.get()),
-                _ => None,
-            }
-        }
     }
 );
 
-fn is_editable_field(v: &NSView) -> bool {
+pub fn is_editable_field(v: &NSView) -> bool {
     // Text fields (and their field editors) must get their own clicks.
     // Plain labels are NSTextFields too; they should let the click through.
     if let Some(tf) = (v as &AnyObject).downcast_ref::<NSTextField>() {
@@ -183,6 +214,7 @@ impl Hit {
             aux: RefCell::new(None),
             fill: Cell::new(None),
             now: Cell::new(Rgba(0.0, 0.0, 0.0, 0.0)),
+            pool: RefCell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -198,6 +230,11 @@ impl Hit {
             this.addTrackingArea(&area);
         }
         this
+    }
+
+    /// Has water behind it where the pointer is, which goes along to the others in that pool.
+    pub fn wet(&self, pool: &Rc<Pool>) {
+        *self.ivars().pool.borrow_mut() = Some(pool.clone());
     }
 
     pub fn set_data(&self, data: u64) {
@@ -232,7 +269,13 @@ impl Hit {
     pub fn restyle(&self) {
         let t = theme::current();
         let iv = self.ivars();
-        let bg = if let Some(f) = iv.fill.get() {
+        let pool = iv.pool.borrow().clone();
+        if let Some(p) = &pool {
+            p.point(self, iv.hover.get() && iv.hoverable.get() && !self.isHidden());
+        }
+        let bg = if pool.is_some() {
+            Rgba(0.0, 0.0, 0.0, 0.0)
+        } else if let Some(f) = iv.fill.get() {
             if iv.hover.get() && iv.hoverable.get() {
                 blend(f, t.hover)
             } else {

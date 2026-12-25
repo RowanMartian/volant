@@ -76,4 +76,5 @@ pub fn refresh(b: &mut Browser) {
     let t = if b.tabs.is_private() { PRIVATE } else if is_dark(b.mtm) { DARK } else { LIGHT };
     CURRENT.with(|c| c.set(t));
     ui::repaint(b);
+    super::sheet::repaint(b);
 }

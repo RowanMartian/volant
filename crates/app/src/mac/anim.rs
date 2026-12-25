@@ -10,9 +10,10 @@ use objc2::Message;
 use objc2_app_kit::{NSView, NSWorkspace};
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, NSRect, NSString, NSValue};
-use objc2_quartz_core::{CABasicAnimation, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
+use objc2_quartz_core::{kCAFillModeBackwards, CABasicAnimation, CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
 use std::cell::Cell;
 use volant_core::jet::smooth;
+use volant_core::water::{self, Pull, BACK, OPEN};
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -43,11 +44,6 @@ pub fn on() -> bool {
     ON.with(|o| o.get())
 }
 
-/// From 1 to 0: quickly at first, then settling.
-fn out(t: f64) -> f64 {
-    (1.0 - t).powi(3)
-}
-
 /// How something is off from where it belongs: moved right and down, how big, how far turned.
 #[derive(Clone, Copy)]
 struct Off {
@@ -61,15 +57,24 @@ const RIGHT_THERE: Off = Off { x: 0.0, y: 0.0, size: 1.0, turn: 0.0 };
 
 /// Shows `v` off its place by `how(t)` as t goes from 0 to 1.
 fn play(v: &NSView, secs: f64, how: impl Fn(f64) -> Off) {
+    let n = (secs * 60.0).ceil() as usize;
+    show(v, 0.0, (0..=n).map(|i| how(i as f64 / n as f64)));
+}
+
+/// The same with how far water has come: from 0 to 1 and a little over.
+fn flow(v: &NSView, pull: Pull, wait: f64, how: impl Fn(f64) -> Off) {
+    show(v, wait, water::pour(pull, 60.0).into_iter().map(how));
+}
+
+/// Shows `v` off its place by each of these for a sixtieth of a second, after a wait.
+fn show(v: &NSView, wait: f64, all: impl Iterator<Item = Off>) {
     let Some(layer) = v.layer().filter(|_| on()) else { return };
     // Which way is down, where it is.
     let down = if unsafe { v.superview() }.is_some_and(|s| s.isFlipped()) { 1.0 } else { -1.0 };
     let (size, anchor) = (v.bounds().size, layer.anchorPoint());
     let (cx, cy) = ((0.5 - anchor.x) * size.width, (0.5 - anchor.y) * size.height);
-    let n = (secs * 60.0).ceil() as usize;
-    let steps: Vec<Retained<AnyObject>> = (0..=n)
-        .map(|i| {
-            let o = how(i as f64 / n as f64);
+    let steps: Vec<Retained<AnyObject>> = all
+        .map(|o| {
             let (s, c) = (o.turn * down).sin_cos();
             let (a, b) = (c * o.size, s * o.size);
             // Turned and sized about its middle, then moved.
@@ -96,21 +101,44 @@ fn play(v: &NSView, secs: f64, how: impl Fn(f64) -> Off) {
         .collect();
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("transform")));
     unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
-    a.setDuration(secs);
+    a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
+    if wait > 0.0 {
+        a.setBeginTime(layer.convertTime_fromLayer(CACurrentMediaTime(), None) + wait);
+        a.setFillMode(unsafe { kCAFillModeBackwards });
+    }
     layer.addAnimation_forKey(&a, Some(&ns("volant.move")));
 }
 
 /// `v` was that far to the right and down of where it is now: it moves here.
 pub fn glide(v: &NSView, x: f64, y: f64) {
     if x.abs() + y.abs() > 0.5 {
-        play(v, 0.24, |t| Off { x: x * out(t), y: y * out(t), ..RIGHT_THERE });
+        flow(v, OPEN, 0.0, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
     }
 }
 
 /// `v` came up: it fades in, from a little above.
 pub fn arrive(v: &NSView, from: f64) {
     fade(v, 0.0, 0.14);
-    play(v, 0.2, |t| Off { y: -from * out(t), size: 1.0 - 0.015 * out(t), ..RIGHT_THERE });
+    flow(v, OPEN, 0.0, |k| Off { y: -from * (1.0 - k), size: 1.0 - 0.03 * (1.0 - k), ..RIGHT_THERE });
+}
+
+/// `v` is one of a few that come up after each other, the `i`th: from that far to the right and down.
+pub fn rise(v: &NSView, i: usize, x: f64, y: f64) {
+    let Some(layer) = v.layer().filter(|_| on()) else { return };
+    let wait = 0.03 + 0.018 * i.min(11) as f64;
+    flow(v, OPEN, wait, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
+    let a = CABasicAnimation::animationWithKeyPath(Some(&ns("opacity")));
+    unsafe { a.setFromValue(Some(&NSNumber::new_f64(0.0))) };
+    ease(&a, 0.16);
+    a.setBeginTime(layer.convertTime_fromLayer(CACurrentMediaTime(), None) + wait);
+    a.setFillMode(unsafe { kCAFillModeBackwards });
+    layer.addAnimation_forKey(&a, Some(&ns("volant.fade")));
+}
+
+/// `v` goes that far, and can't be seen any more. (What it's in goes soon after, or it comes back.)
+pub fn leave(v: &NSView, x: f64) {
+    play(v, 0.2, |t| Off { x: x * smooth(t), ..RIGHT_THERE });
+    fade(v, 1.0, 0.13);
 }
 
 /// Goes from `from` clear to as clear as it is.
@@ -166,21 +194,6 @@ pub fn widen(v: &NSView, to: NSRect) {
     layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
 }
 
-/// `v` goes to another place in its line, and to another width with it.
-pub fn slide(v: &NSView, to: NSRect) {
-    let from = v.frame();
-    if from == to {
-        return;
-    }
-    v.setFrame(to);
-    glide(v, from.origin.x - to.origin.x, 0.0);
-    let Some(layer) = v.layer().filter(|_| on()) else { return };
-    let a = CABasicAnimation::animationWithKeyPath(Some(&ns("bounds.size.width")));
-    unsafe { a.setFromValue(Some(&NSNumber::new_f64(from.size.width))) };
-    ease(&a, 0.24);
-    layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
-}
-
 /// How far down `root` the top of `v` looks to be this moment, on the way or there (for the smoke test).
 pub fn seen_at(v: &NSView, root: &NSView) -> f64 {
     let (Some(l), Some(r)) = (v.layer(), root.layer()) else { return -1.0 };
@@ -199,17 +212,19 @@ pub enum Press {
     /// A quarter round.
     Quarter,
     Dip,
+    /// Something wide: it hardly does.
+    Give,
 }
 
 pub fn press(v: &NSView, how: Press) {
-    let bump = |t: f64| (std::f64::consts::PI * t).sin();
     match how {
         Press::Left | Press::Right => {
-            let way = if how == Press::Left { -4.0 } else { 4.0 };
-            play(v, 0.26, |t| Off { x: way * bump(t.sqrt()), ..RIGHT_THERE });
+            let way = if how == Press::Left { -5.0 } else { 5.0 };
+            flow(v, BACK, 0.0, |k| Off { x: way * (1.0 - k), ..RIGHT_THERE });
         }
         Press::Round => play(v, 0.5, |t| Off { turn: std::f64::consts::TAU * smooth(t), ..RIGHT_THERE }),
-        Press::Quarter => play(v, 0.3, |t| Off { turn: -std::f64::consts::FRAC_PI_2 * out(t), ..RIGHT_THERE }),
-        Press::Dip => play(v, 0.22, |t| Off { size: 1.0 - 0.18 * bump(t.sqrt()), ..RIGHT_THERE }),
+        Press::Quarter => flow(v, OPEN, 0.0, |k| Off { turn: -std::f64::consts::FRAC_PI_2 * (1.0 - k), ..RIGHT_THERE }),
+        Press::Dip => flow(v, BACK, 0.0, |k| Off { size: 0.78 + 0.22 * k, ..RIGHT_THERE }),
+        Press::Give => flow(v, BACK, 0.0, |k| Off { size: 0.95 + 0.05 * k, ..RIGHT_THERE }),
     }
 }

@@ -70,6 +70,7 @@ pub fn asset(path: &str) -> Option<(&'static str, String)> {
         "app/private.css" => ("text/css", include_str!("../../../../assets/pages/private.css").into()),
         #[cfg(target_os = "macos")]
         "app/water.js" => ("text/javascript", include_str!("../../../../assets/pages/water.js").into()),
+        #[cfg(target_os = "macos")]
         "app/private.js" => ("text/javascript", include_str!("../../../../assets/pages/private.js").into()),
         "app/icon.svg" => ("image/svg+xml", ICON.into()),
         _ => return None,

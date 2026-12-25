@@ -1,7 +1,7 @@
 //! The application delegate: launch, quit, links from other apps, window
 //! events, text fields, menus and the housekeeping timer.
 
-use super::{actions, command, find, jet, lights, menu, switcher, ui, with, Browser};
+use super::{actions, command, find, jet, lights, menu, sheet, switcher, ui, with, Browser};
 use crate::shared::{flights, spaces};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, Sel};
@@ -68,6 +68,7 @@ define_class!(
 
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _n: &NSNotification) {
+            sheet::close();
             with(ui::layout);
         }
 
@@ -98,6 +99,7 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _n: &NSNotification) {
             lights::moved();
+            sheet::close();
             with(flights::look);
         }
     }
@@ -151,36 +153,6 @@ define_class!(
         fn menu_action(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
             with(move |b| menu::run(b, tag));
-        }
-
-        #[unsafe(method(shieldMenu:))]
-        fn shield_menu_action(&self, sender: &NSMenuItem) {
-            let tag = sender.tag();
-            with(move |b| actions::shield_menu_action(b, tag));
-        }
-
-        #[unsafe(method(loginMenu:))]
-        fn login_menu_action(&self, sender: &NSMenuItem) {
-            let i = sender.tag() as usize;
-            with(move |b| crate::shared::logins::fill(b, i));
-        }
-
-        #[unsafe(method(placeMenu:))]
-        fn place_menu_action(&self, sender: &NSMenuItem) {
-            let i = sender.tag() as usize;
-            with(move |b| crate::shared::places::take_out(b, i));
-        }
-
-        #[unsafe(method(spaceMenu:))]
-        fn space_menu_action(&self, sender: &NSMenuItem) {
-            let tag = sender.tag();
-            with(move |b| actions::space_menu_action(b, tag));
-        }
-
-        #[unsafe(method(tabMenu:))]
-        fn tab_menu_action(&self, sender: &NSMenuItem) {
-            let tag = sender.tag();
-            with(move |b| actions::tab_menu_action(b, tag));
         }
 
         /// macOS moved one of the window's buttons, or what they're in.
@@ -291,6 +263,13 @@ pub fn smoke_test(b: &Browser) {
     // Only Mail, Notes and the Vault, or only a mail server, when that's what is asked for.
     if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private" || p == "mail") {
         let took = super::smoke::private(3.0, tale, &plan);
+        step(took + 5.0, Box::new(finish));
+        return plan.go(report);
+    }
+    // Or only the menus.
+    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "fluid") {
+        step(0.5, Box::new(|b| super::anim::insist(b)));
+        let took = super::smoke::menus(3.0, tale, &plan);
         step(took + 5.0, Box::new(finish));
         return plan.go(report);
     }

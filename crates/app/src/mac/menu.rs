@@ -3,11 +3,11 @@
 
 use super::command::{self, Mode};
 use crate::shared::{pages, spaces};
-use super::{actions, find, ns, Browser};
+use super::{actions, find, help, ns, sheet, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{sel, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPrintInfo};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(isize)]
@@ -50,6 +50,8 @@ pub enum Cmd {
     NewSpace,
     NextSpace,
     PrevSpace,
+    Shortcuts,
+    About,
     Tab1 = 100,
 }
 
@@ -57,7 +59,7 @@ const CMDS: &[Cmd] = &[
     Cmd::Settings, Cmd::MakeDefault, Cmd::NewTab, Cmd::OpenLocation, Cmd::ReopenTab, Cmd::CloseTab, Cmd::Print, Cmd::Find, Cmd::FindNext,
     Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
     Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings, Cmd::PrivateTab,
-    Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import, Cmd::NewSpace, Cmd::NextSpace, Cmd::PrevSpace,
+    Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import, Cmd::NewSpace, Cmd::NextSpace, Cmd::PrevSpace, Cmd::Shortcuts, Cmd::About,
 ];
 
 const CMD: u8 = 1;
@@ -144,7 +146,7 @@ pub fn install(b: &Browser) {
     let bar = NSMenu::new(mtm);
 
     Builder::new(b, "Volant")
-        .std("About Volant", sel!(orderFrontStandardAboutPanel:), "", 0)
+        .cmd("About Volant", "", 0, Cmd::About)
         .cmd("Check for Updates…", "", 0, Cmd::CheckUpdates)
         .sep()
         .cmd("Settings…", ",", CMD, Cmd::Settings)
@@ -191,7 +193,7 @@ pub fn install(b: &Browser) {
     Builder::new(b, "View")
         .cmd("Toggle Sidebar", "s", CMD, Cmd::ToggleSidebar)
         .cmd("Show Reader", "r", CMD | SHIFT, Cmd::Reader)
-        .cmd("Block Element…", "b", CMD | OPT, Cmd::PickElement)
+        .cmd("Hide Part of the Page…", "b", CMD | OPT, Cmd::PickElement)
         .sep()
         .cmd("Reload Page", "r", CMD, Cmd::Reload)
         .cmd("Reload Ignoring Cache", "r", CMD | OPT, Cmd::HardReload)
@@ -241,7 +243,7 @@ pub fn install(b: &Browser) {
         .std("Bring All to Front", sel!(arrangeInFront:), "", 0)
         .done(&bar);
 
-    let help = Builder::new(b, "Help").cmd("Welcome to Volant", "", 0, Cmd::Welcome).cmd("Volant on GitHub", "", 0, Cmd::Source).done(&bar);
+    let help = Builder::new(b, "Help").cmd("Keyboard Shortcuts", "/", CMD, Cmd::Shortcuts).cmd("Welcome to Volant", "", 0, Cmd::Welcome).cmd("Volant on GitHub", "", 0, Cmd::Source).done(&bar);
 
     let app = NSApplication::sharedApplication(mtm);
     app.setMainMenu(Some(&bar));
@@ -249,11 +251,8 @@ pub fn install(b: &Browser) {
     app.setHelpMenu(Some(&help));
 }
 
-fn active_web(b: &Browser) -> Option<Retained<objc2_web_kit::WKWebView>> {
-    b.tabs.active.and_then(|id| b.webs.get(&id)).map(|w| w.web.clone())
-}
-
 pub fn run(b: &mut Browser, tag: isize) {
+    sheet::close();
     if (Cmd::Tab1 as isize..Cmd::Tab1 as isize + 9).contains(&tag) {
         actions::select_index(b, (tag - Cmd::Tab1 as isize) as usize);
         return;
@@ -269,13 +268,7 @@ pub fn run(b: &mut Browser, tag: isize) {
         }
         Cmd::ReopenTab => actions::reopen_closed(b),
         Cmd::CloseTab => actions::close_current(b),
-        Cmd::Print => {
-            if let Some(w) = active_web(b) {
-                let info = NSPrintInfo::sharedPrintInfo();
-                let op = unsafe { w.printOperationWithPrintInfo(&info) };
-                unsafe { op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&b.window, None, None, std::ptr::null_mut()) };
-            }
-        }
+        Cmd::Print => actions::print(b),
         Cmd::Find => find::open(b),
         Cmd::FindNext => find::step(b, false),
         Cmd::FindPrev => find::step(b, true),
@@ -322,6 +315,8 @@ pub fn run(b: &mut Browser, tag: isize) {
         }
         Cmd::NextSpace => spaces::step(b, 1),
         Cmd::PrevSpace => spaces::step(b, -1),
+        Cmd::Shortcuts => help::shortcuts(b),
+        Cmd::About => help::about(b),
         Cmd::Tab1 => {}
     }
 }

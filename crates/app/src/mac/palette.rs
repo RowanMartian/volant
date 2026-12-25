@@ -30,6 +30,10 @@ pub struct Theme {
     pub accent: Rgba,
     pub accent_soft: Rgba,
     pub scrim: Rgba,
+    /// What menus are written on, over everything else.
+    pub sheet: Rgba,
+    /// Behind the line that's pointed at there.
+    pub mark: Rgba,
 }
 
 pub const LIGHT: Theme = Theme {
@@ -47,6 +51,8 @@ pub const LIGHT: Theme = Theme {
     accent: hex(0x0078f0),
     accent_soft: alpha(hex(0x0078f0), 0.10),
     scrim: alpha(Rgba(0.0, 0.0, 0.0, 1.0), 0.18),
+    sheet: hex(0xe4e4e9),
+    mark: hex(0xd2d2d9),
 };
 
 pub const DARK: Theme = Theme {
@@ -64,6 +70,8 @@ pub const DARK: Theme = Theme {
     accent: hex(0x1f95ff),
     accent_soft: alpha(hex(0x1f95ff), 0.18),
     scrim: alpha(Rgba(0.0, 0.0, 0.0, 1.0), 0.42),
+    sheet: hex(0x38383c),
+    mark: hex(0x4c4c52),
 };
 
 /// Private tabs, whatever the rest looks like.
@@ -76,5 +84,7 @@ pub const PRIVATE: Theme = Theme {
     text3: hex(0x8078a0),
     accent: hex(0xa78bfa),
     accent_soft: alpha(hex(0xa78bfa), 0.20),
+    sheet: hex(0x423a63),
+    mark: hex(0x584d82),
     ..DARK
 };

@@ -1,9 +1,10 @@
 //! The command bar (⌘T / ⌘L): one field for addresses, searches, history and open tabs.
-//! A flat panel over a dimmed window. Inline completion fills in the site
+//! It pours out over a dimmed window, and is as long as what's found. Inline completion fills in the site
 //! you're most likely typing.
 
-use super::theme::{self, Rgba};
+use super::theme;
 use super::ui::SiteIcon;
+use super::water::{Paper, Pool};
 use super::views::{self, label, set_text, symbol, Hit, Kind, Weight};
 use super::{actions, anim, ns, rect, Browser};
 use objc2::rc::Retained;
@@ -12,6 +13,7 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEventModifierFlags, NSFocusRingType, NSImageView, NSTextField};
 use objc2_foundation::NSRange;
 use std::cell::Cell;
+use std::rc::Rc;
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
 use volant_core::{omnibox, search};
 
@@ -35,7 +37,11 @@ struct Row {
 
 pub struct CommandBar {
     overlay: Retained<Hit>,
-    panel: Retained<Hit>,
+    paper: Paper,
+    /// Behind the row that Return would open, and the one that's pointed at.
+    pool: Rc<Pool>,
+    /// How wide it is, to tell when the window changed.
+    wide: Cell<f64>,
     pub field: Retained<NSTextField>,
     lens: Retained<NSImageView>,
     rows: Vec<Row>,
@@ -59,12 +65,9 @@ impl CommandBar {
             l.setCornerRadius(0.0);
         }
         overlay.setHidden(true);
-        let panel = Hit::new(Kind::Panel, 0, rect(0.0, 0.0, 600.0, HEAD_H), false, mtm);
-        if let Some(l) = panel.layer() {
-            l.setCornerRadius(16.0);
-            l.setMasksToBounds(true);
-        }
-        overlay.addSubview(&panel);
+        let paper = Paper::new(18.0, mtm);
+        overlay.addSubview(&paper.view);
+        let pool = Pool::new(&paper.body, 11.0);
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(52.0, 16.0, 500.0, 28.0));
         field.setBezeled(false);
         field.setDrawsBackground(false);
@@ -75,14 +78,15 @@ impl CommandBar {
             cell.setUsesSingleLineMode(true);
             cell.setScrollable(true);
         }
-        panel.addSubview(&field);
+        paper.body.addSubview(&field);
         let lens = views::image_view(symbol("magnifyingglass", 16.0, Weight::Medium).as_deref(), rect(20.0, 19.0, 20.0, 20.0), None, mtm);
-        panel.addSubview(&lens);
+        paper.body.addSubview(&lens);
         let rows: Vec<Row> = (0..MAX_ROWS).map(|i| make_row(i, mtm)).collect();
         for r in &rows {
-            panel.addSubview(&r.hit);
+            paper.body.addSubview(&r.hit);
+            r.hit.wet(&pool);
         }
-        Self { overlay, panel, field, lens, rows, shown: 0, suggs: Vec::new(), selected: 0, mode: Mode::Current, open: false, typed: String::new() }
+        Self { overlay, paper, pool, wide: Cell::new(0.0), field, lens, rows, shown: 0, suggs: Vec::new(), selected: 0, mode: Mode::Current, open: false, typed: String::new() }
     }
 }
 
@@ -118,7 +122,13 @@ pub fn open(b: &mut Browser, mode: Mode, text: &str) {
     layout(b);
     if !again {
         anim::fade(&b.command.overlay, 0.0, 0.12);
-        anim::arrive(&b.command.panel, 10.0);
+        // It wells up where it'll be.
+        let c = &b.command;
+        let full = c.room();
+        c.paper.pour(rect(full.size.width * 0.3, 14.0, full.size.width * 0.4, 30.0), full);
+        for (i, r) in c.rows.iter().enumerate().take(c.shown) {
+            anim::rise(&r.hit, i, 0.0, -14.0);
+        }
     }
     b.window.makeFirstResponder(Some(&b.command.field));
     if let Some(ed) = b.command.field.currentEditor() {
@@ -140,6 +150,14 @@ pub fn close(b: &mut Browser) {
     }
 }
 
+impl CommandBar {
+    /// How big it is with what's in it now.
+    fn room(&self) -> objc2_foundation::NSRect {
+        let n = self.shown as f64;
+        rect(0.0, 0.0, self.wide.get(), HEAD_H + if n > 0.0 { n * ROW_H + 8.0 } else { 0.0 })
+    }
+}
+
 pub fn layout(b: &Browser) {
     let c = &b.command;
     let size = b.ui.root.frame().size;
@@ -148,9 +166,9 @@ pub fn layout(b: &Browser) {
     let pw = (content.size.width - 48.0).clamp(320.0, 640.0);
     let x = content.origin.x + ((content.size.width - pw) / 2.0).round();
     let y = content.origin.y + (content.size.height * 0.13).round().max(48.0);
-    let n = c.shown as f64;
-    let h = HEAD_H + if n > 0.0 { n * ROW_H + 8.0 } else { 0.0 };
-    c.panel.setFrame(rect(x, y, pw, h));
+    c.paper.set_frame(rect(x, y, pw, HEAD_H + MAX_ROWS as f64 * ROW_H + 8.0));
+    let resized = c.wide.replace(pw) != pw;
+    if resized { c.paper.put(c.room()) } else { c.paper.flow(c.room()) }
     c.field.setFrame(rect(52.0, 16.0, pw - 70.0, 28.0));
     for (i, r) in c.rows.iter().enumerate().take(c.shown) {
         let w = pw - 16.0;
@@ -158,13 +176,21 @@ pub fn layout(b: &Browser) {
         r.title.setFrame(rect(48.0, 5.0, w - 60.0, 19.0));
         r.sub.setFrame(rect(48.0, 23.0, w - 60.0, 16.0));
     }
+    mark(b);
+}
+
+/// The water goes behind the row that Return would open.
+fn mark(b: &Browser) {
+    let c = &b.command;
+    c.pool.choose(c.rows.get(c.selected).filter(|_| c.selected < c.shown).map(|r| &*r.hit as &objc2_app_kit::NSView));
 }
 
 pub fn repaint(b: &Browser) {
     let t = theme::current();
     let c = &b.command;
     c.overlay.set_fill(Some(t.scrim));
-    c.panel.set_fill(Some(t.panel));
+    c.paper.paint(t.panel);
+    c.pool.paint(t.accent_soft, t.hover);
     c.field.setTextColor(Some(&theme::ns(t.text)));
     views::tint(&c.lens, t.text3);
     restyle_rows(b);
@@ -175,7 +201,6 @@ fn restyle_rows(b: &Browser) {
     let c = &b.command;
     for (i, r) in c.rows.iter().enumerate() {
         let on = i == c.selected && i < c.shown;
-        r.hit.set_fill(Some(if on { t.accent_soft } else { Rgba(0.0, 0.0, 0.0, 0.0) }));
         views::recolor(&r.title, t.text);
         views::recolor(&r.sub, if on { t.accent } else { t.text2 });
         views::tint(&r.glyph, if on { t.accent } else { t.text2 });
@@ -211,10 +236,7 @@ pub fn changed(b: &mut Browser) {
 
 fn make_row(i: usize, mtm: MainThreadMarker) -> Row {
     let t = theme::current();
-    let hit = Hit::new(Kind::Suggestion, i as u64, rect(8.0, 0.0, 400.0, ROW_H - 2.0), false, mtm);
-    if let Some(l) = hit.layer() {
-        l.setCornerRadius(10.0);
-    }
+    let hit = Hit::new(Kind::Suggestion, i as u64, rect(8.0, 0.0, 400.0, ROW_H - 2.0), true, mtm);
     let icon = SiteIcon::new(14.0, 11.0, 22.0, mtm);
     let glyph = views::image_view(None, rect(15.0, 12.0, 20.0, 20.0), Some(t.text2), mtm);
     let title = label("", 13.5, Weight::Medium, t.text, mtm);
@@ -273,7 +295,10 @@ fn rebuild(b: &mut Browser) {
         }
         set_text(&row.title, &title);
         set_text(&row.sub, &sub);
-        row.hit.setHidden(false);
+        if row.hit.isHidden() {
+            row.hit.setHidden(false);
+            anim::rise(&row.hit, i, 0.0, -10.0);
+        }
     }
     b.command.shown = suggs.len().min(b.command.rows.len());
     b.command.suggs = suggs;
@@ -290,11 +315,13 @@ pub fn key(b: &mut Browser, selector: &str) -> bool {
         "moveDown:" | "moveDownAndModifySelection:" if n > 0 => {
             b.command.selected = (b.command.selected + 1) % n;
             restyle_rows(b);
+            mark(b);
             true
         }
         "moveUp:" | "moveUpAndModifySelection:" if n > 0 => {
             b.command.selected = (b.command.selected + n - 1) % n;
             restyle_rows(b);
+            mark(b);
             true
         }
         "insertNewline:" | "insertNewlineIgnoringFieldEditor:" => {

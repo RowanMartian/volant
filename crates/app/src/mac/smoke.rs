@@ -1,4 +1,4 @@
-//! The part of `--smoke-test` that goes through Mail, Notes and the Vault. With
+//! The parts of `--smoke-test` that go through the menus, and through Mail, Notes and the Vault. With
 //! $VOLANT_SMOKE_FILES, a folder of files to put in the vault; with
 //! $VOLANT_SMOKE_IMAP ("host:port email password"), mail from a real server.
 
@@ -8,6 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{define_class, msg_send, AnyThread};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+use objc2_quartz_core::CAMediaTiming;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ impl Tale {
     }
 
     fn check(&self, what: &str, good: bool) {
-        self.say(&format!("private pages: {what}: {}", if good { "yes" } else { "WENT WRONG" }));
+        self.say(&format!("{what}: {}", if good { "yes" } else { "WENT WRONG" }));
     }
 
     /// Whether what a script in the page here gives is as it should be.
@@ -309,6 +310,173 @@ fn posted(server: &str) -> Vec<Step> {
     ]
 }
 
+/// Slows down everything that moves in the window, to have a look at it.
+fn slowly(b: &Browser, speed: f32) {
+    if let Some(l) = b.ui.root.layer() {
+        l.setSpeed(speed);
+    }
+}
+
+/// Every menu, with its lines of lines; what Volant asks; and how they move, slowed down.
+fn fluid() -> Vec<Step> {
+    use super::views::Kind;
+    use super::{find, help, sheet, switcher, ui};
+    fn menu(b: &Browser, kind: Kind) {
+        let (data, by) = match kind {
+            Kind::Address => (0, &b.ui.address),
+            Kind::Shield => (0, &b.ui.shield.hit),
+            Kind::NewTab => (0, &b.ui.new_tab),
+            Kind::Settings => (0, &b.ui.settings.hit),
+            Kind::Place => (1, &b.ui.places[1].hit),
+            Kind::Space => return switcher::try_menu(b),
+            _ => match b.ui.rows.last() {
+                Some(r) => (r.id, &r.hit),
+                None => return,
+            },
+        };
+        actions::asked(kind, data, by);
+    }
+    let open = |kind: Kind| -> Step { (0.4, Box::new(move |b, _| menu(b, kind))) };
+    // What's on it, with the drop where it should be and the paper as big as it gets.
+    let has = |name: &'static str, words: &'static [&'static str]| -> Step {
+        (0.7, Box::new(move |_, t| {
+            let (all, right, (w, h)) = sheet::says();
+            let good = right && w > 240.0 && h > 60.0 && words.iter().all(|w| all.iter().any(|a| a == w));
+            t.check(&format!("menu {name}, {w:.0} by {h:.0}: {}", all.join(", ")), good);
+            (t.shot)(name);
+        }))
+    };
+    let press = |secs: f64, words: &'static str| -> Step { (secs, Box::new(move |_, t| t.check(&format!("\u{201c}{words}\u{201d} can be pressed"), sheet::press(words)))) };
+    let key = |code: u16| -> Step { (0.25, Box::new(move |_, t| t.check(&format!("key {code}"), sheet::key(code, "")))) };
+    let shut = || -> Step { (0.2, Box::new(|_, t| t.check("it closes", sheet::close() && !sheet::is_open()))) };
+    let mut all: Vec<Step> = vec![
+        (0.3, Box::new(|b, _| {
+            theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
+            theme::refresh(b);
+            b.settings.onboarded = true;
+            actions::open_tab(b, "https://www.iana.org/help/example-domains", true);
+            actions::open_tab(b, "https://example.com/", true);
+        })),
+        (2.5, Box::new(|b, _| menu(b, Kind::Address))),
+        has("40-page", &["Bookmark", "Copy", "Reader", "Print", "Find on Page…", "Less", "More", "Block Ads Here", "Hide Part of the Page…"]),
+        key(125),
+        key(124),
+        key(125),
+        (0.5, Box::new(|_, t| {
+            t.check("the drop went along with the keys", sheet::says().1);
+            (t.shot)("41-page-keys");
+        })),
+        press(0.1, "More"),
+        (0.5, Box::new(|b, t| {
+            let z = b.tabs.active.and_then(|id| b.webs.get(&id)).map_or(0.0, web::zoom);
+            t.check(&format!("bigger ({z})"), z > 1.05);
+            (t.shot)("42-page-zoom");
+        })),
+        press(0.1, "As It Was"),
+        key(53),
+        (0.4, Box::new(|_, t| t.check("Escape closed it", !sheet::is_open()))),
+        open(Kind::Shield),
+        has("43-shield", &["Block Ads Here", "Hide Part of the Page…", "Filter Lists and Settings"]),
+        shut(),
+        open(Kind::Tab),
+        has("44-tab", &["Pin", "Duplicate", "Copy Link", "Move To", "Close Tab"]),
+        press(0.1, "Move To"),
+        has("45-tab-move", &["Move To"]),
+        key(123),
+        has("46-tab-back", &["Pin", "Move To"]),
+        press(0.1, "Duplicate"),
+        (1.5, Box::new(|b, t| {
+            t.check("and it's pressed once it's gone", !sheet::is_open() && b.tabs.here().filter(|t| t.url.contains("example.com")).count() > 1);
+            actions::close_current(b);
+        })),
+        open(Kind::NewTab),
+        has("47-new", &["New Private Tab", "Reopen Closed Tab", "Recently Closed"]),
+        press(0.1, "Recently Closed"),
+        has("48-closed", &["Recently Closed"]),
+        shut(),
+        open(Kind::Settings),
+        has("49-settings", &["Bookmarks", "History", "Passwords", "Light", "Dark", "Block Ads and Trackers", "All Settings", "Keyboard Shortcuts", "About Volant"]),
+        press(0.1, "Dark"),
+        (1.0, Box::new(|_, t| {
+            t.check("it's still open, in dark", sheet::is_open() && theme::current().dark);
+            (t.shot)("50-settings-dark");
+        })),
+        press(0.1, "Light"),
+        (0.5, Box::new(|_, t| t.check("and light again", sheet::is_open() && !theme::current().dark))),
+        shut(),
+        open(Kind::Place),
+        has("51-notes", &["Open Notes", "Take Out of the Bar"]),
+        shut(),
+        open(Kind::Space),
+        has("52-space", &["New Tab There", "Rename…"]),
+        shut(),
+        (0.4, Box::new(|b, t| {
+            let t = t.clone();
+            ui::question(b, "Delete “Work”? Its 3 tabs close, and what its sites kept goes with it.", &["Delete", "Cancel"], move |_, i| t.check("Return says the likely answer", i == 1));
+        })),
+        (0.7, Box::new(|_, t| {
+            (t.shot)("53-question");
+            sheet::key(36, "");
+        })),
+        (0.6, Box::new(|b, _| help::shortcuts(b))),
+        shot(0.8, "54-shortcuts"),
+        shut(),
+        (0.3, Box::new(|b, _| help::about(b))),
+        has("55-about", &["Website", "Source", "Check for Updates"]),
+        shut(),
+        (0.3, Box::new(|b, _| {
+            find::open(b);
+            ui::notice(b, "Nothing to undo");
+        })),
+        shot(0.8, "56-find-and-notice"),
+        (0.2, Box::new(|b, _| {
+            find::close(b);
+            slowly(b, 0.1);
+            menu(b, Kind::Address);
+        })),
+    ];
+    // Ten times as slow: a third of a second of it each.
+    all.extend(["60-pour-a", "60-pour-b", "60-pour-c", "60-pour-d", "60-pour-e"].map(|n| shot(0.35, n)));
+    all.push((0.1, Box::new(|b, _| {
+        slowly(b, 1.0);
+        sheet::close();
+    })));
+    all.push((0.6, Box::new(|b, _| {
+        slowly(b, 0.1);
+        crate::shared::spaces::private(b);
+    })));
+    all.extend(["61-flow-a", "61-flow-b", "61-flow-c", "61-flow-d", "61-flow-e"].map(|n| shot(0.3, n)));
+    all.push((0.1, Box::new(|b, _| {
+        slowly(b, 1.0);
+        crate::shared::spaces::close_private(b);
+    })));
+    all.push((0.6, Box::new(|b, _| {
+        slowly(b, 0.1);
+        super::command::open(b, super::command::Mode::NewTab, "");
+    })));
+    all.extend(["62-bar-a", "62-bar-b", "62-bar-c", "62-bar-d"].map(|n| shot(0.35, n)));
+    all.push((0.1, Box::new(|b, _| {
+        slowly(b, 1.0);
+        super::command::close(b);
+    })));
+    // How far the plate is drawn out on the way from one space to the other.
+    all.push((0.6, Box::new(|b, _| crate::shared::spaces::private(b))));
+    let most = Arc::new(Mutex::new(0.0f64));
+    for _ in 0..6 {
+        let m = most.clone();
+        all.push((0.03, Box::new(move |b, _| {
+            let mut m = m.lock().unwrap();
+            *m = m.max(switcher::stretch(b));
+        })));
+    }
+    all.push((1.0, Box::new(move |b, t| {
+        let (m, still) = (*most.lock().unwrap(), switcher::stretch(b));
+        t.check(&format!("the plate flowed: drawn out by {m:.2}, then {still:.2}"), m > 0.05 && still.abs() < 0.01 && switcher::is_right(b));
+        crate::shared::spaces::close_private(b);
+    })));
+    all
+}
+
 /// What a test does, and when: so many seconds after it began.
 #[derive(Default)]
 pub struct Plan(std::cell::RefCell<Vec<(f64, Box<dyn FnOnce(&mut Browser) + Send>)>>);
@@ -348,8 +516,17 @@ impl Plan {
 
 /// Plans it all from this many seconds on, and says how many it takes.
 pub fn private(from: f64, tale: Tale, plan: &Plan) -> f64 {
+    all(from, steps(), tale, plan)
+}
+
+/// The same for the menus.
+pub fn menus(from: f64, tale: Tale, plan: &Plan) -> f64 {
+    all(from, fluid(), tale, plan)
+}
+
+fn all(from: f64, steps: Vec<Step>, tale: Tale, plan: &Plan) -> f64 {
     let mut at = from;
-    for (secs, f) in steps() {
+    for (secs, f) in steps {
         at += secs;
         let t = tale.clone();
         plan.at(at, Box::new(move |b| f(b, &t)));

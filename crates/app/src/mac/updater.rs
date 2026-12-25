@@ -10,7 +10,7 @@
 //! settings live outside the app and stay.
 
 use crate::shared::pages::{self, News};
-use super::{later, on_main, ui, web, with, Browser, COMMIT};
+use super::{later, on_main, ui, with, Browser, COMMIT};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSBundle, NSURL};
@@ -78,9 +78,7 @@ pub fn tick(b: &mut Browser) {
 pub fn check(b: &mut Browser, manual: bool) {
     let Some(mine) = COMMIT.map(str::to_string) else {
         if manual {
-            later(|| {
-                web::alert("This is a development build", "Builds made by GitHub update themselves. Builds you make yourself don't.", &["OK"]);
-            });
+            ui::question(b, "This is a development build. Builds made by GitHub update themselves; ones you make yourself don’t.", &["OK"], |_, _| {});
         }
         return;
     };
@@ -101,7 +99,7 @@ pub fn check(b: &mut Browser, manual: bool) {
                         status(b, "available");
                         ui::update_downloads(b);
                         if manual {
-                            later(|| offer());
+                            offer(b);
                         }
                     }
                     Some(_) => {
@@ -109,17 +107,13 @@ pub fn check(b: &mut Browser, manual: bool) {
                         status(b, "current");
                         ui::update_downloads(b);
                         if manual {
-                            later(|| {
-                                web::alert("Volant is up to date", "You have the latest build.", &["OK"]);
-                            });
+                            ui::notice(b, "Volant is up to date");
                         }
                     }
                     None => {
                         status(b, "error");
                         if manual {
-                            later(|| {
-                                web::alert("Couldn't check for updates", "GitHub didn't answer. Check your connection and try again.", &["OK"]);
-                            });
+                            ui::question(b, "Couldn’t check for updates. GitHub didn’t answer: check your connection and try again.", &["OK"], |_, _| {});
                         }
                     }
                 }
@@ -128,11 +122,12 @@ pub fn check(b: &mut Browser, manual: bool) {
     });
 }
 
-/// "Update and restart?" — asked outside any state borrow, since alerts run their own event loop.
-pub fn offer() {
-    if web::alert("A new version of Volant is ready", "Volant will restart to update. Your tabs will be right where you left them.", &["Update and Restart", "Later"]) == 0 {
-        with(install);
-    }
+pub fn offer(b: &mut Browser) {
+    ui::question(b, "A new version of Volant is ready. It restarts to update, and your tabs will be right where you left them.", &["Not Now", "Update and Restart"], |b, i| {
+        if i == 1 {
+            install(b);
+        }
+    });
 }
 
 /// The "Latest build" release, as GitHub describes it.
@@ -211,9 +206,7 @@ pub fn install(b: &mut Browser) {
                     b.update.installing = false;
                     status(b, "error");
                     ui::update_downloads(b);
-                    later(move || {
-                        web::alert("Couldn't update Volant", &why, &["OK"]);
-                    });
+                    ui::question(b, &format!("Couldn’t update Volant. {why}"), &["OK"], |_, _| {});
                 }
             })
         });

@@ -1,11 +1,12 @@
 //! The switcher above the tabs: a button for each space, one for private tabs,
-//! and a plus. The one in front has a lighter plate behind it, which slides over
-//! to another when that's pressed. A two-finger swipe over the sidebar goes to
-//! the one beside it.
+//! and a plus. The one in front has a lighter plate behind it, which flows over
+//! to another when that's pressed. A two-finger swipe over the sidebar draws it
+//! out to the one beside it, and goes there.
 
 use super::theme::{self, Rgba};
 use super::ui::SIDEBAR_W;
 use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Weight};
+use super::water::Pool;
 use super::{anim, ns, rect, Browser};
 use crate::shared::spaces::{self, Place};
 use objc2::rc::Retained;
@@ -13,6 +14,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEvent, NSEventPhase, NSFocusRingType, NSImageView, NSTextAlignment, NSTextField};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use volant_core::tabs::{SpaceId, PRIVATE};
 
 const TOP: f64 = 94.0;
@@ -34,7 +36,7 @@ struct Part {
 
 pub struct Switcher {
     track: Retained<Flipped>,
-    plate: Retained<Flipped>,
+    pool: Rc<Pool>,
     parts: RefCell<Vec<Part>>,
     plus: IconButton,
     /// Where a space gets its name, in the switcher's place.
@@ -47,8 +49,7 @@ pub struct Switcher {
 impl Switcher {
     pub fn new(sidebar: &Flipped, mtm: MainThreadMarker) -> Self {
         let track = views::plate(rect(10.0, TOP, SIDEBAR_W - 20.0, H), 9.0, mtm);
-        let plate = plate(rect(IN, IN, 0.0, H - IN * 2.0), 7.0, mtm);
-        track.addSubview(&plate);
+        let pool = Pool::new(&track, 7.0);
         let plus = IconButton::new(Kind::AddSpace, "plus", 12.0, rect(SIDEBAR_W - 10.0 - 28.0, TOP + 1.0, 28.0, 28.0), "New Space", mtm);
         let naming = Hit::new(Kind::Panel, 0, rect(10.0, TOP, SIDEBAR_W - 20.0, H), false, mtm);
         naming.setHidden(true);
@@ -65,7 +66,7 @@ impl Switcher {
         sidebar.addSubview(&track);
         sidebar.addSubview(&plus.hit);
         sidebar.addSubview(&naming);
-        Self { track, plate, parts: RefCell::default(), plus, naming, field, whose: Cell::new(None) }
+        Self { track, pool, parts: RefCell::default(), plus, naming, field, whose: Cell::new(None) }
     }
 }
 
@@ -76,9 +77,7 @@ pub fn attach(b: &Browser) {
 fn make_part(b: &Browser, p: &Place) -> Part {
     let (mtm, t) = (b.mtm, theme::current());
     let hit = Hit::new(Kind::Space, p.id as u64, rect(IN, IN, 0.0, H - IN * 2.0), true, mtm);
-    if let Some(l) = hit.layer() {
-        l.setCornerRadius(7.0);
-    }
+    hit.wet(&b.ui.switcher.pool);
     let name = label("", 12.0, Weight::Medium, t.text2, mtm);
     name.setAlignment(NSTextAlignment::Center);
     hit.addSubview(&name);
@@ -100,6 +99,7 @@ pub fn update(b: &Browser) {
     let mut parts = s.parts.borrow_mut();
     let fresh = !parts.iter().map(|p| p.id).eq(all.iter().map(|p| p.id));
     if fresh {
+        s.pool.leave();
         for p in parts.drain(..) {
             p.hit.removeFromSuperview();
         }
@@ -141,7 +141,7 @@ pub fn update(b: &Browser) {
             fill(dot, t.accent);
         }
         if i == front {
-            if fresh { s.plate.setFrame(at) } else { anim::slide(&s.plate, at) }
+            s.pool.choose(Some(&part.hit));
         }
         x += w;
     }
@@ -150,7 +150,7 @@ pub fn update(b: &Browser) {
 pub fn repaint(b: &Browser) {
     let (s, t) = (&b.ui.switcher, theme::current());
     fill(&s.track, t.fill);
-    fill(&s.plate, t.raised);
+    s.pool.paint(t.raised, t.hover);
     s.naming.set_fill(Some(t.fill));
     s.field.setTextColor(Some(&theme::ns(t.text)));
     views::tint(&s.plus.img, t.text2);
@@ -181,12 +181,19 @@ pub fn name(b: &mut Browser, whose: Option<SpaceId>) {
     s.track.setHidden(true);
     s.plus.hit.setHidden(true);
     s.naming.setHidden(false);
-    anim::fade(&s.naming, 0.0, 0.14);
+    anim::arrive(&s.naming, 0.0);
     b.window.makeFirstResponder(Some(&s.field));
 }
 
 pub fn is_naming(b: &Browser) -> bool {
     b.ui.switcher.whose.get().is_some() && !b.ui.switcher.naming.isHidden()
+}
+
+/// Opens the menu of the first one (for the smoke test).
+pub fn try_menu(b: &Browser) {
+    if let Some(p) = b.ui.switcher.parts.borrow().first() {
+        super::actions::asked(Kind::Space, p.id as u64, &p.hit);
+    }
 }
 
 /// Whether it shows every place once, side by side, with the plate behind the one in front (for the smoke test).
@@ -196,7 +203,7 @@ pub fn is_right(b: &Browser) -> bool {
     let front = parts.iter().find(|p| p.id == b.tabs.space());
     parts.iter().map(|p| p.id).eq(spaces::places(b).iter().map(|p| p.id))
         && ends.is_some_and(|x| (x - (s.track.frame().size.width - IN)).abs() < 0.5)
-        && front.is_some_and(|p| p.hit.frame() == s.plate.frame())
+        && front.is_some_and(|p| s.pool.plate.is_for(p.hit.frame()))
         && !s.track.isHidden()
 }
 
@@ -232,7 +239,7 @@ pub fn named(b: &mut Browser) {
     }
     s.naming.setHidden(true);
     s.track.setHidden(false);
-    anim::fade(&s.track, 0.0, 0.14);
+    anim::arrive(&s.track, 0.0);
     if s.field.currentEditor().is_some() {
         if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
             b.window.makeFirstResponder(Some(&w.web));
@@ -241,7 +248,23 @@ pub fn named(b: &mut Browser) {
     update(b);
 }
 
+/// How far the plate is drawn out this moment (for the smoke test).
+pub fn stretch(b: &Browser) -> f64 {
+    b.ui.switcher.pool.plate.stretch()
+}
+
 // ---------------------------------------------------------------- swipes
+
+/// Fingers have gone that far to the side: the plate's drawn out the way it would go.
+fn pull(b: &Browser, x: f64) {
+    let s = &b.ui.switcher;
+    let parts = s.parts.borrow();
+    let Some(at) = parts.iter().find(|p| p.id == b.tabs.space()).map(|p| p.hit.frame()) else { return };
+    let (l, r) = (at.origin.x, at.origin.x + at.size.width);
+    let by = -x * 0.6;
+    let (l, r) = ((l + by.min(0.0)).max(IN), (r + by.max(0.0)).min(s.track.frame().size.width - IN));
+    s.pool.plate.flow(rect(l, at.origin.y, r - l, at.size.height));
+}
 
 /// How far fingers go before it's a swipe, and which way it is before that.
 const FAR: f64 = 46.0;
@@ -293,6 +316,11 @@ pub fn swiped(e: &NSEvent) -> bool {
                 spaces::step(b, by);
             }
         });
+    }
+    if ours && !s.done && coasting.is_empty() {
+        let over = phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled);
+        let x = if over { 0.0 } else { s.x };
+        super::with(move |b| pull(b, x));
     }
     s.last = (e.timestamp(), ours);
     SWIPE.with(|c| c.set(s));

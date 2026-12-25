@@ -862,6 +862,16 @@ pub fn uri(w: &WebTab) -> String {
     unsafe { w.web.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 
+/// The site a view is on, or nothing if it's on a page of Volant's own.
+pub fn host(w: &WebTab) -> String {
+    let url = uri(w);
+    if url.starts_with("http") { volant_core::omnibox::host(&url).to_string() } else { String::new() }
+}
+
+pub fn zoom(w: &WebTab) -> f64 {
+    unsafe { w.web.pageZoom() }
+}
+
 /// [`ask`], beside the page: in Canard's own world, out of the page's reach.
 pub fn ask_beside(w: &WebTab, js: &str, done: impl FnOnce(Option<String>) + 'static) {
     let Some(mtm) = MainThreadMarker::new() else { return };

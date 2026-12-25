@@ -1,7 +1,8 @@
-//! Find on page (⌘F): a small filled bar in the page's top-right corner.
+//! Find on page (⌘F): a small bar, poured out in the page's top-right corner.
 
 use super::theme;
-use super::views::{self, label, set_text, Hit, IconButton, Kind, Weight};
+use super::views::{self, label, set_text, IconButton, Kind, Weight};
+use super::water::{Paper, Pool};
 use super::{anim, ns, rect, Browser};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -10,9 +11,11 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEventModifierFlags, NSFocusRingType, NSTextField};
 use objc2_web_kit::{WKFindConfiguration, WKFindResult};
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 pub struct FindBar {
-    panel: Retained<Hit>,
+    paper: Paper,
+    pool: Rc<Pool>,
     pub field: Retained<NSTextField>,
     status: Retained<NSTextField>,
     prev: IconButton,
@@ -26,11 +29,9 @@ const H: f64 = 40.0;
 
 impl FindBar {
     pub fn new(mtm: MainThreadMarker) -> Self {
-        let panel = Hit::new(Kind::Panel, 0, rect(0.0, 0.0, W, H), false, mtm);
-        if let Some(l) = panel.layer() {
-            l.setCornerRadius(12.0);
-        }
-        panel.setHidden(true);
+        let paper = Paper::new(14.0, mtm);
+        paper.view.setHidden(true);
+        let panel = &paper.body;
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(14.0, 11.0, 170.0, 19.0));
         field.setBezeled(false);
         field.setDrawsBackground(false);
@@ -52,13 +53,14 @@ impl FindBar {
         for b in [&prev, &next, &close] {
             panel.addSubview(&b.hit);
         }
-        Self { panel, field, status, prev, next, close, open: false }
+        let pool = Pool::with(panel, 8.0, &[&prev.hit, &next.hit, &close.hit]);
+        Self { paper, pool, field, status, prev, next, close, open: false }
     }
 }
 
 pub fn attach(b: &mut Browser) {
     unsafe { b.find.field.setDelegate(Some(ProtocolObject::from_ref(&*b.delegate))) };
-    b.ui.root.addSubview(&b.find.panel);
+    b.ui.root.addSubview(&b.find.paper.view);
 }
 
 pub fn is_field(b: &Browser, ptr: usize) -> bool {
@@ -67,13 +69,14 @@ pub fn is_field(b: &Browser, ptr: usize) -> bool {
 
 pub fn layout(b: &Browser) {
     let c = b.ui.content.frame();
-    b.find.panel.setFrame(rect(c.origin.x + c.size.width - W - 12.0, c.origin.y + 12.0, W, H));
+    b.find.paper.set_frame(rect(c.origin.x + c.size.width - W - 12.0, c.origin.y + 12.0, W, H));
 }
 
 pub fn repaint(b: &Browser) {
     let t = theme::current();
     let f = &b.find;
-    f.panel.set_fill(Some(t.fill));
+    f.paper.paint(t.sheet);
+    f.pool.paint(t.mark, t.mark);
     f.field.setTextColor(Some(&theme::ns(t.text)));
     views::recolor(&f.status, t.text3);
     for btn in [&f.prev, &f.next, &f.close] {
@@ -87,12 +90,17 @@ pub fn open(b: &mut Browser) {
         return;
     }
     let again = std::mem::replace(&mut b.find.open, true);
-    b.find.panel.setAlphaValue(1.0);
-    b.find.panel.setHidden(false);
-    b.ui.root.addSubview(&b.find.panel);
+    b.find.paper.view.setAlphaValue(1.0);
+    b.find.paper.view.setHidden(false);
+    b.ui.root.addSubview(&b.find.paper.view);
     layout(b);
     if !again {
-        anim::arrive(&b.find.panel, 10.0);
+        // Out of the corner, towards the page.
+        let f = &b.find;
+        f.paper.pour(rect(W - 90.0, 0.0, 90.0, 12.0), rect(0.0, 0.0, W, H));
+        for (i, v) in [&*f.field as &objc2_app_kit::NSView, &f.prev.hit, &f.next.hit, &f.close.hit].into_iter().enumerate() {
+            anim::rise(v, 3 - i, 24.0, 0.0);
+        }
     }
     b.window.makeFirstResponder(Some(&b.find.field));
     if let Some(ed) = b.find.field.currentEditor() {
@@ -105,7 +113,8 @@ pub fn close(b: &mut Browser) {
         return;
     }
     b.find.open = false;
-    anim::fade_out(&b.find.panel, 0.12, |b| b.find.open, |v| v.setHidden(true));
+    b.find.paper.flow(rect(W - 160.0, 0.0, 160.0, H - 8.0));
+    anim::fade_out(&b.find.paper.view, 0.13, |b| b.find.open, |v| v.setHidden(true));
     set_text(&b.find.status, "");
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
         unsafe { w.web.evaluateJavaScript_completionHandler(&ns("getSelection().removeAllRanges()"), None) };
