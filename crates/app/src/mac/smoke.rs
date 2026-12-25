@@ -459,6 +459,31 @@ fn fluid() -> Vec<Step> {
         slowly(b, 1.0);
         super::command::close(b);
     })));
+    // Lines of lines, sliding in where the menu is.
+    all.push((0.6, Box::new(|b, _| menu(b, Kind::Tab))));
+    all.push((0.8, Box::new(|b, _| {
+        slowly(b, 0.1);
+        sheet::press("Move To");
+    })));
+    all.extend(["63-slide-a", "63-slide-b", "63-slide-c", "63-slide-d"].map(|n| shot(0.4, n)));
+    all.push((0.1, Box::new(|b, _| {
+        slowly(b, 1.0);
+        sheet::close();
+    })));
+    // What the window's own work for one comes to, before it's shown.
+    all.push((0.5, Box::new(|b, t| {
+        let mut took: Vec<f64> = (0..9)
+            .map(|_| {
+                let from = std::time::Instant::now();
+                menu(b, Kind::Address);
+                let ms = from.elapsed().as_secs_f64() * 1000.0;
+                sheet::close();
+                ms
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), took[4] < 60.0);
+    })));
     // How far the plate is drawn out on the way from one space to the other.
     all.push((0.6, Box::new(|b, _| crate::shared::spaces::private(b))));
     let most = Arc::new(Mutex::new(0.0f64));
@@ -472,6 +497,11 @@ fn fluid() -> Vec<Step> {
     all.push((1.0, Box::new(move |b, t| {
         let (m, still) = (*most.lock().unwrap(), switcher::stretch(b));
         t.check(&format!("the plate flowed: drawn out by {m:.2}, then {still:.2}"), m > 0.05 && still.abs() < 0.01 && switcher::is_right(b));
+        menu(b, Kind::Tab);
+    })));
+    all.push(has("64-private-tab", &["Duplicate", "Move To", "Close Tab"]));
+    all.push((0.1, Box::new(|b, _| {
+        sheet::close();
         crate::shared::spaces::close_private(b);
     })));
     all

@@ -10,7 +10,7 @@ use objc2::Message;
 use objc2_app_kit::{NSView, NSWorkspace};
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, NSRect, NSString, NSValue};
-use objc2_quartz_core::{kCAFillModeBackwards, CABasicAnimation, CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
+use objc2_quartz_core::{CABasicAnimation, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
 use std::cell::Cell;
 use volant_core::jet::smooth;
 use volant_core::water::{self, Pull, BACK, OPEN};
@@ -73,7 +73,7 @@ fn show(v: &NSView, wait: f64, all: impl Iterator<Item = Off>) {
     let down = if unsafe { v.superview() }.is_some_and(|s| s.isFlipped()) { 1.0 } else { -1.0 };
     let (size, anchor) = (v.bounds().size, layer.anchorPoint());
     let (cx, cy) = ((0.5 - anchor.x) * size.width, (0.5 - anchor.y) * size.height);
-    let steps: Vec<Retained<AnyObject>> = all
+    let mut steps: Vec<Retained<AnyObject>> = all
         .map(|o| {
             let (s, c) = (o.turn * down).sin_cos();
             let (a, b) = (c * o.size, s * o.size);
@@ -99,13 +99,13 @@ fn show(v: &NSView, wait: f64, all: impl Iterator<Item = Off>) {
             unsafe { NSValue::valueWithCATransform3D(m) }.into_super().into_super()
         })
         .collect();
+    // It waits where it comes from. (What isn't on the screen yet can't be told when to begin.)
+    if let Some(first) = steps.first().cloned() {
+        steps.splice(0..0, std::iter::repeat(first).take((wait * 60.0).round() as usize));
+    }
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("transform")));
     unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
     a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
-    if wait > 0.0 {
-        a.setBeginTime(layer.convertTime_fromLayer(CACurrentMediaTime(), None) + wait);
-        a.setFillMode(unsafe { kCAFillModeBackwards });
-    }
     layer.addAnimation_forKey(&a, Some(&ns("volant.move")));
 }
 
@@ -127,11 +127,13 @@ pub fn rise(v: &NSView, i: usize, x: f64, y: f64) {
     let Some(layer) = v.layer().filter(|_| on()) else { return };
     let wait = 0.03 + 0.018 * i.min(11) as f64;
     flow(v, OPEN, wait, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
-    let a = CABasicAnimation::animationWithKeyPath(Some(&ns("opacity")));
-    unsafe { a.setFromValue(Some(&NSNumber::new_f64(0.0))) };
-    ease(&a, 0.16);
-    a.setBeginTime(layer.convertTime_fromLayer(CACurrentMediaTime(), None) + wait);
-    a.setFillMode(unsafe { kCAFillModeBackwards });
+    // Not there at all till then, and quickly there.
+    let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("opacity")));
+    let (secs, n) = (wait + 0.16, |x: f64| NSNumber::new_f64(x));
+    let seen = [0.0, 0.0, 0.75, 1.0].map(|x| n(x).into_super().into_super().into_super());
+    unsafe { a.setValues(Some(&NSArray::from_retained_slice(&seen))) };
+    a.setKeyTimes(Some(&NSArray::from_retained_slice(&[0.0, wait / secs, (wait + 0.07) / secs, 1.0].map(n))));
+    a.setDuration(secs);
     layer.addAnimation_forKey(&a, Some(&ns("volant.fade")));
 }
 

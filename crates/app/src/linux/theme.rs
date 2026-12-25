@@ -114,8 +114,8 @@ pub fn refresh(b: &mut Browser) {
         // drawn round them.
         let colors = match super::pages::is_dark() {
             _ if private => PRIVATE_COLORS,
-            true => "@define-color raised shade(@view_bg_color, 2.6); @define-color sheet shade(@popover_bg_color, 1.16);",
-            false => "@define-color raised shade(@view_bg_color, 2.6); @define-color sheet shade(@popover_bg_color, .86);",
+            true => "@define-color raised shade(@view_bg_color, 3.1); @define-color sheet shade(@popover_bg_color, 1.16);",
+            false => "@define-color raised @view_bg_color; @define-color sheet shade(@popover_bg_color, .86);",
         };
         let css = colors.to_string() + CSS + &tile_css();
         gtk_css_provider_load_from_data(PROVIDER.with(|p| p.get()), c(&css).as_ptr(), -1);

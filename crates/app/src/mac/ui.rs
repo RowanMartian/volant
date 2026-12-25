@@ -586,7 +586,8 @@ pub fn notice(b: &Browser, what: &str) {
     let paper = Rc::new(Paper::new(19.0, b.mtm));
     paper.set_frame(rect(((area.width - w) / 2.0).round(), area.height - 62.0, w, 38.0));
     paper.paint(t.sheet);
-    words.setFrame(rect(16.0, 10.0, w - 32.0, 18.0));
+    words.setFrame(rect(13.0, 10.0, w - 26.0, 18.0));
+    words.setAlignment(objc2_app_kit::NSTextAlignment::Center);
     paper.body.addSubview(&words);
     b.ui.content.addSubview(&paper.view);
     let small = rect(w / 2.0 - 20.0, 28.0, 40.0, 10.0);
