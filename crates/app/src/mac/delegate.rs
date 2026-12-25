@@ -396,7 +396,8 @@ pub fn smoke_test(b: &Browser) {
     step(43.3, Box::new(move |b| {
         let [from, on_the_way] = *w.lock().unwrap();
         let to = last(b);
-        let good = from - to > 30.0 && on_the_way < from && on_the_way > to;
+        // (It goes a little too far before it's there. One that jumped would be right there.)
+        let good = from - to > 30.0 && on_the_way < from && on_the_way > to - 3.0 && (on_the_way - to).abs() > 0.05;
         r.lock().unwrap().push_str(&format!("a tab closed, and the last one moved up from {from:.0} by {on_the_way:.1} to {to:.0}{}\n", if good { "" } else { ": it DIDN'T GLIDE" }));
     }));
     // The jet: past a new tab, and in a flash over the page that's asked for.
