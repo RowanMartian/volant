@@ -5,7 +5,7 @@ drawn by **Canard**, an engine built on the one the system already has (WebKit, 
 start sooner and use less memory. Ad and tracker blocking is built in, powered by uBlock Origin's filter lists.
 
 [![Build](https://github.com/RowanMartian/volant/actions/workflows/build-macos.yml/badge.svg)](https://github.com/RowanMartian/volant/actions/workflows/build-macos.yml)
-&nbsp;[Website](https://rowanmartian.github.io/volant/) · [Mac download](https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg) (macOS 12+, arm64 and x86_64) · [Linux download](https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz) (x86_64, WebKitGTK 6.0) · MIT
+&nbsp;[Website](https://rowanmartian.github.io/volant/) · [Mac download](https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg) (macOS 12+, arm64 and x86_64) · [Linux download](https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz) (x86_64, [aarch64](https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-aarch64.tar.gz) for ARM and Asahi; WebKitGTK 6.0) · MIT
 
 | | Volant | Safari | Chrome | Firefox |
 | --- | --- | --- | --- | --- |
@@ -191,7 +191,7 @@ On Linux, with the headers of WebKitGTK and libadwaita (`libwebkitgtk-6.0-dev li
 bash scripts/bundle-linux.sh
 ```
 
-This writes `dist/Volant-linux-<machine>.tar.gz`: the program, its icons, desktop entry and app description, and `install.sh`.
+This writes `dist/Volant-linux-<machine>.tar.gz`: the program, its icons, desktop entry and app description, and the scripts that install, update and remove it (`bash linux/test.sh` tries those).
 
 ```bash
 cargo test -p volant-core -p canard -p volant-tools
@@ -239,5 +239,15 @@ xattr -cr /Applications/Volant.app
 Data lives in `~/Library/Application Support/Volant` as plain text.
 
 **Linux.** Needs WebKitGTK 6.0 and libadwaita 1.5 (Debian 13, Ubuntu 24.04, Fedora 40, or anything newer). Unpack the bundle and run
-`./install.sh`: it installs for you alone, in `~/.local`, and `./install.sh --remove` takes it away. Data lives in
-`~/.local/share/volant`.
+`./install.sh`: it installs for you alone, in `~/.local`. Or let a script get the build for your processor (x86-64 or ARM, Asahi Linux included), check it and install it:
+
+```bash
+curl -fsSL https://rowanmartian.github.io/volant/update.sh | sh
+```
+
+After that, `volant-update` brings it up to date and `volant-uninstall` takes it away; it asks before it deletes your data, which
+lives in `~/.local/share/volant`. For a copy from before those two existed, the line above updates it, and this removes it:
+
+```bash
+curl -fsSL https://rowanmartian.github.io/volant/uninstall.sh | sh
+```
