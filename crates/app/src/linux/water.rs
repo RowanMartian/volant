@@ -329,6 +329,8 @@ pub struct Paper {
     was: Cell<[f64; 2]>,
     /// Its picture, lying under it while it's still: there's nothing to wait for when it goes.
     lies: Cell<P>,
+    /// When it was last set going.
+    stirred: Cell<Option<Instant>>,
 }
 
 /// Something drawn.
@@ -370,6 +372,9 @@ fn off_stage(w: P) {
 
 impl Sinking {
     fn of<'a>(w: P) -> Option<&'a Self> {
+        if w.is_null() {
+            return None;
+        }
         unsafe { (g_object_get_data(w, SINKING.as_ptr()) as *const Self).as_ref() }
     }
 
@@ -398,7 +403,7 @@ impl Paper {
         unsafe {
             let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
             class(root, "bank");
-            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::default(), kept: RefCell::default(), pop: Cell::new(NULL), was: Cell::default(), lies: Cell::new(NULL) });
+            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::default(), kept: RefCell::default(), pop: Cell::new(NULL), was: Cell::default(), lies: Cell::new(NULL), stirred: Cell::new(None) });
             g_object_set_data_full(root, PAPER.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
             me
         }
@@ -434,6 +439,7 @@ impl Paper {
 
     fn stir(&self) {
         self.quiet.set(0);
+        self.stirred.set(Some(Instant::now()));
         self.lift();
         if self.last.get().is_none() {
             self.last.set(Some(Instant::now()));
@@ -500,10 +506,11 @@ impl Paper {
             drop(Box::from_raw(s as *mut Sinking));
         }
         let stage = STAGE.with(|s| s.get());
-        if stage.is_null() || !self.lies.get().is_null() {
-            return;
+        let Some(node) = self.kept.take().filter(|_| !stage.is_null()) else { return };
+        if let Some(s) = Sinking::of(self.lies.get()) {
+            s.node.replace(node);
+            return unsafe { gtk_widget_queue_draw(self.lies.get()) };
         }
-        let Some(node) = self.kept.take() else { return };
         unsafe {
             // Where this is on the popover, and the stage on the window.
             let window = gtk_widget_get_ancestor(stage, gtk_window_get_type());
@@ -548,14 +555,23 @@ impl Paper {
             p.settle();
         }
         self.quiet.set(if p.step(dt) || self.from.get().is_some() { 0 } else { self.quiet.get() + 1 });
+        let at = p.at();
         drop(p);
         unsafe { gtk_widget_queue_draw(self.root) };
         let more = self.quiet.get() < 4 && unsafe { gtk_widget_get_mapped(self.root) } != 0;
         if !more {
             self.last.set(None);
-            let pop = self.pop.get();
-            if !pop.is_null() && !is_calm() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
-                self.lay(pop);
+        }
+        // Its picture is there as soon as it's as good as still, and as it is once it is.
+        let pop = self.pop.get();
+        // (Where it's going is only known once what's on it has its place.)
+        let near = || self.stirred.get().is_none_or(|s| s.elapsed().as_secs_f64() > 0.12) && self.target().is_some_and(|t| [t.x - at.x, t.y - at.y, t.x + t.w - at.x - at.w, t.y + t.h - at.y - at.h].iter().all(|d| d.abs() < 2.0));
+        if !pop.is_null() && !is_calm() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
+            match (self.lies.get().is_null(), near()) {
+                (true, true) => self.lay(pop),
+                (false, true) if !more => self.lay(pop),
+                (false, false) => self.lift(),
+                _ => {}
             }
         }
         more
