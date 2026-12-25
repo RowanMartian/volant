@@ -69,7 +69,8 @@ pub struct Ui {
     scroll: P,
     list: P,
     rows: Vec<Row>,
-    menu: P,
+    new_tab: P,
+    settings: P,
     /// Mail, Notes and the Vault, in a holder of their own.
     holder: P,
     places: [P; 3],
@@ -169,37 +170,8 @@ fn app_icon() -> Option<P> {
     ICON.with(|i| i.as_ref().map(|i| i.ptr()))
 }
 
-/// The menu every GNOME app has. Everything in it has a key too (see `keys`).
-fn main_menu(app: P) -> P {
-    let on = |name: &str, f: fn(&mut Browser)| gtk::action(app, name, f);
-    on("new-tab", actions::new_tab);
-    on("private", spaces::private);
-    on("new-space", |b| switcher::name(b, None));
-    on("reopen", actions::reopen_closed);
-    on("bookmark", import::toggle);
-    on("bookmarks", |b| actions::open_or_switch(b, "volant://bookmarks"));
-    on("history", |b| actions::open_or_switch(b, "volant://history"));
-    on("passwords", |b| actions::open_or_switch(b, "volant://passwords"));
-    on("find", find::open);
-    on("print", actions::print);
-    on("reader", actions::toggle_reader);
-    on("zoom-in", |b| actions::zoom(b, 1));
-    on("zoom-out", |b| actions::zoom(b, -1));
-    on("zoom-normal", |b| actions::zoom(b, 0));
-    on("settings", |b| actions::open_or_switch(b, "volant://settings"));
-    on("shortcuts", help::shortcuts);
-    on("about", help::about);
-    gtk::menu_model(&[
-        &[("New _Tab", "app.new-tab", "<Control>t"), ("New _Private Tab", "app.private", "<Control><Shift>n"), ("New _Space…", "app.new-space", ""), ("_Reopen Closed Tab", "app.reopen", "<Control><Shift>t")],
-        &[("_Bookmark This Page", "app.bookmark", "<Control><Shift>d"), ("B_ookmarks", "app.bookmarks", "<Control><Shift>o"), ("_History", "app.history", "<Control>h"), ("Pass_words", "app.passwords", "")],
-        &[("_Find on Page…", "app.find", "<Control>f"), ("Show R_eader", "app.reader", "<Control><Alt>r"), ("_Print…", "app.print", "<Control>p")],
-        &[("Zoom _In", "app.zoom-in", "<Control>plus"), ("Zoom Ou_t", "app.zoom-out", "<Control>minus"), ("_Normal Size", "app.zoom-normal", "<Control>0")],
-        &[("_Settings", "app.settings", "<Control>comma"), ("_Keyboard Shortcuts", "app.shortcuts", "<Control>question"), ("_About Volant", "app.about", "")],
-    ])
-}
-
 impl Ui {
-    pub fn build(app: P, window: P) -> Self {
+    pub fn build(window: P) -> Self {
         unsafe {
             class(window, "volant");
             gtk_window_set_title(window, c"Volant".as_ptr());
@@ -259,11 +231,12 @@ impl Ui {
             // It takes the room there is, and asks for none: the sidebar keeps its width.
             gtk_label_set_max_width_chars(address_text, 1);
             add(inner, &[address_icon, address_text]);
-            let address = hook(gtk::button(inner, "Search or enter an address (Ctrl+L)"), |b| {
+            let address = hook(gtk::button(inner, "Search or enter an address (Ctrl+L)\nRight-click to print, zoom and more"), |b| {
                 let url = actions::current_url(b);
                 command::open(b, Mode::Current, &url);
             });
             class(address, "flat go");
+            on_press(address, 3, |b, _, _| page_menu(b));
             gtk_widget_set_hexpand(address, 1);
             let shield_icon = icon("security-high", 16);
             let shield = hook(icon_button(shield_icon, ""), |b| if b.settings.ublock { blocking::toggle_site(b) } else { actions::open_or_switch(b, "volant://blocker") });
@@ -282,6 +255,7 @@ impl Ui {
             add(inner, &[icon("list-add", 16), new_tab_text]);
             let new_tab = hook(gtk::button(inner, "New Tab (Ctrl+T)"), actions::new_tab);
             class(new_tab, "flat plus");
+            on_press(new_tab, 3, |b, _, _| new_tab_menu(b));
             gtk_widget_set_hexpand(new_tab, 1);
             let close_private = gtk::word_button("Close All", "flat named", spaces::close_private);
             tip(close_private, "Close every private tab");
@@ -307,14 +281,6 @@ impl Ui {
 
             let footer = gtk_center_box_new();
             class(footer, "footer");
-            let menu = gtk_menu_button_new();
-            gtk_menu_button_set_icon_name(menu, c"open-menu-symbolic".as_ptr());
-            let model = Obj::own(main_menu(app));
-            gtk_menu_button_set_menu_model(menu, model.ptr());
-            gtk_menu_button_set_direction(menu, 0);
-            gtk_menu_button_set_primary(menu, 1);
-            class(menu, "flat");
-            tip(menu, "Main Menu (F10)");
             let downloads_text = label("");
             let downloads = hook(gtk::button(downloads_text, "Show in folder"), actions::reveal_download);
             class(downloads, "flat downloads");
@@ -328,13 +294,11 @@ impl Ui {
                 on_press(w, 3, move |_, _, _| gtk::menu(w, vec![vec![gtk::item(format!("Remove {} From Here", PLACES[i].name), move |b| places::take_out(b, i))]]));
                 add(holder, &[w]);
             }
-            let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
+            let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)\nRight-click for bookmarks, history and more"), |b| actions::open_or_switch(b, "volant://settings"));
             class(settings, "gear");
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
-            // (Nothing between these two: the holder is to be in the very middle, and there's just the room.)
-            let left = row(0);
-            add(left, &[settings, menu]);
-            gtk_center_box_set_start_widget(footer, left);
+            on_press(settings, 3, |b, _, _| settings_menu(b));
+            gtk_center_box_set_start_widget(footer, settings);
             gtk_center_box_set_center_widget(footer, holder);
             gtk_center_box_set_end_widget(footer, hide);
             let foot = gtk::column(0);
@@ -418,7 +382,8 @@ impl Ui {
                 scroll,
                 list,
                 rows: Vec::new(),
-                menu,
+                new_tab,
+                settings,
                 holder,
                 places,
                 downloads,
@@ -489,14 +454,6 @@ pub fn set_fullscreen_page(b: &mut Browser, on: bool) {
 
 pub fn toggle_fullscreen(b: &Browser) {
     unsafe { if gtk_window_is_fullscreen(b.window) != 0 { gtk_window_unfullscreen(b.window) } else { gtk_window_fullscreen(b.window) } }
-}
-
-pub fn open_menu(b: &Browser) {
-    let menu = b.ui.menu;
-    if !is_narrow(b) && !b.settings.sidebar {
-        return;
-    }
-    later(move || unsafe { gtk_menu_button_popup(menu) });
 }
 
 /// Puts the tab in front on the stage: its web view, or the page of Volant's it's on.
@@ -702,6 +659,60 @@ fn tab_menu(b: &mut Browser, id: TabId) {
                 }),
             ],
             spaces::elsewhere(b, id).into_iter().map(|(to, words)| gtk::item(words, move |b| spaces::send(b, id, to))).collect(),
+        ],
+    );
+}
+
+/// The address's menu: what can be done with the page.
+pub fn page_menu(b: &mut Browser) {
+    let Some((id, url)) = b.tabs.active_tab().map(|t| (t.id, t.url.clone())) else { return };
+    if !url.starts_with("http") {
+        return gtk::menu(b.ui.address, vec![vec![gtk::keyed("Copy Address", "<Control><Shift>c", move |b| system::copy_text(b, &url)), zoom_back(b)]]);
+    }
+    let marked = if b.bookmarks.has(&url) { "Remove Bookmark" } else { "Bookmark This Page" };
+    let reader = if actions::in_reader(b, id) { "Leave Reader" } else { "Show Reader" };
+    gtk::menu(
+        b.ui.address,
+        vec![
+            vec![gtk::keyed(marked, "<Control><Shift>d", import::toggle), gtk::keyed("Copy Address", "<Control><Shift>c", move |b| system::copy_text(b, &url))],
+            vec![gtk::keyed("Find on Page…", "<Control>f", find::open), gtk::keyed(reader, "<Control><Alt>r", actions::toggle_reader), gtk::keyed("Print…", "<Control>p", actions::print)],
+            vec![gtk::keyed("Zoom In", "<Control>plus", |b| actions::zoom(b, 1)), gtk::keyed("Zoom Out", "<Control>minus", |b| actions::zoom(b, -1)), zoom_back(b)],
+        ],
+    );
+}
+
+fn zoom_back(b: &Browser) -> gtk::Item {
+    let now = b.tabs.active.and_then(|id| b.webs.get(&id)).map_or(1.0, |w| unsafe { webkit_web_view_get_zoom_level(w.view.ptr()) });
+    let words = if (now - 1.0).abs() < 0.01 { "Normal Size".into() } else { format!("Normal Size (Now {:.0}%)", now * 100.0) };
+    gtk::keyed(words, "<Control>0", |b| actions::zoom(b, 0))
+}
+
+/// New Tab's menu: the other ways to begin.
+pub fn new_tab_menu(b: &mut Browser) {
+    let mut all = vec![gtk::keyed("New Private Tab", "<Control><Shift>n", spaces::private)];
+    if spaces::can_add(b) {
+        all.push(gtk::item("New Space…", |b| switcher::name(b, None)));
+    }
+    if b.tabs.can_reopen() {
+        all.push(gtk::keyed("Reopen Closed Tab", "<Control><Shift>t", actions::reopen_closed));
+    }
+    gtk::menu(b.ui.new_tab, vec![all]);
+}
+
+/// Settings' menu (F10 too): the rest of what's Volant's own.
+pub fn settings_menu(b: &mut Browser) {
+    if !is_narrow(b) && !b.settings.sidebar {
+        actions::toggle_sidebar(b);
+    }
+    gtk::menu(
+        b.ui.settings,
+        vec![
+            vec![
+                gtk::keyed("Bookmarks", "<Control><Shift>o", |b| actions::open_or_switch(b, "volant://bookmarks")),
+                gtk::keyed("History", "<Control>h", |b| actions::open_or_switch(b, "volant://history")),
+                gtk::item("Passwords", |b| actions::open_or_switch(b, "volant://passwords")),
+            ],
+            vec![gtk::keyed("Keyboard Shortcuts", "<Control>question", help::shortcuts), gtk::item("About Volant", help::about)],
         ],
     );
 }

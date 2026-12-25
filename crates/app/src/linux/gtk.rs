@@ -3,6 +3,7 @@
 
 use super::ffi::*;
 use super::{later, with, Browser};
+use std::cell::Cell;
 use std::ffi::{c_int, c_uint};
 use std::rc::Rc;
 
@@ -348,18 +349,37 @@ pub fn tag(r: P, title: &str, word: &str) {
 
 pub struct Item {
     pub words: String,
+    /// The key that does the same, to show beside it.
+    pub key: &'static str,
     /// It's one of a few to choose from, and whether it's the one.
     pub ticked: Option<bool>,
     pub act: Act,
 }
 
 pub fn item(words: impl Into<String>, act: impl Fn(&mut Browser) + 'static) -> Item {
-    Item { words: words.into(), ticked: None, act: Rc::new(act) }
+    keyed(words, "", act)
+}
+
+/// The same, with the key for it (such as "<Control>f") beside it.
+pub fn keyed(words: impl Into<String>, key: &'static str, act: impl Fn(&mut Browser) + 'static) -> Item {
+    Item { words: words.into(), key, ticked: None, act: Rc::new(act) }
+}
+
+thread_local!(static MENU: Cell<P> = const { Cell::new(NULL) });
+
+/// Closes the menu that's open, and says whether there was one (for the smoke test).
+pub fn close_menu() -> bool {
+    let m = MENU.with(|m| m.get());
+    if !m.is_null() {
+        unsafe { gtk_popover_popdown(m) };
+    }
+    !m.is_null()
 }
 
 /// Opens a menu under `parent`, or at a point in it.
 pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
     unsafe extern "C" fn closed(menu: P, _: P) {
+        MENU.with(|m| m.set(NULL));
         let menu = Obj::own(g_object_ref(menu));
         // What was chosen happens after it closes; then it can go.
         super::after(0.3, move || gtk_widget_unparent(menu.ptr()));
@@ -383,6 +403,9 @@ pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
                 }));
                 g_action_map_add_action(group.ptr(), action.ptr());
                 let item = Obj::own(g_menu_item_new(c(&i.words.replace('_', "__")).as_ptr(), c(&format!("menu.i{n}")).as_ptr()));
+                if !i.key.is_empty() {
+                    g_menu_item_set_attribute_value(item.ptr(), c"accel".as_ptr(), g_variant_new_string(c(i.key).as_ptr()));
+                }
                 g_menu_append_item(section.ptr(), item.ptr());
                 n += 1;
             }
@@ -395,38 +418,7 @@ pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
         gtk_widget_set_parent(pop, parent);
         on(pop, "closed", closed as *const (), 0);
         gtk_popover_popup(pop);
-    }
-}
-
-/// Something the app can do, for its menu. Its name there is "app.NAME".
-pub fn action(app: P, name: &str, act: impl Fn(&mut Browser) + 'static) {
-    unsafe {
-        let a = Obj::own(g_simple_action_new(c(name).as_ptr(), NULL));
-        let act: Act = Rc::new(act);
-        connect(a.ptr(), "activate", run1 as *const (), Rc::new(move |_| {
-            let act = act.clone();
-            super::after(0.05, move || with(move |b| act(b)));
-        }));
-        g_action_map_add_action(app, a.ptr());
-    }
-}
-
-/// A menu's model: sections of (words, action, the key for it).
-pub fn menu_model(sections: &[&[(&str, &str, &str)]]) -> P {
-    unsafe {
-        let model = g_menu_new();
-        for items in sections {
-            let section = Obj::own(g_menu_new());
-            for (words, action, key) in *items {
-                let item = Obj::own(g_menu_item_new(c(words).as_ptr(), c(action).as_ptr()));
-                if !key.is_empty() {
-                    g_menu_item_set_attribute_value(item.ptr(), c"accel".as_ptr(), g_variant_new_string(c(key).as_ptr()));
-                }
-                g_menu_append_item(section.ptr(), item.ptr());
-            }
-            g_menu_append_section(model, NONE, section.ptr());
-        }
-        model
+        MENU.with(|m| m.set(pop));
     }
 }
 
