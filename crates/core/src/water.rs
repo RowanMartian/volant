@@ -319,7 +319,8 @@ impl Pond {
             // Never further out than there's room for.
             let past = ((e.at - e.to) * out).max(0.0);
             // And a short one hardly bows.
-            let most = 0.16 * if i < 2 { p.h } else { p.w };
+            let long = if i < 2 { p.h } else { p.w };
+            let most = (0.16 * long).min(0.2 * (long - 2.0 * r).max(0.0));
             (ahead * out).min(BANK - 2.0 - past).clamp(-most, most) * out * 4.0 / 3.0
         };
         let [bl, br, bt, bb] = [0, 1, 2, 3].map(bow);

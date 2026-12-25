@@ -166,7 +166,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let s = b.settings.clone();
     let page = sheet("Settings", 640);
 
-    let general = group("General");
+    let general = group("");
     let engines: Vec<(&str, &str)> = ENGINES.iter().map(|e| (e.id, e.name)).collect();
     let limit = if s.memory_limit == AUTO { "auto".into() } else { s.memory_limit.to_string() };
     let memory = pick(
@@ -185,7 +185,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         toggle("Reopen Tabs at Launch", "Pick up where you left off", "restore_session", s.restore_session),
     ]);
 
-    let speed = group("Memory and Speed");
+    let speed = group("");
     add_rows(speed, &[
         pick(
             "Sleep Background Tabs",
@@ -207,7 +207,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         toggle("Animate the Window", "Tabs, panels and buttons move into place", "motion", s.motion),
     ]);
 
-    let privacy = group("Privacy");
+    let privacy = group("On Websites");
     let me: Rc<RefCell<Option<Rc<Settings>>>> = Rc::default();
     let m = me.clone();
     let blocking = switch_row("Block Ads and Trackers", &blocker_line(b), s.ublock, move |b, on| {
@@ -232,6 +232,9 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         action_row("Filter Lists, My Filters and Trusted Sites", "uBlock Origin’s lists and settings", &[go_to("Blocker Settings…", "volant://blocker")]),
         canards("Click to Load Embeds", "YouTube, maps, music and posts inside other sites wait until you press them. Pages load faster, and those sites don’t learn you were there.", "embeds", s.embeds),
         canards("Clean Links", "Takes tracking codes such as utm_source and fbclid off addresses", "clean_links", s.clean_links),
+    ]);
+    let kept = group("Kept on This Computer");
+    add_rows(kept, &[
         toggle("Offer to Save Passwords", "In the system’s own password store, and only when you say so", "passwords", s.passwords),
         action_row("Saved Passwords", "See, copy, import or delete them", &[go_to("Passwords…", "volant://passwords")]),
         history,
@@ -243,8 +246,8 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         })]),
     ]);
 
-    let private = group("Mail, Notes and Vault");
-    unsafe { adw_preferences_group_set_description(private, c"They share a private folder on this computer. With a pass, everything in it is encrypted.".as_ptr()) };
+    let private = group("Private Folder");
+    unsafe { adw_preferences_group_set_description(private, c"Mail, Notes and the Vault share a private folder on this computer. With a pass, everything in it is encrypted.".as_ptr()) };
     let set_pass = word_button("Set a Pass…", "suggested-action", |b| super::private::ask_pass(b, super::private::Ask::Set));
     let change_pass = word_button("Change…", "", |b| super::private::ask_pass(b, super::private::Ask::Change));
     let clear_pass = word_button("Remove…", "", |b| super::private::ask_pass(b, super::private::Ask::Clear));
@@ -256,10 +259,11 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         toggle(words, &format!("Always at {}", PLACES[i].url), key, on)
     });
     add_rows(private, &[pass, lock_after]);
-    add_rows(private, &bar);
-    add_rows(private, &[toggle("Load Pictures in Mail", "They tell the sender you’ve opened the message. Off, each message asks.", "mail_pictures", s.mail_pictures)]);
+    let around = group("In the Window");
+    add_rows(around, &bar);
+    add_rows(around, &[toggle("Load Pictures in Mail", "They tell the sender you’ve opened the message. Off, each message asks.", "mail_pictures", s.mail_pictures)]);
 
-    let spaces = group("Spaces");
+    let spaces = group("");
     unsafe { adw_preferences_group_set_description(spaces, c"Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.".as_ptr()) };
     let new_space = gtk::entry_row("New space, such as Work", "");
     unsafe { adw_entry_row_set_show_apply_button(new_space, 1) };
@@ -278,7 +282,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let default = action_row("", "Links from other apps open in your default browser", &[make_default]);
     add_rows(system, &[default]);
 
-    let about = group("About");
+    let about = group("");
     let version = format!("Version {}{}", crate::VERSION, crate::COMMIT.map(|c| format!(" ({})", &c[..c.len().min(7)])).unwrap_or_default());
     let source = word_button("View", "", |b| actions::navigate(b, LINKS));
     let more = word_button("About…", "", help::about);
@@ -296,7 +300,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
 
     let panes = Panes::new(&PARTS.map(|p| p.1));
     add(page.column, &[panes.bar, panes.stack]);
-    for (part, groups) in panes.parts.iter().zip([vec![general, motion, system], vec![speed], vec![privacy], vec![private], vec![spaces], vec![about]]) {
+    for (part, groups) in panes.parts.iter().zip([vec![general, motion, system], vec![speed], vec![privacy, kept], vec![private, around], vec![spaces], vec![about]]) {
         add(*part, &groups);
     }
     let settings = Rc::new(Settings { root: page.root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });

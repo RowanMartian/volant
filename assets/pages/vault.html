@@ -14,7 +14,9 @@
 #room h2{position:absolute;left:0;font-size:15px;font-weight:650;letter-spacing:-.01em}
 .shot{position:absolute;border-radius:8px;overflow:hidden;background:var(--fill)}
 .shot img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .3s cubic-bezier(.2,.7,.2,1)}
-.shot:hover img{transform:scale(1.02)}
+.shot{transition:transform .4s cubic-bezier(.2,2,.4,1)}
+.shot:hover img{transform:scale(1.03)}
+.shot:active{transform:scale(.97);transition-duration:.08s}
 .shot>.i{position:absolute;inset:0;display:grid;place-items:center;color:var(--text3)}
 .shot>.i svg{width:30px;height:30px;stroke-width:1.1}
 .shot .badge{position:absolute;bottom:7px;width:24px;height:24px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;display:grid;place-items:center}
@@ -42,8 +44,8 @@
 .foot{display:flex;align-items:center;gap:8px;padding:10px 0 0 4px}
 .foot b,.top b{font-weight:600}
 .bar{display:flex;align-items:center;gap:8px;padding:10px 20px 14px}
-#viewer{position:fixed;inset:0;background:var(--bg);z-index:20;display:flex;flex-direction:column;animation:grow .2s cubic-bezier(.2,.7,.2,1)}
-@keyframes grow{from{opacity:0;transform:scale(.985)}}
+#viewer{position:fixed;inset:0;background:var(--bg);z-index:20;display:flex;flex-direction:column;animation:grow .4s cubic-bezier(.25,1.4,.45,1)}
+@keyframes grow{from{opacity:0;transform:scale(.94)}}
 #viewer .top{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
 #viewer .stage{border-radius:0}
 #viewer .stage.near{overflow:auto;place-items:start;cursor:grab}
@@ -65,6 +67,7 @@
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = window.VOLANT_SAMPLE || { shelf: { loaded: true, adding: null, originals: 3, items: [] } };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 <script src="volant://app/private.js"></script>
 
 <div class="page" id="page">
@@ -331,7 +334,7 @@ $('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { tab
 $('#q').oninput = render;
 $('#starred').onclick = () => { star = !star; render(); };
 $('#choose').onclick = () => { choosing = !choosing; chosen.clear(); render(); };
-$('#sort').onclick = (e) => menu(e.currentTarget, [['Newest First', 'newest'], ['By Name', 'name'], ['Biggest First', 'size']].map(([w, k]) => [w, () => { by = k; render(); }, by === k]));
+$('#sort').onclick = (e) => menu(e.currentTarget, [['Newest First', 'newest', 'clock'], ['By Name', 'name', 'name'], ['Biggest First', 'size', 'big']].map(([words, k, icon]) => ({ words, icon, tick: by === k, act: () => { by = k; render(); } })));
 const starOne = (id) => volant.send('vaultStar', id + '\t' + (find(id).starred ? 0 : 1));
 function del(ids) {
   const what = ids.length === 1 ? `“${find(ids[0]).name}”` : `${ids.length} files`;
@@ -341,11 +344,12 @@ function del(ids) {
     choosing = false; chosen.clear();
   } });
 }
-const doings = (id, big) => [...(big ? [] : [['Fill the Page', () => view(id)]]), [find(id).starred ? 'Remove the Star' : 'Star', () => starOne(id)],
-  ['Rename…', () => ask({ title: 'Rename', fields: [['Name', 'text', find(id).name]], ok: 'Rename', done: (n) => volant.send('vaultRename', id + '\t' + n) })],
-  ['Save a Copy to Downloads', () => volant.send('vaultOut', id)], null, ['Delete…', () => del([id])]];
-$('#menu').onclick = (e) => looking && menu(e.currentTarget, doings(looking, false));
-$('#v-menu').onclick = (e) => menu(e.currentTarget, doings(viewing, true));
+const doings = (id, big) => [{ row: [...(big ? [] : [{ words: 'Fill Page', icon: 'full', act: () => view(id) }]), { words: find(id).starred ? 'Unstar' : 'Star', icon: 'star', act: () => starOne(id) }, { words: 'Save Copy', icon: 'save', act: () => volant.send('vaultOut', id) }] },
+  { words: 'Rename…', icon: 'name', act: () => ask({ title: 'Rename', fields: [['Name', 'text', find(id).name]], ok: 'Rename', done: (n) => volant.send('vaultRename', id + '\t' + n) }) },
+  { words: 'Delete…', icon: 'trash', danger: true, act: () => del([id]) }];
+const say = (id) => ({ title: find(id).name, sub: bytes(find(id).size) });
+$('#menu').onclick = (e) => looking && menu(e.currentTarget, doings(looking, false), say(looking));
+$('#v-menu').onclick = (e) => menu(e.currentTarget, doings(viewing, true), say(viewing));
 $('#v-star').onclick = () => starOne(viewing);
 $('#b-star').onclick = () => { volant.send('vaultStar', [...chosen].join(',') + '\t1'); choosing = false; chosen.clear(); render(); };
 $('#b-out').onclick = () => { volant.send('vaultOut', [...chosen].join(',')); choosing = false; chosen.clear(); render(); };
@@ -376,6 +380,7 @@ addEventListener('keydown', (e) => {
   else return;
   e.preventDefault();
 });
+water($('#rows'), { round: 10, over: '.item', on: '.item.on' });
 render();
 guard('vault');
 if (!volant.live && V.shelf) volantShelf(V.shelf);

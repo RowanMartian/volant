@@ -13,7 +13,6 @@ h1{font-size:24px;font-weight:700;letter-spacing:-.02em;flex:1}
 .search{width:240px}
 h2{font-size:12px;font-weight:600;color:var(--text3);margin:22px 0 6px 12px}
 .item{display:flex;align-items:center;gap:12px;height:44px;padding:0 8px 0 12px;border-radius:var(--r-sm);color:var(--text);text-decoration:none!important}
-.item:hover{background:var(--fill-soft)}
 .item .tx{flex:1;min-width:0;display:flex;gap:10px;align-items:baseline}
 .item .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;max-width:60%}
 .item .h{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text3);font-size:12px;flex:1}
@@ -28,6 +27,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:22px 0 6px 12px}
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { bookmarks: [['https://github.com/RowanMartian/volant','Volant',''],['https://doc.rust-lang.org/book/','The Rust Programming Language','Reading']] };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 
 <div class="wrap">
   <div class="top"><h1>Bookmarks</h1><input class="field search" id="q" type="search" placeholder="Search bookmarks" autocomplete="off" spellcheck="false">
@@ -67,6 +67,7 @@ $('#list').addEventListener('click', (e) => {
   render();
 });
 $('#q').oninput = render;
+water($('#list'), { round: 10, over: '.item', on: '.none' });
 render();
 $('#q').focus();
 </script>

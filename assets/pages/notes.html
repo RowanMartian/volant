@@ -21,11 +21,13 @@
 .sheet canvas{position:absolute;left:0;top:0;pointer-events:none}
 .sheet.draws canvas{pointer-events:auto;cursor:crosshair;touch-action:none}
 .sheet.rubs canvas{cursor:cell}
-.pots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;background:var(--fill);border-radius:16px;padding:4px 8px;animation:arrive2 .18s ease-out}
-@keyframes arrive2{from{opacity:0;transform:translate(-50%,8px)}}
+.pots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;background:var(--fill);border-radius:16px;padding:4px 8px;--plate:var(--fill-hover);--over:var(--fill-hover);isolation:isolate;animation:arrive2 .42s cubic-bezier(.25,1.6,.45,1)}
+@keyframes arrive2{from{opacity:0;transform:translate(-50%,18px) scale(.9)}}
 .pots button{width:30px;height:32px;border-radius:9px;display:grid;place-items:center}
-.pots button.on{background:var(--fill-hover)}
-.pots i{display:block;border-radius:50%;width:16px;height:16px}
+.pots button.on i{transform:scale(1.12)}
+.pots button:active i{transform:scale(.8)}
+.pots .set{display:flex;gap:2px}
+.pots i{transition:transform .38s cubic-bezier(.2,2.4,.4,1);display:block;border-radius:50%;width:16px;height:16px}
 .pots .nib{background:var(--text)}
 .pots .gap{width:10px}
 @media (max-width:640px){.desk:not(.on){display:none}.desk.on{display:flex}.desk.on ~ *,.body.reading .side{display:none}}
@@ -37,6 +39,7 @@
   note: { id: 2, text: 'Saturday\n\nTen at the harbour. Jonas brings the thermos, and the bad map.\n\nAsk Mira about the ridge.', pinned: false,
     ink: [[0,0,40,Array.from({length:61},(_,i)=>[600+70*i,3300-1100*Math.abs(Math.sin(i*.15)),50]).flat()],[1,1,160,Array.from({length:61},(_,i)=>[600+70*i,3500+60*Math.sin(i*.5),50]).flat()],[0,3,40,Array.from({length:61},(_,i)=>[4300+260*Math.cos(i*.105),1900+260*Math.sin(i*.105),100*Math.abs(Math.sin(i*.05))]).flat()]] } };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 <script src="volant://app/private.js"></script>
 
 <div class="page">
@@ -179,9 +182,16 @@ function choose(h) {
   marks();
 }
 $('#hands').onclick = (e) => { const b = e.target.closest('button'); if (b) choose(b.dataset.h); };
+/* The colours, and how thick: a drop goes along each. */
 function pots() {
-  $('#pots').innerHTML = PALETTE.map((c, i) => `<button data-c="${i}" class="${i === color ? 'on' : ''}" title="${['Black', 'Blue', 'Red', 'Green', 'Orange', 'Purple'][i]}"><i style="background:${c[+dark.matches]}"></i></button>`).join('') + '<span class="gap"></span>' +
-    NIBS.map((n, i) => `<button data-n="${i}" class="${i === nib ? 'on' : ''}" title="${['Thin', 'Middling', 'Thick'][i]}"><i class="nib" style="width:${3 + i * 4}px;height:${3 + i * 4}px"></i></button>`).join('');
+  const mark = (all, n) => all.forEach((b, i) => b.classList.toggle('on', i === n));
+  if (!$('.set', $('#pots'))) {
+    $('#pots').innerHTML = `<div class="set">${PALETTE.map((_, i) => `<button data-c="${i}" title="${['Black', 'Blue', 'Red', 'Green', 'Orange', 'Purple'][i]}"><i></i></button>`).join('')}</div><span class="gap"></span>
+      <div class="set">${NIBS.map((_, i) => `<button data-n="${i}" title="${['Thin', 'Middling', 'Thick'][i]}"><i class="nib" style="width:${3 + i * 4}px;height:${3 + i * 4}px"></i></button>`).join('')}</div>`;
+    $$('.set', $('#pots')).forEach((x) => water(x, { round: 9 }));
+  }
+  $$('[data-c] i').forEach((x, i) => { x.style.background = PALETTE[i][+dark.matches]; });
+  mark($$('[data-c]'), color); mark($$('[data-n]'), nib);
 }
 $('#pots').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.c) color = +b.dataset.c; else nib = +b.dataset.n; pots(); };
 let now = null, erased = false;
@@ -237,6 +247,7 @@ addEventListener('keydown', (e) => {
   if (e.metaKey && e.key.toLowerCase() === 'z' && hand !== 'type' && !$('.veil')) { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); }
 });
 
+water($('#list'), { round: 10, over: '.item', on: '.item.on' });
 pots(); choose('type'); showing(false);
 guard('notes');
 if (!volant.live && V.note) { volantNotes(V.notes); volantNote(V.note); choose('pen'); }

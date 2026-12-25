@@ -17,7 +17,7 @@ mod vault;
 mod welcome;
 
 use super::ffi::*;
-use super::gtk::{add, class, clamp, column, words, CENTER};
+use super::gtk::{add, class, clamp, column, words, START};
 use super::{theme, ui, water, web, Browser};
 pub use crate::shared::pages::News;
 pub use private::{is_dark, is_player};
@@ -302,7 +302,7 @@ impl Panes {
             gtk_scrolled_window_set_policy(bar, 3, 2);
             gtk_scrolled_window_set_propagate_natural_width(bar, 1);
             gtk_scrolled_window_set_child(bar, choice.root);
-            gtk_widget_set_halign(bar, CENTER);
+            gtk_widget_set_halign(bar, START);
             Self { bar, stack, parts, choice }
         }
     }

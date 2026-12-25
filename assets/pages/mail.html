@@ -11,7 +11,9 @@
 .filters{display:flex;gap:6px}
 .pick{height:28px;padding:0 10px;border-radius:8px;background:var(--fill);font-weight:600;display:flex;align-items:center;gap:6px;min-width:0}
 .pick span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick{transition:background .16s,color .16s,transform .38s cubic-bezier(.2,2.4,.4,1)}
 .pick:hover{background:var(--fill-hover)}
+.pick:active,.chip:active,.kind:active{transform:scale(.95)}
 .pick.on{background:var(--accent);color:var(--on-accent)}
 #new{margin-left:auto}
 #state{font-size:12px;color:var(--text2);padding:0 4px;white-space:pre-line}
@@ -30,9 +32,9 @@
 .who .tx{min-width:0;flex:1;-webkit-user-select:text;user-select:text}
 .who b{font-weight:600}
 .letter .offer{margin:0}
-.paper{flex:1;min-height:0;border-radius:12px;overflow:hidden}
-.paper.white{background:#fff}
-.paper iframe{width:100%;height:100%;border:0;display:block}
+.sheet{flex:1;min-height:0;border-radius:12px;overflow:hidden}
+.sheet.white{background:#fff}
+.sheet iframe{width:100%;height:100%;border:0;display:block}
 .clips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow:auto}
 .chip{height:34px;border-radius:10px;background:var(--fill);padding:0 12px;display:flex;align-items:center;gap:8px;font-weight:500;max-width:260px}
 .chip:hover{background:var(--fill-hover)}
@@ -41,8 +43,8 @@
 .form h2{font-size:20px;font-weight:700;letter-spacing:-.015em}
 .kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
 .kind{border-radius:14px;background:var(--fill-soft);padding:14px 6px 11px;display:grid;gap:7px;justify-items:center;font-weight:500}
-.kind:hover{background:var(--fill)}
-.kind.on{background:var(--accent-soft)}
+.kinds{--plate:var(--accent-soft)}
+.kind{background:none;transition:transform .38s cubic-bezier(.2,2.4,.4,1)}
 .form .offer{margin:0}
 .fields{display:grid;gap:8px}
 .fields .field{height:40px;border-radius:10px}
@@ -58,6 +60,7 @@
     ['1.inbox.100','Mira Solberg','Ada','Photos from the ridge','The light lasted about four minutes. I kept twelve of them.',1798150000,0,1,1],['2.inbox.99','Harbour Library','Ada','Your book is ready to collect','Stick and Rudder is on the shelf by the door.',1798140000,0,0,0],['1.inbox.98','Jonas Weir','Ada','Re: Saturday','Ten works. I’ll bring the big thermos.',1798100000,1,0,0]] } } },
   letter: { which: '1.inbox.100', subject: 'Photos from the ridge', from: 'Mira Solberg', email: 'mira@example.com', to: 'Ada', date: 1798150000, html: false, asks: true, page: '<!doctype html><meta name=color-scheme content="light dark"><style>body{font:14px/1.6 system-ui;margin:20px;white-space:pre-wrap}</style>Hi Ada,\n\nThe light lasted about four minutes. I kept twelve of them, and the third is the one I’d print.\n\nMira', files: [['ridge-03.jpg',2400000,'photo'],['route.pdf',88000,'pdf']] } };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 <script src="volant://app/private.js"></script>
 
 <div class="page">
@@ -75,7 +78,7 @@
         <h2 id="subject"></h2>
         <div class="who"><span class="face" id="face"></span><div class="tx"><div class="cut"><b id="from"></b> <span class="dim" id="email"></span></div><div class="dim cut" id="to"></div><div class="dim" id="at"></div></div></div>
         <div class="offer" id="pictures" hidden><p>This message has pictures on other servers. Loading them tells the sender you’ve opened it.</p><button class="btn">Load Pictures</button></div>
-        <div class="paper" id="paper"></div>
+        <div class="sheet" id="paper"></div>
         <div class="clips" id="clips"></div>
       </div>
       <div class="none" id="none"><div class="big" data-i="mail"></div><h2>Pick a Message</h2></div>
@@ -96,6 +99,7 @@
 <script>
 draw();
 const ROLES = [['inbox', 'Inbox'], ['sent', 'Sent'], ['archive', 'Archive'], ['junk', 'Junk'], ['trash', 'Trash']];
+const SIGNS = { inbox: 'tray', sent: 'send', archive: 'archive', junk: 'junk', trash: 'trash' };
 const SERVICES = V.services || [];
 let mail = { accounts: [], folders: {}, found: null }, loaded = false, role = 'inbox', whose = 0, unread = false, open = null, letter = null, service = 0, adding = false, loads = null;
 const face = (name) => [(name.match(/[\p{L}\p{N}]/u) || ['•'])[0].toUpperCase(), tileColor(name)];
@@ -150,10 +154,12 @@ $('#q').oninput = render;
 $('#q').onkeydown = (e) => { if (e.key === 'Enter' && e.target.value.trim()) volant.send('mailSearch', e.target.value.trim()); };
 $('#new').onclick = () => { unread = !unread; render(); };
 $('#check').onclick = () => volant.send('mailCheck');
-$('#folder').onclick = (e) => menu(e.currentTarget, ROLES.map(([r, name]) => [name, () => { role = r; $('#q').value = ''; shut(); volant.send('mailLook', r); render(); }, r === role]));
-$('#whose').onclick = (e) => menu(e.currentTarget, [[0, 'All accounts'], ...mail.accounts].map((a) => [a[1], () => { whose = a[0]; render(); }, whose === a[0]]));
-$('#more-menu').onclick = (e) => menu(e.currentTarget, [['Add Account…', () => { adding = true; pick(0); render(); $('#em').focus(); }], ...(mail.accounts.length ? [null] : []),
-  ...mail.accounts.map((a) => [`Remove ${a[1]}…`, () => ask({ title: `Remove ${a[1]}?`, text: 'Its mail stays on its servers. What Volant kept of it here is deleted, and so is its password.', ok: 'Remove', danger: true, done: () => volant.send('mailRemove', a[0]) })])]);
+const unreadOf = (id) => (mail.folders.inbox?.unread || []).filter((u) => !id || u[0] === id).reduce((n, u) => n + u[1], 0);
+$('#folder').onclick = (e) => menu(e.currentTarget, ROLES.map(([r, name]) => ({ words: name, icon: SIGNS[r], tick: r === role, note: r === 'inbox' ? unreadOf(whose) || '' : '', act: () => { role = r; $('#q').value = ''; shut(); volant.send('mailLook', r); render(); } })));
+$('#whose').onclick = (e) => menu(e.currentTarget, [[0, 'All accounts'], ...mail.accounts].map((a) => ({ words: a[1], icon: a[0] ? 'person' : 'people', tick: whose === a[0], note: unreadOf(a[0]) || '', act: () => { whose = a[0]; render(); } })));
+$('#more-menu').onclick = (e) => menu(e.currentTarget, [{ words: 'Add Account…', icon: 'plus', act: () => { adding = true; pick(0); render(); $('#em').focus(); } }, ...(mail.accounts.length ? [null] : []),
+  ...mail.accounts.map((a) => ({ words: `Remove ${a[1]}…`, icon: 'trash', danger: true, act: () => ask({ title: `Remove ${a[1]}?`, text: 'Its mail stays on its servers. What Volant kept of it here is deleted, and so is its password.', ok: 'Remove', danger: true, done: () => volant.send('mailRemove', a[0]) }) }))],
+  { title: 'Accounts', sub: mail.accounts.length ? `${mail.accounts.length} in one list` : 'None yet' });
 
 /* ---- the message */
 function show(w) {
@@ -191,7 +197,7 @@ function paper() {
 $('#pictures .btn').onclick = () => { loads = open; $('#pictures').hidden = true; paper(); };
 $('#clips').onclick = (e) => {
   const c = e.target.closest('.chip');
-  if (c) menu(c, [['Save to Downloads', () => volant.send('mailSave', 'downloads\t' + c.dataset.n)], ['Keep in the Vault', () => volant.send('mailSave', 'vault\t' + c.dataset.n)]]);
+  if (c) menu(c, [{ words: 'Save to Downloads', icon: 'save', act: () => volant.send('mailSave', 'downloads\t' + c.dataset.n) }, { words: 'Keep in the Vault', icon: 'lock', act: () => volant.send('mailSave', 'vault\t' + c.dataset.n) }], { title: letter.files[c.dataset.n][0], sub: bytes(letter.files[c.dataset.n][1]) });
 };
 const flip = (cmd, at) => { const h = open && head(open); if (h) volant.send(cmd, open + '\t' + (h[at] ? 0 : 1)); };
 $('#seen').onclick = () => flip('mailSeen', 6);
@@ -250,6 +256,8 @@ window.volantMailAdded = (why, busy) => {
   $('#wrong').classList.toggle('wrong', !busy);
   $('#wrong').textContent = busy ? 'Signing in…' : why;
 };
+water($('#list'), { round: 10, over: '.item' , on: '.item.on' });
+water($('#kinds'), { round: 14, over: '.kind', on: '.kind.on' });
 pick(0);
 guard('mail');
 if (!volant.live && V.mail) { volantMail(V.mail); show('1.inbox.100'); volantMailOpen('1.inbox.100', V.letter); }

@@ -9,11 +9,13 @@
 body{display:grid;min-height:100vh;place-items:center;padding:40px 24px 56px;background:var(--bg)}
 .wrap{width:min(460px,100%)}
 .dots{display:flex;gap:6px;justify-content:center;margin-bottom:36px}
-.dots i{width:6px;height:6px;border-radius:3px;background:var(--fill-hover);transition:width .25s,background .25s}
+.dots i{width:6px;height:6px;border-radius:3px;background:var(--fill-hover);transition:width .45s cubic-bezier(.3,1.8,.5,1),background .25s}
 .dots i.on{width:20px;background:var(--accent)}
-.step{display:none;animation:in .35s ease both}
+.step{display:none;animation:in .5s cubic-bezier(.2,1.25,.4,1) both}
 .step.on{display:block}
-@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes in{from{opacity:0;transform:translateX(var(--from,0))}}
+.choices{--plate:var(--accent-soft)}
+.choice.on{background:none}
 .hero{text-align:center}
 .hero .wordmark{margin:0 auto 20px;width:min(320px,80vw)}
 .hero .wordmark svg{display:block;width:100%;height:auto;animation:arrive .9s cubic-bezier(.2,.8,.2,1) both}
@@ -42,6 +44,7 @@ h2{font-size:22px;font-weight:700;letter-spacing:-.015em}
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo','Private search, no tracking'],['google','Google',''],['brave','Brave Search',''],['kagi','Kagi',''],['bing','Bing',''],['ecosia','Ecosia','']], settings: { engine: 'duckduckgo', ublock: true }, isDefault: false, version: '0.1.0', sources: ['Chrome', 'Firefox'] };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 
 <div class="wrap">
   <div class="dots" id="dots"></div>
@@ -109,7 +112,9 @@ const steps = $$('.step');
 let at = 0;
 $('#dots').innerHTML = steps.map(() => '<i></i>').join('');
 function show(i) {
+  const was = at;
   at = Math.max(0, Math.min(steps.length - 1, i));
+  steps[at].style.setProperty('--from', at === was ? '0px' : at > was ? '56px' : '-56px');
   steps.forEach((s, j) => s.classList.toggle('on', j === at));
   $$('#dots i').forEach((d, j) => d.classList.toggle('on', j === at));
 }
@@ -126,6 +131,7 @@ function choices(el, items, current, key) {
       <span class="tx"><b>${esc(name)}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</b>${note ? `<small>${esc(note)}</small>` : ''}</span>
       <span class="dot"></span>
     </button>`).join('');
+  water(el, { round: 12, over: null, on: '.choice.on' });
   $$('.choice', el).forEach((c) => c.onclick = () => {
     $$('.choice', el).forEach((x) => x.classList.toggle('on', x === c));
     volant.send('set', key + '=' + c.dataset.id);

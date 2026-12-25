@@ -8,23 +8,22 @@
 <style>
 body{padding:56px 24px 64px}
 .wrap{width:min(620px,100%);margin:0 auto}
-.top{display:flex;align-items:center;gap:14px;margin-bottom:30px}
+.top{display:flex;align-items:center;gap:14px;margin-bottom:20px}
 .top .logo{width:48px;height:48px}
 h1{font-size:24px;font-weight:700;letter-spacing:-.02em}
 h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
+h2:first-child{margin-top:0}
 .group{background:var(--fill-soft);border-radius:var(--r-lg);padding:4px}
 .row{display:flex;align-items:center;gap:16px;padding:12px 14px;min-height:54px;border-radius:var(--r-md)}
 .row + .row{margin-top:2px}
 .row .tx{flex:1;min-width:0}
 .row b{display:block;font-weight:550;font-size:13px}
 .row small{display:block;color:var(--text2);font-size:12px;margin-top:1px}
-.row .field{background:var(--bg);width:auto}
+.row .field,.row .picker{background:var(--bg)}
+.row .picker:hover{background:var(--fill)}
+.row .field{width:auto}
+.row .btn:not(.primary,.danger,.picker){background:var(--fill)}
 .row .grow{flex:1;min-width:0}
-.seg{display:flex;background:var(--fill);border-radius:9px;padding:2px;gap:2px;flex:none}
-.seg button{height:28px;padding:0 12px;border-radius:7px;color:var(--text2);font-weight:500}
-.seg button:hover{color:var(--text)}
-.seg button.on{background:var(--bg);color:var(--text)}
-@media (prefers-color-scheme: dark){.seg button.on{background:var(--fill-hover)}}
 .status{display:flex;align-items:center;gap:8px;color:var(--text2);font-size:12px;margin-top:3px}
 .status .ok{color:var(--ok)}
 .about{display:flex;align-items:center;gap:14px;padding:16px 14px}
@@ -32,7 +31,8 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 .about .tx{flex:1}
 .about b{font-size:15px;font-weight:650}
 .powered{font-size:11px;font-weight:600;color:var(--text3);margin-left:6px}
-.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:999px;font-weight:500;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:999px;font-weight:500;opacity:0;transition:opacity .2s,transform .42s cubic-bezier(.25,1.7,.45,1);pointer-events:none;margin-bottom:0}
+.toast:not(.on){transform:translate(-50%,14px) scale(.92)}
 .toast.on{opacity:1}
 </style>
 </head>
@@ -40,21 +40,43 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 <script src="volant://app/private.js"></script>
 
 <div class="wrap">
   <div class="top"><div class="logo" id="logo"></div><h1>Settings</h1></div>
 
-  <h2>GENERAL</h2>
+  <div class="tabs" id="tabs"><button data-pane="general">General</button><button data-pane="speed">Speed</button><button data-pane="privacy">Privacy</button><button data-pane="private">Mail &amp; Vault</button><button data-pane="spaces">Spaces</button><button data-pane="about">About</button></div>
+
+  <section class="pane" data-part="general">
   <div class="group">
     <div class="row"><div class="tx"><b>Search engine</b><small>Used for anything that isn't an address</small></div>
       <label class="select"><select class="field" id="engine"></select></label></div>
     <div class="row"><div class="tx"><b>Bookmarks</b><small>⇧ ⌘ D bookmarks a page. Yours can come over from another browser, with your history.</small></div>
       <a class="btn" href="volant://import">Import…</a><a class="btn" href="volant://bookmarks">Bookmarks…</a></div>
-    <div class="row"><div class="tx"><b>Appearance</b></div>
+    <div class="row"><div class="tx"><b>Appearance</b><small>Auto follows your Mac</small></div>
       <div class="seg" data-key="appearance"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
     <div class="row"><div class="tx"><b>Reopen tabs at launch</b><small>Pick up where you left off</small></div>
       <label class="switch"><input type="checkbox" id="restore"><i></i></label></div>
+  </div>
+  <h2>MOTION</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><b>Jet over the new tab page</b><small>It flies past now and then, every 15 to 60 seconds, each time another way</small></div>
+      <label class="switch"><input type="checkbox" id="jet"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet streaks across while your results load</small></div>
+      <label class="switch"><input type="checkbox" id="flyby"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, all of this keeps still.</small></div>
+      <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
+  </div>
+  <h2>DEFAULT BROWSER</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><b id="def-title"></b><small>Links from other apps open in your default browser</small></div>
+      <button class="btn primary" id="make-default">Make Default</button></div>
+  </div>
+  </section>
+
+  <section class="pane" data-part="speed">
+  <div class="group">
     <div class="row"><div class="tx"><b>Sleep background tabs</b><small>Frees memory from tabs you haven't looked at in a while. They come back as you left them.</small></div>
       <label class="select" style="min-width:150px"><select class="field" id="suspend">
         <option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="20">After 20 minutes</option>
@@ -68,18 +90,10 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
     <div class="row"><div class="tx"><b>Speed up pages <span class="powered">Canard</span></b><small>Connects to a link's site as you point at it, and lets pages use scheduling features that keep scrolling smooth.</small></div>
       <label class="switch"><input type="checkbox" id="canard"><i></i></label></div>
   </div>
+  </section>
 
-  <h2>MOTION</h2>
-  <div class="group">
-    <div class="row"><div class="tx"><b>Jet over the new tab page</b><small>It flies past now and then, every 15 to 60 seconds, each time another way</small></div>
-      <label class="switch"><input type="checkbox" id="jet"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet streaks across while your results load</small></div>
-      <label class="switch"><input type="checkbox" id="flyby"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, all of this keeps still.</small></div>
-      <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
-  </div>
-
-  <h2>PRIVACY</h2>
+  <section class="pane" data-part="privacy">
+  <h2>ON WEBSITES</h2>
   <div class="group">
     <div class="row"><div class="tx"><b>Block ads and trackers <span class="powered">Powered by uBlock</span></b><div class="status" id="block-status"></div></div>
       <label class="switch"><input type="checkbox" id="ublock"><i></i></label></div>
@@ -89,6 +103,9 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
       <label class="switch"><input type="checkbox" id="embeds"><i></i></label></div>
     <div class="row"><div class="tx"><b>Clean links <span class="powered">Canard</span></b><small>Takes tracking codes such as utm_source and fbclid off addresses</small></div>
       <label class="switch"><input type="checkbox" id="clean_links"><i></i></label></div>
+  </div>
+  <h2>KEPT ON THIS MAC</h2>
+  <div class="group">
     <div class="row"><div class="tx"><b>Offer to save passwords</b><small>In the system's own password store, and only when you say so</small></div>
       <a class="btn" href="volant://passwords">Passwords…</a><label class="switch"><input type="checkbox" id="passwords"><i></i></label></div>
     <div class="row"><div class="tx"><b>Browsing history</b><small id="hist-count"></small></div>
@@ -96,36 +113,35 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
     <div class="row"><div class="tx"><b>Cookies and website data</b><small>Signs you out of websites</small></div>
       <button class="btn danger" id="clear-data">Clear Data…</button></div>
   </div>
+  </section>
 
-  <h2>MAIL, NOTES AND VAULT</h2>
+  <section class="pane" data-part="private">
+  <h2>PRIVATE FOLDER</h2>
   <div class="group">
-    <div class="row"><div class="tx"><b>Pass</b><small id="pass-says">They share a private folder on this Mac. With a pass, everything in it is encrypted.</small></div>
+    <div class="row"><div class="tx"><b>Pass</b><small id="pass-says">Mail, Notes and the Vault share a private folder on this Mac. With a pass, everything in it is encrypted.</small></div>
       <button class="btn primary" id="pass-set">Set a Pass…</button><button class="btn" id="pass-change" hidden>Change…</button><button class="btn" id="pass-clear" hidden>Remove…</button><a class="btn" id="pass-open" href="volant://vault" hidden>Unlock…</a></div>
     <div class="row" id="lock-row" hidden><div class="tx"><b>Lock again</b><small>When none of them has been used for a while</small></div>
       <label class="select" style="min-width:170px"><select class="field" id="lock_minutes"><option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="30">After 30 minutes</option><option value="60">After 1 hour</option><option value="0">When Volant closes</option></select></label></div>
+  </div>
+  <h2>IN THE WINDOW</h2>
+  <div class="group">
     <div class="row"><div class="tx"><b>Mail in the bar</b><small>Always at volant://mail</small></div><label class="switch"><input type="checkbox" id="bar_mail"><i></i></label></div>
     <div class="row"><div class="tx"><b>Notes in the bar</b><small>Always at volant://notes</small></div><label class="switch"><input type="checkbox" id="bar_notes"><i></i></label></div>
     <div class="row"><div class="tx"><b>Vault in the bar</b><small>Always at volant://vault</small></div><label class="switch"><input type="checkbox" id="bar_vault"><i></i></label></div>
     <div class="row"><div class="tx"><b>Load pictures in mail</b><small>They tell the sender you’ve opened the message. Off, each message asks.</small></div><label class="switch"><input type="checkbox" id="mail_pictures"><i></i></label></div>
   </div>
+  </section>
 
-  <div id="spaces" hidden>
-  <h2>SPACES</h2>
+  <section class="pane" data-part="spaces">
   <div class="group">
     <div class="row"><div class="tx"><small>Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.</small></div></div>
     <div id="space-list"></div>
     <form class="row" id="space-add"><input class="field grow" id="space-name" placeholder="New space, such as Work" maxlength="30" autocomplete="off" spellcheck="false">
       <button class="btn">Add Space</button></form>
   </div>
-  </div>
+  </section>
 
-  <h2>DEFAULT BROWSER</h2>
-  <div class="group">
-    <div class="row"><div class="tx"><b id="def-title"></b><small>Links from other apps open in your default browser</small></div>
-      <button class="btn primary" id="make-default">Make Default</button></div>
-  </div>
-
-  <h2>ABOUT</h2>
+  <section class="pane" data-part="about">
   <div class="group">
     <div class="about"><div class="logo" id="logo2"></div>
       <div class="tx"><b>Volant</b><div class="muted" id="version"></div></div>
@@ -133,6 +149,7 @@ h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
     <div class="row"><div class="tx"><b>Updates</b><small id="upd-text"></small></div>
       <button class="btn" id="upd-btn"></button></div>
   </div>
+  </section>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -172,7 +189,7 @@ window.volantBar = (m, n, v) => { $('#bar_mail').checked = m; $('#bar_notes').ch
 /* The private folder's pass: what's said of it, and what can be done. */
 window.volantLocker = (s) => {
   $('#pass-says').textContent = s.converting ? 'One moment: everything is being changed over' : s.locked ? 'Locked. Unlock it to change the pass.'
-    : s.pass ? 'Everything is encrypted (AES-256). If you forget it, nobody can open the folder.' : 'They share a private folder on this Mac. With a pass, everything in it is encrypted.';
+    : s.pass ? 'Everything is encrypted (AES-256). If you forget it, nobody can open the folder.' : 'Mail, Notes and the Vault share a private folder on this Mac. With a pass, everything in it is encrypted.';
   $('#pass-set').hidden = s.pass; $('#pass-change').hidden = $('#pass-clear').hidden = !s.pass || s.locked; $('#pass-open').hidden = !s.locked;
   $('#lock-row').hidden = !s.pass;
   for (const b of ['#pass-set', '#pass-change', '#pass-clear']) $(b).disabled = s.converting || s.busy;
@@ -221,7 +238,7 @@ blockStatus();
 
 let spaces = V.spaces;
 function renderSpaces() {
-  $('#spaces').hidden = !spaces;
+  $('#tabs [data-pane=spaces]').hidden = !spaces;
   $('#space-list').innerHTML = (spaces || []).map(([id, name]) => `<div class="row"><input class="field grow" data-id="${id}" value="${esc(name)}" maxlength="30" aria-label="Name of this space" autocomplete="off" spellcheck="false">
     ${id ? `<button class="btn danger" data-id="${id}">Delete…</button>` : ''}</div>`).join('');
   $('#space-add').hidden = (spaces || []).length >= 8;
@@ -231,7 +248,7 @@ $('#space-list').onchange = (e) => volant.send('spaceRename', e.target.dataset.i
 $('#space-list').onclick = (e) => {
   const x = e.target.closest('button');
   const s = x && spaces.find(([id]) => id === +x.dataset.id);
-  if (s && confirm(`Delete “${s[1]}”? Its tabs close, and its sign-ins and site data are deleted.`)) volant.send('spaceRemove', s[0]);
+  if (s) ask({ title: `Delete “${s[1]}”?`, text: 'Its tabs close, and its sign-ins and site data are deleted.', ok: 'Delete', danger: true, done: () => volant.send('spaceRemove', s[0]) });
 };
 $('#space-add').onsubmit = (e) => {
   e.preventDefault();
@@ -239,12 +256,10 @@ $('#space-add').onsubmit = (e) => {
   if (name) { volant.send('spaceAdd', name); $('#space-name').value = ''; toast('Space added. It’s in the row above your tabs.'); }
 };
 renderSpaces();
-if (location.hash === '#spaces') $('#spaces').scrollIntoView();
-window.onhashchange = () => { if (location.hash === '#spaces') $('#spaces').scrollIntoView({ behavior: 'smooth' }); };
 
 $('#hist-count').textContent = V.historyCount ? `${Number(V.historyCount).toLocaleString()} pages remembered` : 'Nothing remembered yet';
-$('#clear-history').onclick = () => { if (confirm('Clear all browsing history?')) { volant.send('clearHistory'); $('#hist-count').textContent = 'Nothing remembered yet'; toast('History cleared'); } };
-$('#clear-data').onclick = () => { if (confirm('Remove all cookies and website data? You will be signed out of websites.')) { volant.send('clearData'); toast('Website data cleared'); } };
+$('#clear-history').onclick = () => { ask({ title: 'Clear all browsing history?', text: 'Bookmarks and favourites stay.', ok: 'Clear History', danger: true, done: () => { volant.send('clearHistory'); $('#hist-count').textContent = 'Nothing remembered yet'; toast('History cleared'); } }); };
+$('#clear-data').onclick = () => { ask({ title: 'Remove all cookies and website data?', text: 'You will be signed out of websites.', ok: 'Clear Data', danger: true, done: () => { volant.send('clearData'); toast('Website data cleared'); } }); };
 
 function markDefault(yes) {
   $('#def-title').textContent = yes ? 'Volant is your default browser' : 'Volant is not your default browser';
@@ -275,7 +290,8 @@ window.volantUpdate = showUpdate;
 showUpdate(V.update || '');
 // On Linux, updates come with the rest of the system's.
 $('#upd-btn').hidden = V.update === 'system';
-arrive($$('.top, h2, .group').slice(0, 8));
+panes($('#tabs'), $$('.pane'));
+arrive($$('.top, .tabs, .pane.on > *'));
 $('#version').textContent = `Version ${V.version || ''}${V.commit ? ' (' + V.commit + ')' : ''}`;
 </script>
 </body>

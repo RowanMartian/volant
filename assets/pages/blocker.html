@@ -18,16 +18,9 @@ h1{font-size:24px;font-weight:700;letter-spacing:-.02em}
 .status .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
 .status.off .dot{background:var(--text3)}
 .status.busy .dot{background:var(--accent)}
-.tabs{display:flex;gap:2px;background:var(--fill);border-radius:10px;padding:3px;margin-bottom:18px}
-.tabs button{flex:1;height:30px;border-radius:8px;color:var(--text2);font-weight:550}
-.tabs button:hover{color:var(--text)}
-.tabs button.on{background:var(--bg);color:var(--text)}
-@media (prefers-color-scheme: dark){.tabs button.on{background:var(--fill-hover)}}
-.pane{display:none}
-.pane.on{display:block}
 h2{font-size:12px;font-weight:600;color:var(--text3);margin:22px 0 8px 14px}
 h2:first-child{margin-top:0}
-.group{background:var(--fill-soft);border-radius:var(--r-lg);padding:4px}
+.group{--over:var(--fill);background:var(--fill-soft);border-radius:var(--r-lg);padding:4px}
 .row{display:flex;align-items:center;gap:14px;padding:12px 14px;min-height:52px;border-radius:var(--r-md)}
 .row + .row{margin-top:2px}
 .row .tx{flex:1;min-width:0}
@@ -37,10 +30,10 @@ h2:first-child{margin-top:0}
 .row.list b{font-weight:500}
 .check{width:20px;height:20px;border-radius:6px;background:var(--fill-hover);flex:none;display:grid;place-items:center;color:#fff}
 .check.on{background:var(--accent)}
-.check svg{width:12px;height:12px;opacity:0}
-.check.on svg{opacity:1}
+.check{transition:background .2s}
+.check svg{width:12px;height:12px;transform:scale(0);transition:transform .36s cubic-bezier(.3,2,.5,1)}
+.check.on svg{transform:none}
 .row.list{cursor:default}
-.row.list:hover{background:var(--fill)}
 .tag{font-size:10.5px;font-weight:600;color:var(--text3);margin-left:6px}
 .bar{display:flex;gap:8px;align-items:center;margin-top:14px}
 .bar .muted{flex:1;font-size:12px}
@@ -63,6 +56,7 @@ textarea:focus{background:var(--fill)}
     { id: 'ublock-annoyances', title: 'uBlock filters – Annoyances', group: 'Annoyances', on: false, downloaded: false, default: false }],
   cosmetic: true, fonts: false, noscript: false, pings: true, webrtc: false, myFilters: 'example.com##.promo\n', trusted: 'news.example\n' };</script>
 <script src="volant://app/volant.js"></script>
+<script src="volant://app/water.js"></script>
 
 <div class="wrap">
   <div class="head">
@@ -73,13 +67,13 @@ textarea:focus{background:var(--fill)}
   <div class="status" id="status"><span class="dot"></span><span id="status-text"></span></div>
 
   <div class="tabs" id="tabs">
-    <button data-pane="settings" class="on">Settings</button>
+    <button data-pane="settings">Settings</button>
     <button data-pane="lists">Filter lists</button>
     <button data-pane="mine">My filters</button>
     <button data-pane="trusted">Trusted sites</button>
   </div>
 
-  <section class="pane on" id="settings">
+  <section class="pane" id="settings">
     <div class="group">
       <div class="row"><div class="tx"><b>Hide page elements</b><small>Cosmetic filtering: removes the empty boxes and banners ads leave behind</small></div><label class="switch"><input type="checkbox" data-key="ublock_cosmetic" data-v="cosmetic"><i></i></label></div>
       <div class="row"><div class="tx"><b>Disable hyperlink auditing</b><small>Stops links from reporting your clicks with &lt;a ping&gt;</small></div><label class="switch"><input type="checkbox" data-key="ublock_pings" data-v="pings"><i></i></label></div>
@@ -90,7 +84,7 @@ textarea:focus{background:var(--fill)}
     <h2>ON A PAGE</h2>
     <div class="group">
       <div class="row"><div class="tx"><b>Turn blocking off for a site</b><small>Click the shield in the address bar. The site is added to Trusted sites</small></div></div>
-      <div class="row"><div class="tx"><b>Block an element</b><small>View → Block Element… (⌥⌘B), then click the part of the page to remove</small></div></div>
+      <div class="row"><div class="tx"><b>Hide part of a page</b><small>Right-click the shield, or View → Block Element… (⌥⌘B), then click the part of the page to remove</small></div></div>
     </div>
   </section>
 
@@ -145,10 +139,7 @@ window.volantBlocker = showStatus;
 showStatus(st);
 $('#on').onchange = (e) => { volant.send('set', 'ublock=' + (e.target.checked ? 1 : 0)); showStatus({ on: e.target.checked, status: e.target.checked ? 'Starting…' : '' }); };
 
-$$('#tabs button').forEach((b) => b.onclick = () => {
-  $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
-  $$('.pane').forEach((p) => p.classList.toggle('on', p.id === b.dataset.pane));
-});
+panes($('#tabs'), $$('.pane'));
 
 $$('#settings input[data-key]').forEach((i) => {
   i.checked = !!V[i.dataset.v];
@@ -165,6 +156,10 @@ function renderLists() {
   $('#list-groups').innerHTML = groups.map(([g, ls]) => `<h2>${esc(g.toUpperCase())}</h2><div class="group">${ls.map((l) => `
     <div class="row list" data-id="${esc(l.id)}"><span class="check${chosen.has(l.id) ? ' on' : ''}">${CHECK}</span>
       <div class="tx"><b>${esc(l.title)}${l.default ? '<span class="tag">DEFAULT</span>' : ''}</b></div></div>`).join('')}</div>`).join('');
+  $$('.group', $('#list-groups')).forEach((g) => water(g, { round: 12, over: '.row', on: '.none' }));
+  countLists();
+}
+function countLists() {
   const changed = chosen.size !== initial.size || [...chosen].some((id) => !initial.has(id));
   $('#apply-lists').hidden = !changed;
   $('#list-note').textContent = `${chosen.size} of ${lists.length} lists on`;
@@ -174,7 +169,8 @@ $('#list-groups').addEventListener('click', (e) => {
   if (!row) return;
   const id = row.dataset.id;
   if (chosen.has(id)) chosen.delete(id); else chosen.add(id);
-  renderLists();
+  $('.check', row).classList.toggle('on', chosen.has(id));
+  countLists();
 });
 $('#apply-lists').onclick = () => {
   volant.send('ublockLists', [...chosen].join(','));
