@@ -5,10 +5,11 @@ ip link set lo up; i=$(ls /sys/class/net | grep -v lo | head -1); ip addr add 10
 mkdir -p /tmp/.X11-unix; dbus-uuidgen > /etc/machine-id
 {
 echo "kernel $(uname -r), pages of $(getconf PAGESIZE) bytes"
-for t in /v/tests/*; do echo "== $t"; timeout 600 $t 2>&1 | grep -E "test result|FAILED|panicked"; done
+part=$(sed "s/.*part=//;s/ .*//" /proc/cmdline)
+[ $part != units ] || for t in /v/tests/*; do echo "== $t"; timeout 600 $t 2>&1 | grep -E "test result|FAILED|panicked"; done
 export VOLANT_SMOKE_DIR=/out
-echo "== canard"; VOLANT_DATA_DIR=/tmp/c timeout 500 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- sh -c 'echo | gnome-keyring-daemon --unlock --components=secrets; /v/volant --canard-selftest' > /out/canard-log.txt 2>&1; echo "exit $?"; cat /out/canard.txt
-echo "== smoke"; VOLANT_DATA_DIR=/tmp/a timeout 700 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- /v/volant --smoke-test > /out/log.txt 2>&1; echo "exit $?"; cat /out/report.txt
+if [ $part = canard ]; then VOLANT_DATA_DIR=/tmp/c timeout 500 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- sh -c 'echo | gnome-keyring-daemon --unlock --components=secrets; /v/volant --canard-selftest' > /out/canard-log.txt 2>&1; echo "exit $?"; cat /out/canard.txt; fi
+if [ $part = smoke ]; then VOLANT_DATA_DIR=/tmp/a timeout 700 xvfb-run -a -s "-screen 0 1360x900x24" dbus-run-session -- /v/volant --smoke-test > /out/log.txt 2>&1; echo "exit $?"; cat /out/report.txt; fi
 echo "== done"
 } 2>&1 | tee /out/all.txt
 sync; mount -o remount,ro /; echo o > /proc/sysrq-trigger; sleep 20
