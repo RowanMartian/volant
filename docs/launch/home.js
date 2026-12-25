@@ -21,7 +21,7 @@
 
   // ---- the right download first
   const nav = navigator, linux = /Linux|X11/.test(nav.userAgent) && !/Android/.test(nav.userAgent);
-  if (linux) for (const a of $$('[data-get]')) { a.href = $('#get a[href$=".gz"]').href; $('span', a).textContent = 'Download for Linux'; }
+  if (linux) for (const a of $$('[data-get]')) { a.href = 'download.html#linux'; $('span', a).textContent = 'Download for Linux'; }
 
   // ---- one clock for every scene that's on the screen
   const running = new Set(); let ticking = 0, last = 0;

@@ -9,7 +9,7 @@ nav: download
   <p class="lead">Free and open source. 4.8 MB, for macOS 12 Monterey or later, on Apple Silicon and Intel Macs. Now on Linux too.</p>
   <div class="ctas">
     <a class="btn primary" href="{{dmg}}">{{icon:download}}Download for Mac</a>
-    <a class="btn" href="{{linux}}">{{icon:download}}Download for Linux</a>
+    <a class="btn" href="#linux">{{icon:download}}Download for Linux</a>
     <a class="btn" href="{{repo}}/releases/tag/latest">Release notes</a>
   </div>
   <p class="fine" style="margin-top:16px">Every download is built by GitHub from the public source, after it passes its tests.</p>
@@ -35,11 +35,30 @@ nav: download
 
 <section id="linux"><div class="wrap">
   <div class="kicker">On Linux</div>
-  <h2>Unpack, install, open.</h2>
-  <p class="lead">A GNOME app, made of GTK and libadwaita. It needs WebKitGTK 6.0 and libadwaita 1.5, which Debian 13, Ubuntu 24.04, Fedora, Arch and anything newer have, on an x86-64 computer. The installer tells you if they're missing.</p>
-<pre><code>tar xf Volant-linux-x86_64.tar.gz
-./Volant-linux-x86_64/install.sh</code></pre>
-  <p class="note">It installs for you alone, in <code>~/.local</code>, without a password. To update, install a newer download the same way. To take it away, run <code>install.sh --remove</code>.</p>
+  <h2>One line, in a terminal.</h2>
+  <p class="lead">A GNOME app, made of GTK and libadwaita, for Intel, AMD and ARM computers. That includes Apple Silicon Macs running Asahi Linux.</p>
+<pre><code>curl -fsSL https://rowanmartian.github.io/volant/update.sh | sh</code></pre>
+  <p class="note">It picks the build for your processor, checks that it arrived whole and installs it for you alone, in <code>~/.local</code>, without a password. It's <a href="{{repo}}/blob/main/linux/update.sh">short, if you'd like to read it first</a>. Volant needs WebKitGTK 6.0 and libadwaita 1.5, which Debian 13, Ubuntu 24.04, Fedora, Arch and anything newer have; you're told if they're missing.</p>
+  <div class="ctas" style="margin-top:24px">
+    <a class="btn" href="{{linux}}">{{icon:download}}Intel and AMD (x86-64)</a>
+    <a class="btn" href="{{linux-arm}}">{{icon:download}}ARM (Asahi, aarch64)</a>
+  </div>
+  <p class="note">Rather do it by hand? Unpack a download and run the <code>install.sh</code> in it.</p>
+  <div class="split even" style="margin-top:32px">
+    <div class="card grey">
+      <h3><i>{{icon:update}}</i>Update on Linux</h3>
+      <p>Gets the newest build if you don't have it. Your tabs, settings and everything else stay as they are.</p>
+<pre><code>volant-update</code></pre>
+    </div>
+    <div class="card grey">
+      <h3><i>{{icon:box}}</i>Uninstall on Linux</h3>
+      <p>Takes Volant away, and asks whether your data should go too. If you say nothing, it's kept.</p>
+<pre><code>volant-uninstall</code></pre>
+    </div>
+  </div>
+  <p class="note">"Command not found"? Then your system doesn't look in <code>~/.local/bin</code>: put that in front, as in <code>~/.local/bin/volant-update</code>.</p>
+  <p class="note">Installed Volant before December 25, 2026? You don't have these two yet: run the line at the top once to update and get them. To remove an older Volant:</p>
+<pre><code>curl -fsSL https://rowanmartian.github.io/volant/uninstall.sh | sh</code></pre>
 </div></section>
 
 <section id="updates"><div class="wrap">

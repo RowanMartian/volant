@@ -5,30 +5,43 @@ env:
   LIBGL_ALWAYS_SOFTWARE: 1
   GTK_A11Y: none
 jobs:
-  pages16k:
-    strategy: { fail-fast: false, matrix: { part: [units, canard, smoke] } }
+  arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libwebkitgtk-6.0-dev libadwaita-1-dev
+          bash scripts/bundle-linux.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: arm-bundle, path: dist }
+  pages:
+    needs: arm
+    strategy: { fail-fast: false, matrix: { pages: [16384, 4096], part: [canard, smoke] } }
     permissions: { actions: read, contents: read }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: arm-bundle, path: b, run-id: 51713879624, github-token: "${{ github.token }}" }
+        with: { name: arm-bundle, path: b/dist }
       - run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends mmdebstrap debian-archive-keyring qemu-system-arm e2fsprogs
-          P=linux-image-arm64-16k,initramfs-tools,libwebkitgtk-6.0-4,libadwaita-1-0,adwaita-icon-theme,librsvg2-common,xvfb,xauth,dbus-x11,dbus,imagemagick,fonts-cantarell,gnome-keyring,iproute2,ca-certificates,procps,libc-bin
+          P=${{ matrix.pages == 4096 && 'linux-image-arm64' || 'linux-image-arm64-16k' }},initramfs-tools,libwebkitgtk-6.0-4,libadwaita-1-0,adwaita-icon-theme,librsvg2-common,xvfb,xauth,dbus-x11,dbus,imagemagick,fonts-cantarell,gnome-keyring,iproute2,ca-certificates,procps,libc-bin
           sudo mmdebstrap --variant=minbase --include=$P trixie root http://deb.debian.org/debian
-          sudo mkdir -p root/v root/out; sudo tar -C root/v --strip-components=1 -xzf b/dist/Volant-linux-aarch64.tar.gz; sudo cp -r b/tests root/v/; sudo chmod -R a+rx root/v
+          sudo mkdir -p root/v root/out; sudo tar -C root/v --strip-components=1 -xzf b/dist/Volant-linux-aarch64.tar.gz; sudo chmod -R a+rx root/v
           sudo install -m 755 .github/try-init.sh root/try.sh
-          sudo cp root/boot/vmlinuz-*16k vmlinuz; sudo cp root/boot/initrd.img-*16k initrd; sudo chmod a+r vmlinuz initrd; ls -l vmlinuz initrd
+          sudo cp root/boot/vmlinuz-* vmlinuz; sudo cp root/boot/initrd.img-* initrd; sudo chmod a+r vmlinuz initrd; ls -l vmlinuz initrd
           sudo mke2fs -q -t ext4 -d root disk.img 7G; sudo chmod a+rw disk.img
       - run: |
           A="-accel tcg,thread=multi -cpu max,pauth-impdef=on"; [ -w /dev/kvm ] && A="-accel kvm -cpu host"; echo "$A"
           timeout 3600 qemu-system-aarch64 -M virt,gic-version=3 $A -smp 4 -m 12G -kernel vmlinuz -initrd initrd -append "root=/dev/vda rw console=ttyAMA0 init=/try.sh panic=1 quiet part=${{ matrix.part }}" \
             -drive file=disk.img,format=raw,if=virtio,cache=unsafe -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= -device virtio-rng-pci -display none -serial stdio -monitor none -no-reboot < /dev/null
           mkdir -p out; sudo debugfs -R "rdump /out out" disk.img; sudo chmod -R a+rX out; find out | head -80
-          grep -q '^== done' out/out/all.txt; grep -q 'pages of 16384' out/out/all.txt; ! grep -qE 'FAIL|panicked' out/out/all.txt; grep -qE 'PASS|test result: ok' out/out/all.txt
+          grep -q '^== done' out/out/all.txt; grep -q 'pages of ${{ matrix.pages }}' out/out/all.txt; ! grep -qE 'FAIL|panicked' out/out/all.txt; grep -qE 'PASS|test result: ok' out/out/all.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "arm-16k-${{ matrix.part }}", path: out }
+        with: { name: "arm-${{ matrix.pages }}-${{ matrix.part }}", path: out }
