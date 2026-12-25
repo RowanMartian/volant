@@ -162,10 +162,10 @@ module.exports = function film(images, Path2D) {
     fill(C.paper);
     chapter(t, 12, 'to ship.', C.ink, C.blue);
     if (t < 13.6) return;
-    // Areas to scale: 756, 530, 29 and 6 MB.
+    // Areas to scale: 756, 530, 29 and 7 MB.
     const k = 30, side = (mb) => Math.sqrt(mb) * k; // Chrome's side: 825
     const base = 960, xs = { chrome: 150, firefox: 1010, safari: 1735, volant: 1735 };
-    const zoom = 0.13 * at(t, 18.5, 20.6, 'soft') + 0.87 * at(t, 20.2, 22.0, 'io'), v = side(6), vx = 1735 + v / 2, vy = 470 + v / 2;
+    const zoom = 0.13 * at(t, 18.5, 20.6, 'soft') + 0.87 * at(t, 20.2, 22.0, 'io'), v = side(7), vx = 1735 + v / 2, vy = 470 + v / 2;
     const s = Math.exp(lerp(0, Math.log(30), zoom));
     ctx.save();
     ctx.translate(lerp(0, W / 2 - vx * 1, zoom), lerp(0, H / 2 - vy, zoom)); ctx.translate(vx, vy); ctx.scale(s, s); ctx.translate(-vx, -vy);
@@ -189,7 +189,7 @@ module.exports = function film(images, Path2D) {
     if (t > 18) {
       const p = at(t, 18, 18.35, 'back'), a = v * p;
       round(1735 + (v - a) / 2, 470 + (v - a) / 2, a, a, 10 * p, C.blue);
-      ctx.save(); ctx.globalAlpha = at(t, 18.3, 18.8) * (1 - at(t, 20.2, 20.6)); set('Bold', 34, -0.02); ctx.textAlign = 'left'; ctx.fillStyle = C.blue; ctx.fillText('Volant', 1735, 440); ctx.textAlign = 'left'; ctx.fillText('6 MB', 1735 + v + 16, 470 + v / 2 + 12); ctx.restore();
+      ctx.save(); ctx.globalAlpha = at(t, 18.3, 18.8) * (1 - at(t, 20.2, 20.6)); set('Bold', 34, -0.02); ctx.textAlign = 'left'; ctx.fillStyle = C.blue; ctx.fillText('Volant', 1735, 440); ctx.textAlign = 'left'; ctx.fillText('7 MB', 1735 + v + 16, 470 + v / 2 + 12); ctx.restore();
     }
     ctx.restore();
     note(t, 'Apps on disk, drawn to scale.', { x: 150, y: 1034, size: 28, align: 'left', colour: C.mute, from: 14.6, to: 18.3 });

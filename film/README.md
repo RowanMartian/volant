@@ -29,7 +29,7 @@ alone and in WebKitGTK with Canard. If they change, change them here, in `film.j
 
 | | Volant | Chrome | Firefox | Safari |
 | --- | --- | --- | --- | --- |
-| App on disk | 6 MB | 756 MB | 530 MB | 29 MB |
+| App on disk | 7 MB | 756 MB | 530 MB | 29 MB |
 | Launch to window, median of the eight builds since December 24 | 0.33 s | 0.87 s | 1.81 s | 2.66 s |
 
 - Eight news and technology front pages: 1,842 requests with the engine alone, 990 with Canard.

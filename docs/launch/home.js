@@ -92,7 +92,7 @@
   };
 
   scenes.weight = (ctx, s) => {
-    const sizes = [['Chrome', 756, '#d5d7de'], ['Firefox', 530, '#d5d7de'], ['Safari', 29, '#b7bac5'], ['Volant', 6, BLUE]], el = s.canvas.parentElement, under = $('.under', el);
+    const sizes = [['Chrome', 756, '#d5d7de'], ['Firefox', 530, '#d5d7de'], ['Safari', 29, '#b7bac5'], ['Volant', 7, BLUE]], el = s.canvas.parentElement, under = $('.under', el);
     const text = (t, x, y, px, wide, weight, colour, align = 'left') => { ctx.font = `${weight} ${px}px "Mona Sans"`; ctx.fontStretch = wide ? 'expanded' : 'normal'; ctx.letterSpacing = `${-px * 0.03}px`; ctx.textAlign = align; ctx.fillStyle = colour; ctx.fillText(t, x, y); };
     const draw = (p) => {
       const inset = parseFloat(getComputedStyle(el).getPropertyValue('padding-left')) || Math.max(18, Math.min(88, s.w * 0.05)), wide = s.w - 2 * inset, gap = Math.max(10, s.w * 0.018), side0 = s.w > s.h, low = s.h * (side0 ? 0.93 : 0.66);
