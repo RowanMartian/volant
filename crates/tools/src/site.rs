@@ -3,7 +3,7 @@
 //!
 //! A page starts with a comment of `key: value` lines (title, description,
 //! nav, and `launch: yes` for the page built of scenes), then its body. `{{icon:name}}` inserts one of the icons below,
-//! `{{dmg}}` and `{{linux}}` the download links and `{{repo}}` the repository. Anything
+//! `{{dmg}}`, `{{linux}}` and `{{linux-arm}}` the download links and `{{repo}}` the repository. Anything
 //! after `<!-- scripts -->` goes after the footer.
 
 use std::path::Path;
@@ -11,6 +11,7 @@ use std::path::Path;
 const SITE: &str = "https://rowanmartian.github.io/volant/";
 pub const DMG: &str = "https://github.com/RowanMartian/volant/releases/download/latest/Volant.dmg";
 pub const LINUX: &str = "https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-x86_64.tar.gz";
+pub const LINUX_ARM: &str = "https://github.com/RowanMartian/volant/releases/download/latest/Volant-linux-aarch64.tar.gz";
 pub const REPO: &str = "https://github.com/RowanMartian/volant";
 
 const NAV: &[(&str, &str, &str)] = &[
@@ -171,7 +172,7 @@ pub fn page(name: &str, text: &str) -> Result<String, String> {
     }
     let title = title.ok_or_else(|| format!("{name}: no title"))?;
     let description = description.ok_or_else(|| format!("{name}: no description"))?;
-    let body = icons(body).map_err(|e| format!("{name}: {e}"))?.replace("{{dmg}}", DMG).replace("{{linux}}", LINUX).replace("{{repo}}", REPO);
+    let body = icons(body).map_err(|e| format!("{name}: {e}"))?.replace("{{dmg}}", DMG).replace("{{linux}}", LINUX).replace("{{linux-arm}}", LINUX_ARM).replace("{{repo}}", REPO);
     let canonical = if name == "index.html" { "" } else { name };
     let head = HEAD.replace("{title}", title).replace("{description}", description).replace("{site}", SITE).replace("{canonical}", canonical).replace("{style}", style);
     let (body, scripts) = match body.split_once("<!-- scripts -->") {
@@ -207,6 +208,10 @@ pub fn build(root: &Path) -> Result<Vec<String>, String> {
         std::fs::write(out.join(name), page(name, &text)?).map_err(|e| format!("{name}: {e}"))?;
     }
     std::fs::write(out.join(".nojekyll"), "").map_err(|e| e.to_string())?;
+    // The scripts people run straight from here.
+    for name in ["update.sh", "uninstall.sh"] {
+        std::fs::copy(root.join("linux").join(name), out.join(name)).map_err(|e| format!("{name}: {e}"))?;
+    }
     Ok(names)
 }
 

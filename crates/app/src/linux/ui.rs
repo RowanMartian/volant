@@ -37,6 +37,8 @@ pub struct Ui {
     split: P,
     /// The bar across the top while the sidebar is hidden.
     strip: P,
+    /// Its button that brings the sidebar back.
+    unhide: P,
     /// The window's buttons in the sidebar. (In a narrow window the strip has them.)
     controls: [P; 2],
     /// The page's place, with the find bar and questions over it.
@@ -309,7 +311,9 @@ impl Ui {
             let main = adw_toolbar_view_new();
             adw_overlay_split_view_set_content(split, main);
             let strip = adw_header_bar_new();
-            adw_header_bar_pack_start(strip, hook(icon_button(icon("sidebar-show", 16), "Show Sidebar (Ctrl+S)"), actions::toggle_sidebar));
+            let unhide = hook(icon_button(icon("sidebar-show", 16), "Show Sidebar (Ctrl+S)"), actions::toggle_sidebar);
+            on_press(unhide, 3, |b, _, _| settings_menu(b));
+            adw_header_bar_pack_start(strip, unhide);
             show(strip, false);
             adw_toolbar_view_add_top_bar(main, strip);
 
@@ -357,6 +361,7 @@ impl Ui {
                 root,
                 split,
                 strip,
+                unhide,
                 controls,
                 stage,
                 stack,
@@ -701,11 +706,13 @@ pub fn new_tab_menu(b: &mut Browser) {
 
 /// Settings' menu (F10 too): the rest of what's Volant's own.
 pub fn settings_menu(b: &mut Browser) {
-    if !is_narrow(b) && !b.settings.sidebar {
-        actions::toggle_sidebar(b);
+    // From the strip, while the sidebar's away.
+    let at = if unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) != 0 } { b.ui.settings } else { b.ui.unhide };
+    if b.ui.page_full {
+        return;
     }
     gtk::menu(
-        b.ui.settings,
+        at,
         vec![
             vec![
                 gtk::keyed("Bookmarks", "<Control><Shift>o", |b| actions::open_or_switch(b, "volant://bookmarks")),

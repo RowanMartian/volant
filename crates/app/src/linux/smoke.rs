@@ -402,7 +402,12 @@ pub fn run() {
         })),
         (0.8, None, Box::new(|b| ROWS.with(|r| r.set(super::ui::rows_match(b))))),
         (1.0, None, Box::new(actions::toggle_sidebar)),
-        (1.2, Some("8-no-sidebar"), Box::new(actions::toggle_sidebar)),
+        (0.6, None, Box::new(|b| check("F10 is a key without a sidebar", super::keys::act(b, 0xffc7, 0)))),
+        (0.8, Some("8-no-sidebar"), Box::new(|_| {})),
+        (0.5, None, Box::new(|b| {
+            check("its menu comes from the strip, and the sidebar stays away", super::gtk::close_menu() && !b.settings.sidebar);
+            actions::toggle_sidebar(b);
+        })),
         (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
         (1.2, Some("8-narrow"), Box::new(actions::toggle_sidebar)),
         (1.0, Some("8-narrow-sidebar"), Box::new(|_| {})),
