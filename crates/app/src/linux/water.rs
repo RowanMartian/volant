@@ -319,10 +319,72 @@ pub struct Paper {
     pond: RefCell<Pond>,
     last: Cell<Option<Instant>>,
     quiet: Cell<u8>,
-    /// The same, once it has.
-    out: Cell<Option<(f64, f64, bool)>>,
-    /// It's on its way back there.
-    leaving: Cell<bool>,
+    /// Where it came out: how far to the right, and whether it's at the foot.
+    out: Cell<(f64, bool)>,
+    /// A menu's: what it looked like last, for when it goes.
+    kept: RefCell<Option<Node>>,
+    /// Its popover, and where that was over the window's surface. (It says
+    /// nothing of that any more when it has gone.)
+    pop: Cell<P>,
+    was: Cell<[f64; 2]>,
+    /// Its picture, lying under it while it's still: there's nothing to wait for when it goes.
+    lies: Cell<P>,
+}
+
+/// Something drawn.
+struct Node(P);
+
+impl std::ops::Drop for Node {
+    fn drop(&mut self) {
+        unsafe { gsk_render_node_unref(self.0) };
+    }
+}
+
+/// A menu that has gone, drawing back into what it came out of. It's only a
+/// picture of it: nothing waits for it, and nothing can be pressed on it.
+/// Until the menu goes it lies right under that, unseen.
+struct Sinking {
+    node: RefCell<Node>,
+    /// Where it was, over the window, and what it goes to there.
+    at: [f32; 2],
+    to: [f32; 2],
+    since: Cell<Option<Instant>>,
+}
+
+/// How long that takes.
+const SINKS: f64 = 0.15;
+const SINKING: &std::ffi::CStr = c"volant-sinking";
+
+thread_local!(static STAGE: Cell<P> = const { Cell::new(NULL) });
+
+/// What's over everything in the window: menus sink there.
+pub fn set_stage(overlay: P) {
+    STAGE.with(|s| s.set(overlay));
+}
+
+/// Takes a picture of a menu away, once GTK's done with what it's at.
+fn off_stage(w: P) {
+    let w = w as usize;
+    super::later(move || unsafe { gtk_overlay_remove_overlay(STAGE.with(|s| s.get()), w as P) });
+}
+
+impl Sinking {
+    fn of<'a>(w: P) -> Option<&'a Self> {
+        unsafe { (g_object_get_data(w, SINKING.as_ptr()) as *const Self).as_ref() }
+    }
+
+    fn draw(&self, snapshot: P) {
+        let p = self.since.get().map_or(0.0, |s| (s.elapsed().as_secs_f64() / SINKS).min(1.0));
+        let k = p * p * (3.0 - 2.0 * p);
+        unsafe {
+            gtk_snapshot_push_opacity(snapshot, 1.0 - k);
+            gtk_snapshot_translate(snapshot, &self.to);
+            gtk_snapshot_scale(snapshot, 1.0 - 0.07 * k as f32, 1.0 - 0.16 * k as f32);
+            gtk_snapshot_translate(snapshot, &[self.at[0] - self.to[0], self.at[1] - self.to[1]]);
+            gtk_snapshot_append_node(snapshot, self.node.borrow().0);
+            gtk_snapshot_pop(snapshot);
+        }
+    }
 }
 
 const PAPER: &std::ffi::CStr = c"volant-paper";
@@ -336,7 +398,7 @@ impl Paper {
         unsafe {
             let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
             class(root, "bank");
-            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::new(None), leaving: Cell::new(false) });
+            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::default(), kept: RefCell::default(), pop: Cell::new(NULL), was: Cell::default(), lies: Cell::new(NULL) });
             g_object_set_data_full(root, PAPER.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
             me
         }
@@ -372,6 +434,7 @@ impl Paper {
 
     fn stir(&self) {
         self.quiet.set(0);
+        self.lift();
         if self.last.get().is_none() {
             self.last.set(Some(Instant::now()));
             unsafe { gtk_widget_add_tick_callback(self.root, flowed, NULL, None) };
@@ -381,24 +444,87 @@ impl Paper {
     /// It comes out of a place `w` wide at its edge: 0 is on the left, 0.5 in the middle and 1 on the right.
     pub fn pour(&self, side: f64, w: f64, up: bool) {
         self.from.set(Some((side, w, up)));
-        self.out.set(self.from.get());
-        self.leaving.set(false);
+        self.out.set((side, up));
         self.stir();
     }
 
-    /// The paper that's `w`, if that's one, draws back some of the way to where it
-    /// came out. Says how long to give it.
-    pub fn draw_back(w: P) -> f64 {
-        let Some(p) = Self::of(w).filter(|p| !is_calm() && p.from.get().is_none() && p.out.get().is_some()) else { return 0.0 };
-        p.leaving.set(true);
-        p.stir();
-        0.12
+    /// It's in the popover `pop`: when that goes, it's seen drawing back.
+    pub fn sinks(&self, pop: P) {
+        unsafe extern "C" fn closed(pop: P, paper: P) {
+            if let Some(p) = Paper::of(paper) {
+                p.sink(pop);
+            }
+        }
+        self.pop.set(pop);
+        on(pop, "closed", closed as *const (), self.root as u64);
     }
 
-    /// Where it comes out, on the way to `to`.
-    fn mouth(to: Place, (side, w, up): (f64, f64, bool)) -> Place {
-        let x = to.x + ((to.w - w) * side).max(0.0);
-        Place::new(x, if up { to.y + to.h - 12.0 } else { to.y }, w.min(to.w), 12.0)
+    /// It's gone.
+    fn sink(&self, pop: P) {
+        unsafe extern "C" fn frame(w: P, _: P, _: P) -> c_int {
+            let on = Sinking::of(w).and_then(|s| s.since.get()).is_some_and(|s| s.elapsed().as_secs_f64() < SINKS);
+            if on {
+                gtk_widget_queue_draw(w);
+            } else {
+                off_stage(w);
+            }
+            on as c_int
+        }
+        if is_calm() {
+            return self.lift();
+        }
+        if self.lies.get().is_null() {
+            self.lay(pop);
+        }
+        let w = self.lies.replace(NULL);
+        if let Some(s) = Sinking::of(w) {
+            if let Some(node) = self.kept.take() {
+                s.node.replace(node);
+            }
+            s.since.set(Some(Instant::now()));
+            unsafe { gtk_widget_add_tick_callback(w, frame, NULL, None) };
+        }
+    }
+
+    /// Takes away the picture that lies under it, as it's on the move.
+    fn lift(&self) {
+        let w = self.lies.replace(NULL);
+        if !w.is_null() {
+            off_stage(w);
+        }
+    }
+
+    /// Lays its picture under it.
+    fn lay(&self, pop: P) {
+        unsafe extern "C" fn gone(s: P) {
+            drop(Box::from_raw(s as *mut Sinking));
+        }
+        let stage = STAGE.with(|s| s.get());
+        if stage.is_null() || !self.lies.get().is_null() {
+            return;
+        }
+        let Some(node) = self.kept.take() else { return };
+        unsafe {
+            // Where this is on the popover, and the stage on the window.
+            let window = gtk_widget_get_ancestor(stage, gtk_window_get_type());
+            let (mut a, mut b) = (0.0, 0.0);
+            let (mut mine, mut under) = ([0f32; 4], [0f32; 4]);
+            if window.is_null() || gtk_widget_compute_bounds(self.root, pop, &mut mine) == 0 || gtk_widget_compute_bounds(stage, window, &mut under) == 0 {
+                return;
+            }
+            gtk_native_get_surface_transform(window, &mut a, &mut b);
+            let was = self.was.get();
+            // (What it draws starts within the room round it.)
+            let x = (was[0] - a + BANK) as f32 + mine[0] - under[0];
+            let y = (was[1] - b + BANK) as f32 + mine[1] - under[1];
+            let (p, (side, up)) = (self.pond.borrow().at(), self.out.get());
+            let to = [x + (p.x + p.w * side) as f32, y + (p.y + if up { p.h } else { 0.0 }) as f32];
+            let w = g_object_new(pool_type(), NONE);
+            gtk_widget_set_can_target(w, 0);
+            g_object_set_data_full(w, SINKING.as_ptr(), Box::into_raw(Box::new(Sinking { node: RefCell::new(node), at: [x, y], to, since: Cell::new(None) })) as P, Some(gone));
+            gtk_overlay_add_overlay(stage, w);
+            self.lies.set(w);
+        }
     }
 
     /// Whether that's on it (from the corner of [`Paper::root`]).
@@ -412,25 +538,25 @@ impl Paper {
         let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         let mut p = self.pond.borrow_mut();
         if let Some(to) = self.target().filter(|t| t.h > 24.0) {
-            if let Some(from) = self.from.take() {
-                p.put(Self::mouth(to, from));
+            if let Some((side, w, up)) = self.from.take() {
+                let x = to.x + ((to.w - w) * side).max(0.0);
+                p.put(Place::new(x, if up { to.y + to.h - 12.0 } else { to.y }, w.min(to.w), 12.0));
             }
-            p.flow(match self.out.get().filter(|_| self.leaving.get()) {
-                Some(out) => {
-                    let (m, part) = (Self::mouth(to, out), |a: f64, b: f64| a + (b - a) * 0.4);
-                    Place::new(part(to.x, m.x), part(to.y, m.y), part(to.w, m.w), part(to.h, m.h))
-                }
-                None => to,
-            });
+            p.flow(to);
         }
         if !LIVELY.with(|l| l.get()) {
             p.settle();
         }
         self.quiet.set(if p.step(dt) || self.from.get().is_some() { 0 } else { self.quiet.get() + 1 });
+        drop(p);
         unsafe { gtk_widget_queue_draw(self.root) };
         let more = self.quiet.get() < 4 && unsafe { gtk_widget_get_mapped(self.root) } != 0;
         if !more {
             self.last.set(None);
+            let pop = self.pop.get();
+            if !pop.is_null() && !is_calm() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
+                self.lay(pop);
+            }
         }
         more
     }
@@ -825,16 +951,34 @@ fn pool_type() -> usize {
         if let Some(p) = Pool::of(w) {
             p.draw(snapshot);
         }
+        if let Some(s) = Sinking::of(w) {
+            s.draw(snapshot);
+        }
         let paper = Paper::of(w);
-        if let Some(p) = &paper {
-            p.draw(snapshot);
-        }
         // What's in it, on top.
-        if let Some(f) = BOX_DRAWS.with(|d| d.get()) {
-            f(w, snapshot);
-        }
-        if paper.is_some() {
-            gtk_snapshot_pop(snapshot);
+        let within = |to: P| {
+            if let Some(f) = BOX_DRAWS.with(|d| d.get()) {
+                f(w, to);
+            }
+        };
+        let Some(p) = &paper else { return within(snapshot) };
+        let pop = p.pop.get();
+        let to = if !pop.is_null() { gtk_snapshot_new() } else { snapshot };
+        p.draw(to);
+        within(to);
+        gtk_snapshot_pop(to);
+        if !pop.is_null() {
+            let popup = gtk_native_get_surface(pop);
+            if !popup.is_null() {
+                let (mut x, mut y) = (0.0, 0.0);
+                gtk_native_get_surface_transform(pop, &mut x, &mut y);
+                p.was.set([x + gdk_popup_get_position_x(popup) as f64, y + gdk_popup_get_position_y(popup) as f64]);
+            }
+            let node = gtk_snapshot_free_to_node(to);
+            if !node.is_null() {
+                gtk_snapshot_append_node(snapshot, node);
+                p.kept.replace(Some(Node(node)));
+            }
         }
     }
     thread_local!(static KIND: usize = kind(unsafe { gtk_box_get_type() }, c"VolantPool", init));

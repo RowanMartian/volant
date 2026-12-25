@@ -240,11 +240,6 @@ extern "C" {
     pub fn gtk_popover_set_child(p: P, child: P);
     pub fn gtk_popover_popup(p: P);
     pub fn gtk_popover_popdown(p: P);
-    pub fn gtk_popover_set_autohide(p: P, on: c_int);
-    pub fn gtk_popover_get_child(p: P) -> P;
-    pub fn gtk_native_get_surface(w: P) -> P;
-    pub fn gdk_event_get_surface(e: P) -> P;
-    pub fn gtk_widget_child_focus(w: P, way: c_int) -> c_int;
     pub fn gtk_popover_set_has_arrow(p: P, on: c_int);
     pub fn gtk_popover_set_pointing_to(p: P, at: *const [c_int; 4]);
     pub fn gtk_popover_set_offset(p: P, x: c_int, y: c_int);
@@ -298,7 +293,7 @@ extern "C" {
     pub fn gtk_widget_is_ancestor(w: P, ancestor: P) -> c_int;
     pub fn gtk_widget_get_ancestor(w: P, kind: usize) -> P;
     pub fn gtk_window_get_type() -> usize;
-    pub fn gtk_window_set_focus(w: P, focus: P);
+
     pub fn gtk_widget_queue_draw(w: P);
     pub fn gtk_widget_add_controller(w: P, c: P);
     pub fn gtk_widget_get_clipboard(w: P) -> P;
@@ -394,6 +389,18 @@ extern "C" {
     pub fn gtk_snapshot_append_color(s: P, color: *const Color, at: *const [f32; 4]);
     pub fn gtk_snapshot_push_rounded_clip(s: P, shape: *const RoundedRect);
     pub fn gtk_snapshot_pop(s: P);
+    pub fn gtk_snapshot_new() -> P;
+    pub fn gtk_snapshot_free_to_node(s: P) -> P;
+    pub fn gtk_snapshot_append_node(s: P, node: P);
+    pub fn gtk_snapshot_push_opacity(s: P, seen: f64);
+    pub fn gtk_snapshot_translate(s: P, by: *const [f32; 2]);
+    pub fn gtk_snapshot_scale(s: P, x: f32, y: f32);
+    pub fn gsk_render_node_unref(node: P);
+    pub fn gtk_native_get_surface(w: P) -> P;
+    pub fn gtk_native_get_surface_transform(w: P, x: *mut f64, y: *mut f64);
+    pub fn gdk_popup_get_position_x(popup: P) -> c_int;
+    pub fn gdk_popup_get_position_y(popup: P) -> c_int;
+    pub fn gtk_overlay_remove_overlay(o: P, w: P);
     pub fn gtk_box_get_type() -> usize;
     pub fn gtk_button_get_type() -> usize;
     pub fn gtk_box_set_homogeneous(b: P, on: c_int);

@@ -475,8 +475,14 @@ fn fluid() -> Vec<Step> {
         let (mut took, mut all) = (Vec::new(), true);
         for i in 0..9 {
             let from = std::time::Instant::now();
-            // (In turns: a press on what a menu came from is what closes it.)
-            menu(b, if i % 2 == 0 { Kind::Address } else { Kind::Settings });
+            // (Right here: asked for the usual way it waits until this is done.)
+            if i % 2 == 0 {
+                let by = b.ui.address.clone();
+                sheet::open(b, &by, |b| crate::shared::menus::address(b));
+            } else {
+                let by = b.ui.settings.hit.clone();
+                sheet::open(b, &by, |b| Some(crate::shared::menus::settings(b)));
+            }
             took.push(from.elapsed().as_secs_f64() * 1000.0);
             all &= sheet::close();
         }

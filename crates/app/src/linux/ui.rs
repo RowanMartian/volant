@@ -191,6 +191,7 @@ impl Ui {
             adw_application_window_set_content(window, toasts);
             let root = gtk_overlay_new();
             adw_toast_overlay_set_child(toasts, root);
+            super::water::set_stage(root);
             let split = adw_overlay_split_view_new();
             adw_overlay_split_view_set_min_sidebar_width(split, SIDEBAR_W);
             adw_overlay_split_view_set_max_sidebar_width(split, SIDEBAR_W);

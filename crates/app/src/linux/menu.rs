@@ -47,11 +47,7 @@ struct Open {
     going: Cell<bool>,
 }
 
-thread_local! {
-    static OPEN: RefCell<Option<Rc<Open>>> = const { RefCell::new(None) };
-    /// The sheets that are out, each over the one before, and what had the keyboard then.
-    static OUT: RefCell<Vec<(P, Option<Obj>)>> = const { RefCell::new(Vec::new()) };
-}
+thread_local!(static OPEN: RefCell<Option<Rc<Open>>> = const { RefCell::new(None) });
 
 fn now() -> Option<Rc<Open>> {
     OPEN.with(|o| o.borrow().clone())
@@ -65,94 +61,8 @@ pub fn list(b: &Browser, parent: P, all: Vec<Vec<Item>>) {
 /// Closes the menu that's open, and says whether there was one.
 pub fn close() -> bool {
     let Some(o) = now() else { return false };
-    leave(o.pop.get());
+    unsafe { gtk_popover_popdown(o.pop.get()) };
     true
-}
-
-/// A press anywhere but on a sheet that's out has it go, as does another window.
-/// (GTK would have it gone at once: here it draws back first.)
-pub fn install(b: &Browser) {
-    unsafe extern "C" fn pressed(g: P, _: c_int, _: c_double, _: c_double, _: P) {
-        let Some(pop) = OUT.with(|o| o.borrow().last().map(|o| o.0)) else { return };
-        let on = gdk_event_get_surface(gtk_event_controller_get_current_event(g));
-        if on != gtk_native_get_surface(pop) {
-            gtk_gesture_set_state(g, 1);
-            leave(pop);
-        }
-    }
-    unsafe {
-        let g = gtk_gesture_click_new();
-        gtk_gesture_single_set_button(g, 0);
-        gtk_event_controller_set_propagation_phase(g, 1);
-        on(g, "pressed", pressed as *const (), 0);
-        gtk_widget_add_controller(b.window, g);
-    }
-    gtk::when_changed(b.window, "is-active", |b| {
-        if unsafe { gtk_window_is_active(b.window) } == 0 {
-            later(leave_all);
-        }
-    });
-}
-
-/// Every sheet that's out goes.
-pub fn leave_all() {
-    let all: Vec<P> = OUT.with(|o| o.borrow().iter().map(|o| o.0).collect());
-    all.into_iter().rev().for_each(leave);
-}
-
-/// The sheet draws back into what it came out of, and is gone. The keyboard goes
-/// back to what had it right away.
-fn leave(pop: P) {
-    let Some((_, before)) = OUT.with(|o| {
-        let mut o = o.borrow_mut();
-        o.iter().position(|o| o.0 == pop).map(|i| o.remove(i))
-    }) else { return };
-    OPEN.with(|o| o.borrow_mut().take_if(|o| o.pop.get() == pop));
-    unsafe {
-        let window = gtk_widget_get_ancestor(pop, gtk_window_get_type());
-        let focus = if window.is_null() { NULL } else { gtk_window_get_focus(window) };
-        if !focus.is_null() && gtk_widget_is_ancestor(focus, pop) != 0 {
-            match before.filter(|w| gtk_widget_get_mapped(w.ptr()) != 0) {
-                Some(w) => { gtk_widget_grab_focus(w.ptr()); }
-                None => gtk_window_set_focus(window, NULL),
-            }
-        }
-        let secs = Paper::draw_back(gtk_popover_get_child(pop));
-        if secs == 0.0 {
-            return gtk_popover_popdown(pop);
-        }
-        gtk_widget_set_can_target(pop, 0);
-        set_class(pop, "going", true);
-        let pop = Obj::own(g_object_ref(pop));
-        after(secs, move || {
-            gtk_popover_popdown(pop.ptr());
-            set_class(pop.ptr(), "going", false);
-            gtk_widget_set_can_target(pop.ptr(), 1);
-        });
-    }
-}
-
-/// A key goes to the sheet that's out first. False if it's not for that.
-pub fn takes(key: u32, mods: u32) -> bool {
-    let Some(pop) = OUT.with(|o| o.borrow().last().map(|o| o.0)) else { return false };
-    let menu = now().is_some_and(|o| o.pop.get() == pop);
-    let held = mods & 12 != 0;
-    match key {
-        0xff09 if menu && !held => key_pressed(0xff54, false),
-        0xfe20 if menu && !held => key_pressed(0xff52, false),
-        _ if menu && key_pressed(key, held) => true,
-        0xff1b => {
-            leave(pop);
-            true
-        }
-        _ => {
-            if menu && held && !(0xffe1..=0xffee).contains(&key) {
-                // One of the window's own, and the menu's done.
-                leave(pop);
-            }
-            false
-        }
-    }
 }
 
 /// Where something is in the window, and whether that's at its foot.
@@ -172,32 +82,15 @@ pub fn dress(pop: P, w: P, under: P) -> Rc<Paper> {
         if !(*(paper as *const Paper)).has(x, y) {
             // (The paper's in the popover's contents.)
             let pop = gtk_widget_get_parent(gtk_widget_get_parent(gtk_event_controller_get_widget(g))) as usize;
-            later(move || leave(pop as P));
+            later(move || gtk_popover_popdown(pop as P));
         }
     }
     let paper = Paper::new();
     add(paper.root, &[w]);
     paper.under(under);
+    paper.sinks(pop);
     class(pop, "fluid");
     unsafe {
-        unsafe extern "C" fn out(pop: P, _: P) {
-            let window = gtk_widget_get_ancestor(pop, gtk_window_get_type());
-            let focus = if window.is_null() { NULL } else { gtk_window_get_focus(window) };
-            let before = (!focus.is_null() && gtk_widget_is_ancestor(focus, pop) == 0).then(|| Obj::keep(focus));
-            OUT.with(|o| {
-                let mut o = o.borrow_mut();
-                o.retain(|o| o.0 != pop);
-                o.push((pop, before));
-            });
-            // The keyboard is on it from now on.
-            gtk_widget_child_focus(pop, 0);
-        }
-        unsafe extern "C" fn gone(pop: P, _: P) {
-            OUT.with(|o| o.borrow_mut().retain(|o| o.0 != pop));
-        }
-        on(pop, "map", out as *const (), 0);
-        on(pop, "unmap", gone as *const (), 0);
-        gtk_popover_set_autohide(pop, 0);
         gtk_popover_set_has_arrow(pop, 0);
         gtk_popover_set_child(pop, paper.root);
         let g = gtk_gesture_click_new();
@@ -456,8 +349,8 @@ fn does(w: P, act: Act) {
             return;
         }
         later(move || {
-            leave(o.pop.get());
-            // Right after, while it's still going.
+            unsafe { gtk_popover_popdown(o.pop.get()) };
+            // And the menu has let go of the keyboard.
             after(0.03, move || with(move |b| act(b)));
         });
     });

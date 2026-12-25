@@ -280,7 +280,6 @@ fn start(app: P) {
     STATE.with(|s| *s.borrow_mut() = Some(browser));
     with(|b| {
         keys::install(b);
-        menu::install(b);
         theme::start(b);
         gtk::when_changed(b.window, "is-active", crate::shared::flights::look);
         bring_icon(b);

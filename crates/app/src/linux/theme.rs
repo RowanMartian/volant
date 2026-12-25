@@ -390,7 +390,6 @@ popover.fluid .back label { font-weight: bold; }
 .lively .home .favourite:active .tile { transform: scale(.95); }
 .lively .home .edit image { transition: transform 220ms ease-out; }
 .lively .home .edit:hover image { transform: rotate(-10deg); }
-.lively popover.fluid.going > contents { opacity: 0; transition: opacity 120ms ease-in; }
 .lively popover.fluid .sheet-of > * { animation: rise 300ms cubic-bezier(.22, 1.3, .4, 1) backwards; }
 .lively popover.fluid.up .sheet-of > * { animation-name: sink; }
 .lively popover.fluid .sheet-of > .n0 { animation-delay: 14ms; }
