@@ -433,7 +433,7 @@ module.exports = function film(images, Path2D) {
     const show = at(t, 81.7, 83.0, 'far'), w = 1180, lift = at(t, 83.2, 84.2, 'io') * 90;
     if (t > 81.7) wordmark(W / 2 - w / 2, 420 - lift, w, C.blue, C.white, show, show);
     say(t, 'Less browser. More web.', { y: 730, size: 74, face: 'ExtBold', from: 83.4 });
-    note(t, 'Free and open source. 4.1 MB for Mac, 0.9 MB for Linux.', { y: 815, size: 36, from: 84.2 });
+    note(t, 'Free and open source, for Mac and Linux.', { y: 815, size: 36, from: 84.2 });
     note(t, 'rowanmartian.github.io/volant', { y: 985, size: 34, face: 'Semi', colour: C.pale, from: 85.0 });
     const out = at(t, 87.3, 88, 'soft'); if (out > 0) { ctx.globalAlpha = out; fill(C.night); ctx.globalAlpha = 1; }
   }
