@@ -428,7 +428,9 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         let pop = gtk_popover_new();
         let paper = menu::dress(pop, holder, holder);
         class(pop, "up");
-        gtk_popover_set_offset(pop, 0, 8);
+        // Its edge over the button's, not past the window's. (There's room round it.)
+        gtk_widget_set_halign(pop, END);
+        gtk_popover_set_offset(pop, super::super::water::BANK as i32, 8);
         when(pop, "map", move |_| paper.pour(1.0, 40.0, true));
         let edit = gtk_menu_button_new();
         gtk_menu_button_set_icon_name(edit, c"document-edit-symbolic".as_ptr());
