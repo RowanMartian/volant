@@ -39,7 +39,7 @@ pub enum News<'a> {
     Blocker,
     /// The jet, whether things move, or light and dark.
     Motion,
-    /// What's in the holder beside Settings.
+    /// What's in the holder at the bottom.
     Bar,
     /// The private folder was opened or locked, or this is what there is to say about it.
     Locker(&'a str),

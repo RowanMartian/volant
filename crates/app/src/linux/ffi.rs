@@ -121,6 +121,10 @@ extern "C" {
     pub fn gtk_window_controls_new(side: c_int) -> P;
 
     pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> P;
+    pub fn gtk_center_box_new() -> P;
+    pub fn gtk_center_box_set_start_widget(b: P, w: P);
+    pub fn gtk_center_box_set_center_widget(b: P, w: P);
+    pub fn gtk_center_box_set_end_widget(b: P, w: P);
     pub fn gtk_box_append(b: P, child: P);
     pub fn gtk_box_remove(b: P, child: P);
     pub fn gtk_overlay_new() -> P;

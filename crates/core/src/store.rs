@@ -79,7 +79,7 @@ pub struct Settings {
     pub flyby: bool,
     /// Whether things in the window move into place, or are just there.
     pub motion: bool,
-    /// Which of Volant's own places are in the holder beside Settings.
+    /// Which of Volant's own places are in the holder at the bottom.
     pub bar_mail: bool,
     pub bar_notes: bool,
     pub bar_vault: bool,

@@ -58,7 +58,7 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   folder (`shared/locker.rs`), which only the user can open. With a pass, every file in it is sealed: AES-256-CTR and HMAC-SHA256
   for each 128 KiB, under a random key that the pass wraps (PBKDF2-HMAC-SHA512, at least 600,000 rounds). It locks when unused, and
   on quitting. Mail is read over IMAP and TLS, straight from the servers, and isn't sent. A message runs no scripts, and loads
-  nothing from elsewhere unless asked to. The holder beside Settings has a button for each, and Settings a switch for each button.
+  nothing from elsewhere unless asked to. The holder in the middle of the bottom bar has a button for each, and Settings a switch for each button.
 - **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
   the system's own SQLite.
 

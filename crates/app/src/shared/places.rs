@@ -1,5 +1,5 @@
 //! Volant's own places: Mail, Notes and the Vault. Each has an address and,
-//! unless it's been taken out, a button in the holder beside Settings.
+//! unless it's been taken out, a button in the holder at the bottom.
 
 use super::mail;
 use super::pages::{self, News};

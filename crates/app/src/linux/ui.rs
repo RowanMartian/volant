@@ -305,7 +305,7 @@ impl Ui {
             add(col, &[pill, switcher.root, line, scroll]);
             adw_toolbar_view_set_content(side, col);
 
-            let footer = row(4);
+            let footer = gtk_center_box_new();
             class(footer, "footer");
             let menu = gtk_menu_button_new();
             gtk_menu_button_set_icon_name(menu, c"open-menu-symbolic".as_ptr());
@@ -331,7 +331,12 @@ impl Ui {
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)"), |b| actions::open_or_switch(b, "volant://settings"));
             class(settings, "gear");
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
-            add(footer, &[settings, menu, holder, gtk::spring(), hide]);
+            // (Nothing between these two: the holder is to be in the very middle, and there's just the room.)
+            let left = row(0);
+            add(left, &[settings, menu]);
+            gtk_center_box_set_start_widget(footer, left);
+            gtk_center_box_set_center_widget(footer, holder);
+            gtk_center_box_set_end_widget(footer, hide);
             let foot = gtk::column(0);
             add(foot, &[downloads, footer]);
             adw_toolbar_view_add_bottom_bar(side, foot);
@@ -763,7 +768,7 @@ pub fn update_chrome(b: &Browser) {
     }
 }
 
-/// The holder beside Settings: what's in it, which one is in front, and whether there's mail.
+/// The holder in the middle of the bottom bar: what's in it, which one is in front, and whether there's mail.
 pub fn update_bar(b: &Browser) {
     let (shown, front) = (places::shown(b), places::front(b));
     show(b.ui.holder, shown.contains(&true));

@@ -393,10 +393,10 @@ fn place_holder(b: &Browser) {
         }
     }
     ui.holder.setHidden(!shown.contains(&true));
-    ui.holder.setFrame(rect(44.0, ui.root.frame().size.height - 38.0, x, 28.0));
+    ui.holder.setFrame(rect(((SIDEBAR_W - x) / 2.0).round(), ui.root.frame().size.height - 38.0, x, 28.0));
 }
 
-/// The holder beside Settings: what's in it, which one is in front, and whether there's mail.
+/// The holder in the middle of the bottom bar: what's in it, which one is in front, and whether there's mail.
 pub fn update_bar(b: &Browser) {
     place_holder(b);
     let (t, front) = (theme::current(), places::front(b));
