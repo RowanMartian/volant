@@ -33,9 +33,8 @@ pub fn start(b: &mut Browser) {
         PROVIDER.with(|c| c.set(p));
         let look = adw_style_manager_get_default();
         // (The desktop's accent colour can be chosen from GNOME 47 on.)
-        for what in ["dark", "accent-color"] {
-            when_changed(look, what, repaint);
-        }
+        when_changed(look, "accent-color", repaint);
+        when_changed(look, "dark", refresh);
         // (The desktop's own setting, while it's running.)
         when_changed(gtk_settings_get_default(), "gtk-enable-animations", show_motion);
     }
@@ -102,9 +101,7 @@ fn show_motion(b: &mut Browser) {
 pub fn refresh(b: &mut Browser) {
     let private = b.tabs.is_private();
     PRIVATE.with(|p| p.set(private));
-    let css = if private { PRIVATE_COLORS } else { "@define-color raised shade(@view_bg_color, 2.6);" }.to_string() + CSS + &tile_css();
     unsafe {
-        gtk_css_provider_load_from_data(PROVIDER.with(|p| p.get()), c(&css).as_ptr(), -1);
         // Whatever the desktop says (0), light (1) or dark (4). Pages follow it too.
         let scheme = match b.settings.appearance {
             _ if private => 4,
@@ -113,6 +110,15 @@ pub fn refresh(b: &mut Browser) {
             Appearance::Dark => 4,
         };
         adw_style_manager_set_color_scheme(adw_style_manager_get_default(), scheme);
+        // Menus stand clear of the page and of the window's side, with nothing
+        // drawn round them.
+        let colors = match super::pages::is_dark() {
+            _ if private => PRIVATE_COLORS,
+            true => "@define-color raised shade(@view_bg_color, 2.6); @define-color sheet shade(@popover_bg_color, 1.16);",
+            false => "@define-color raised shade(@view_bg_color, 2.6); @define-color sheet shade(@popover_bg_color, .86);",
+        };
+        let css = colors.to_string() + CSS + &tile_css();
+        gtk_css_provider_load_from_data(PROVIDER.with(|p| p.get()), c(&css).as_ptr(), -1);
     }
     repaint(b);
 }
@@ -141,6 +147,7 @@ const PRIVATE_COLORS: &str = "
 @define-color headerbar_bg_color #2a2440;
 @define-color sidebar_bg_color #2a2440;
 @define-color popover_bg_color #3a3357;
+@define-color sheet #443b66;
 @define-color dialog_bg_color #352e50;
 @define-color raised #5b4f8a;
 ";
@@ -208,7 +215,7 @@ const CSS: &str = "
 .volant .bar { padding: 6px; }
 .volant .bar > label { margin: 0 8px; }
 
-.volant popover > contents { background-color: @popover_bg_color; border: none; box-shadow: none; }
+.volant popover > contents { background-color: @sheet; border: none; box-shadow: none; }
 /* Volant's own menus: a drop of water goes behind the lines. */
 .volant popover.fluid, .volant popover.fluid > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; }
 .volant .bank { padding: 14px; }
@@ -285,7 +292,7 @@ popover.fluid .back label { font-weight: bold; }
 .volant .private .notes > row { padding: 9px 12px; margin: 0 0 2px 0; border-radius: 10px; min-height: 0; }
 .volant .private .paper { font-size: 1.12em; }
 .volant .private .hint { font-size: 1.12em; }
-.volant .private .pots { background-color: @popover_bg_color; border-radius: 16px; padding: 4px 8px; margin: 14px; }
+.volant .private .pots { background-color: @sheet; border-radius: 16px; padding: 4px 8px; margin: 14px; }
 .volant .private button.dip { min-width: 28px; min-height: 32px; padding: 0; border-radius: 9px; }
 .volant .private button.dip.on { background-color: alpha(currentColor, .14); }
 .volant .private .pot { min-width: 16px; min-height: 16px; border-radius: 8px; }

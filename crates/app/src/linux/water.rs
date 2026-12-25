@@ -414,7 +414,7 @@ impl Paper {
         }
         let mut color = Color::default();
         unsafe {
-            gtk_style_context_lookup_color(gtk_widget_get_style_context(self.root), c"popover_bg_color".as_ptr(), &mut color);
+            gtk_style_context_lookup_color(gtk_widget_get_style_context(self.root), c"sheet".as_ptr(), &mut color);
             if self.from.get().is_none() {
                 fill_line(snapshot, pond.outline(PAPER_ROUND), color);
             }
@@ -727,6 +727,9 @@ pub fn press(b: &Browser, word: &str) {
             return NULL;
         }
         if word.is_empty() && Knob::of(w).is_some() {
+            return w;
+        }
+        if !word.is_empty() && text(gtk_widget_get_tooltip_text(w)) == word {
             return w;
         }
         let mut child = gtk_widget_get_first_child(w);

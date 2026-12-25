@@ -82,6 +82,8 @@ svg.water,svg.paper{position:absolute;left:0;top:0;width:100%;height:100%;overfl
 /* The parts of a page, and what's chosen at the top of it. */
 .tabs{width:fit-content;max-width:100%;overflow:auto hidden;scrollbar-width:none;margin:0 0 20px}
 .tabs::-webkit-scrollbar{display:none}
+/* In a narrow window: closer together, and what searches gets a line of its own. */
+@media (max-width:560px){.tabs button{padding:0 9px}.top{flex-wrap:wrap}.top h1{flex:1}.top .search{order:9;width:100%;max-width:none;flex:none}}
 .pane{display:none}
 .pane.on{display:block;animation:pane .38s cubic-bezier(.2,1.15,.4,1)}
 @keyframes pane{from{opacity:0;transform:translateX(var(--from,0))}}

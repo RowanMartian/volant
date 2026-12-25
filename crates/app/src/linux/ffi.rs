@@ -281,6 +281,7 @@ extern "C" {
     pub fn gtk_widget_set_focus_on_click(w: P, on: c_int);
     pub fn gtk_widget_set_overflow(w: P, overflow: c_int);
     pub fn gtk_widget_set_tooltip_text(w: P, text: Str);
+    pub fn gtk_widget_get_tooltip_text(w: P) -> Str;
     pub fn gtk_widget_get_width(w: P) -> c_int;
     pub fn gtk_widget_get_height(w: P) -> c_int;
     pub fn gtk_widget_compute_bounds(w: P, of: P, out: *mut [f32; 4]) -> c_int;

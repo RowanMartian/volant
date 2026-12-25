@@ -289,7 +289,8 @@ fn every_menu() -> Vec<Step> {
         step(0.5, Some("n-settings-on"), has("History")),
         step(0.1, None, |_| check("it closes", menu::close())),
         step(0.8, None, ui::new_tab_menu),
-        step(0.7, Some("n-new"), |_| { menu::close(); }),
+        step(0.7, Some("n-new"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
         step(0.8, None, ui::page_menu),
         step(0.7, None, key(DOWN)),
         step(0.5, Some("n-page"), has("Reader")),
@@ -304,28 +305,51 @@ fn every_menu() -> Vec<Step> {
             super::blocking::toggle_site(b);
         }),
         step(1.0, None, |b| ui::ask(b, "shield")),
-        step(0.7, Some("n-shield"), |_| { menu::close(); }),
+        step(0.7, Some("n-shield"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
         step(0.8, None, |b| ui::ask(b, "tab")),
-        step(0.7, Some("n-tab"), |_| { menu::press("Move To"); }),
+        step(0.7, Some("n-tab"), |_| {}),
+        step(0.4, None, |_| { menu::press("Move To"); }),
         step(0.9, Some("n-tab-move"), has("Private")),
         step(0.1, None, key(LEFT)),
         step(0.9, None, has("Close Other Tabs")),
         step(0.1, None, |_| { menu::close(); }),
         step(0.8, None, |b| ui::ask(b, "space")),
-        step(0.7, Some("n-space"), |_| { menu::close(); }),
+        step(0.7, Some("n-space"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
         step(0.8, None, |b| ui::ask(b, "place")),
-        step(0.7, Some("n-place"), |_| { menu::close(); }),
+        step(0.7, Some("n-place"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
         step(0.8, None, |b| {
             let id = b.tabs.here().nth(1).map(|t| t.id);
             id.into_iter().for_each(|id| actions::close_tab(b, id));
             ui::new_tab_menu(b);
         }),
-        step(0.7, Some("n-new-closed"), |_| { menu::press("Recently Closed"); }),
+        step(0.7, Some("n-new-closed"), |_| {}),
+        step(0.4, None, |_| { menu::press("Recently Closed"); }),
         step(0.6, Some("n-closed"), |_| { let first = menu::says().0.into_iter().nth(1).unwrap_or_default(); menu::press(&first); }),
         step(0.8, None, |b| check("a closed tab came back", b.tabs.here().count() == 4)),
         page("vault"),
-        step(1.5, None, |b| super::water::press(b, "Newest First")),
-        step(0.7, Some("n-sort"), |_| { menu::close(); }),
+        step(1.5, None, |b| super::water::press(b, "Files")),
+        step(0.7, None, |b| super::water::press(b, "Sort")),
+        step(0.7, Some("n-sort"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
+        // The same in the dark, and in private.
+        step(0.3, None, |b| {
+            b.settings.appearance = Appearance::Dark;
+            theme::refresh(b);
+        }),
+        step(0.6, None, |b| ui::ask(b, "tab")),
+        step(0.7, Some("n-dark-tab"), |_| {}),
+        step(0.4, None, ui::settings_menu),
+        step(0.7, Some("n-dark-settings"), |_| {}),
+        step(0.4, None, |b| {
+            menu::close();
+            spaces::private(b);
+        }),
+        step(1.0, None, |b| ui::ask(b, "tab")),
+        step(0.7, Some("n-private-tab"), |_| {}),
+        step(0.4, None, |_| { menu::close(); }),
         page("mail"),
         step(1.0, None, |_| {}),
     ]
