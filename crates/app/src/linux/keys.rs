@@ -136,7 +136,10 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
             (SHIFT, k) if k == f(3) => find::step(b, true),
             (0, k) if k == f(5) => actions::reload(b, false),
             (0, k) if k == f(9) => actions::toggle_sidebar(b),
-            (0, k) if k == f(10) => ui::settings_menu(b),
+            (0, k) if k == f(10) => {
+                ui::settings_menu(b);
+                super::after(0.05, super::menu::mark_first);
+            }
             (0, k) if k == f(11) => ui::toggle_fullscreen(b),
             (0, k) if k == f(12) => actions::inspect(b),
             (0, ESCAPE) if find::is_open(b) => find::close(b),

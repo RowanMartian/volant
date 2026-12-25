@@ -5,9 +5,11 @@ use super::lists::Clock;
 use super::private::{self, frame, Head};
 use super::{count, News, Page};
 use crate::os::ffi::*;
-use crate::os::gtk::{self, add, class, column, icon, icon_button, item, label, row, set_class, set_icon, set_text, show, tip, when, when_changed, when_clicked, word_button, CENTER, END, START};
-use crate::os::{after, images, later, on_main, system, with, Browser};
+use crate::os::gtk::{self, add, class, column, icon, icon_button, label, row, set_class, set_icon, set_text, show, tip, when, when_changed, when_clicked, word_button, CENTER, END, START};
+use crate::os::water::{self, Ink};
+use crate::os::{after, images, later, menu, on_main, system, with, Browser};
 use crate::shared::locker::Store;
+use crate::shared::menus::{self, Icon};
 use crate::shared::stash;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -24,6 +26,12 @@ const FULL_KEPT: usize = 5;
 const FULL: u32 = 4096;
 /// More of a text than this isn't shown.
 const TEXT: usize = 256 << 10;
+
+const SORTS: [(&str, Icon, By); 3] = [
+    ("Newest First", Icon("document-open-recent", "clock"), By::Newest),
+    ("By Name", Icon("view-sort-ascending", "textformat"), By::Name),
+    ("Biggest First", Icon("drive-harddisk", "internaldrive"), By::Size),
+];
 
 // ---------------------------------------------------------------- pictures, read elsewhere
 
@@ -1021,7 +1029,7 @@ unsafe extern "C" fn twice(_: P, n: c_int, _: c_double, _: c_double, me: P) {
 pub fn make(b: &Browser) -> Rc<dyn Page> {
     unsafe {
         let tabs = ["Photos", "Files"].map(|t| word_button(t, "", |_| {}));
-        let hold = row(2);
+        let hold = water::marked_row(2, Ink::Raised, 7.0).root;
         class(hold, "hold");
         gtk_widget_set_valign(hold, CENTER);
         add(hold, &tabs);
@@ -1203,15 +1211,15 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
             });
         }
         let m = me.clone();
-        when(sort, "clicked", move |_| {
-            let all = [("Newest First", By::Newest), ("By Name", By::Name), ("Biggest First", By::Size)].map(|(words, by)| {
+        when(sort, "clicked", move |b| {
+            let all = SORTS.map(|(words, icon, by)| {
                 let to = m.clone();
-                gtk::Item { ticked: Some(m.by.get() == by), ..item(words, move |b| {
+                menus::Item::new(words, icon, move |b| {
                     to.by.set(by);
                     to.fill(b);
-                }) }
+                }).ticked(m.by.get() == by)
             });
-            gtk::menu(sort, vec![all.into()]);
+            menu::list(b, sort, vec![all.into()]);
         });
         let m = me.clone();
         when_clicked(select, move |b| {
@@ -1247,15 +1255,18 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
                 let id = if big { m.big.id.get() } else { m.look.id.get() };
                 let Some(i) = b.stash.shelf.get(id).cloned() else { return };
                 let (m1, m2) = (m.clone(), m.clone());
-                let mut all = vec![
-                    item(if i.starred { "Remove the Star" } else { "Star" }, move |b| stash::star(b, &[id], !i.starred)),
-                    item("Rename…", move |b| ask_name(b, id)),
-                    item("Save a Copy to Downloads", move |b| stash::take_out(b, &[id])),
+                let sub = format!("{} · {}", ["Photo", "Video", "Sound", "PDF", "Text", "File"][i.kind() as usize], size(i.size));
+                let mut row = vec![
+                    menus::Item::new(if i.starred { "Starred" } else { "Star" }, if i.starred { Icon("starred", "star.fill") } else { Icon("non-starred", "star") }, move |b| stash::star(b, &[id], !i.starred)).ticked(i.starred),
+                    menus::Item::new("Rename", Icon("document-edit", "pencil"), move |b| ask_name(b, id)),
+                    menus::Item::new("Copy Out", Icon("folder-download", "square.and.arrow.down"), move |b| stash::take_out(b, &[id])),
                 ];
                 if !big {
-                    all.insert(0, item("Fill the Page", move |b| m1.view(b, id)));
+                    row.insert(0, menus::Item::new("View", Icon("view-fullscreen", "arrow.up.left.and.arrow.down.right"), move |b| m1.view(b, id)));
                 }
-                gtk::menu(w, vec![all, vec![item("Delete…", move |b| m2.ask_remove(b, vec![id]))]]);
+                let head = menus::Head { title: i.name, sub, url: String::new(), icon: Some(Icon("folder-documents", "doc")) };
+                let gone = menus::Item::new("Delete…", Icon("user-trash", "trash"), move |b| m2.ask_remove(b, vec![id])).danger();
+                menu::open(b, w, menus::Menu { head: Some(head), parts: vec![vec![menus::Line::Row(row)], vec![menus::Line::Do(gone)]] });
             });
         }
         let m = me.clone();

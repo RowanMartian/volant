@@ -153,7 +153,7 @@ pub fn send(b: &mut Browser, id: TabId, to: SpaceId) {
 /// The other places a tab can go, for its menu.
 pub fn elsewhere(b: &Browser, id: TabId) -> Vec<(SpaceId, String)> {
     let here = b.tabs.get(id).map(|t| t.space);
-    places(b).into_iter().filter(|p| Some(p.id) != here).map(|p| (p.id, format!("Move to {}", p.name))).collect()
+    places(b).into_iter().filter(|p| Some(p.id) != here).map(|p| (p.id, p.name)).collect()
 }
 
 // ---------------------------------------------------------------- editing them

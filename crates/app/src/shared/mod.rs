@@ -9,6 +9,7 @@ pub mod instant;
 pub mod locker;
 pub mod logins;
 pub mod mail;
+pub mod menus;
 pub mod notes;
 pub mod pages;
 pub mod palette;

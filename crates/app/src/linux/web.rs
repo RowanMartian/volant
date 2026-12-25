@@ -344,6 +344,16 @@ pub fn load_page(b: &mut Browser, id: TabId, html: &str, url: &str) {
     }
 }
 
+/// The site it's on, or nothing.
+pub fn host(w: &WebTab) -> String {
+    w.host.clone()
+}
+
+/// How big the page is shown: 1 is as it is.
+pub fn zoom(w: &WebTab) -> f64 {
+    unsafe { webkit_web_view_get_zoom_level(w.view.ptr()) }
+}
+
 pub fn is_loading(w: &WebTab) -> bool {
     unsafe { webkit_web_view_is_loading(w.view.ptr()) != 0 }
 }

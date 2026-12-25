@@ -5,6 +5,7 @@ use super::private::{self, Head};
 use super::{News, Page};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, add, class, column, icon, icon_button, label, row, set_class, show, tip, when, when_clicked, START};
+use crate::os::water::{self, Ink};
 use crate::os::{later, with, Browser};
 use crate::shared::notes;
 use std::cell::{Cell, RefCell};
@@ -464,7 +465,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         class(list, "navigation-sidebar notes");
         let held = gtk_scrolled_window_new();
         gtk_scrolled_window_set_policy(held, 2, 1);
-        gtk_scrolled_window_set_child(held, list);
+        gtk_scrolled_window_set_child(held, water::under_list(list, 10.0).root);
         gtk_widget_set_vexpand(held, 1);
         let side = column(8);
         class(side, "side");
@@ -474,7 +475,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         // ---- the tools
         let back = icon_button(icon("go-previous", 16), "All Notes");
         let hands = HANDS.map(|h| icon_button(gtk::drawn(h.1, 16), h.2));
-        let hold = row(2);
+        let hold = water::marked_row(2, Ink::Raised, 7.0).root;
         class(hold, "hold");
         add(hold, &hands);
         let pots = row(8);

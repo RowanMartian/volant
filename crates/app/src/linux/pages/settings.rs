@@ -52,13 +52,13 @@ impl Page for Rc<Settings> {
             News::Blocker => {
                 set_subtitle(self.blocking, &blocker_line(b));
                 self.setting.set(true);
-                unsafe { adw_switch_row_set_active(self.blocking, b.settings.ublock as c_int) };
+                gtk::set_switch(self.blocking, b.settings.ublock);
                 self.setting.set(false);
             }
             News::Locker(_) => self.show_pass(b),
             News::Bar => {
                 for (r, on) in self.bar.into_iter().zip(places::shown(b)) {
-                    unsafe { adw_switch_row_set_active(r, on as c_int) };
+                    gtk::set_switch(r, on);
                 }
             }
             News::Spaces => {

@@ -37,10 +37,7 @@ pub fn start(b: &mut Browser) {
             when_changed(look, what, repaint);
         }
         // (The desktop's own setting, while it's running.)
-        when_changed(gtk_settings_get_default(), "gtk-enable-animations", |b| {
-            set_class(b.window, "lively", lively(b));
-            crate::shared::flights::look(b);
-        });
+        when_changed(gtk_settings_get_default(), "gtk-enable-animations", show_motion);
     }
     // What the desktop says first.
     let on = std::mem::replace(&mut b.settings.motion, true);
@@ -91,7 +88,13 @@ pub fn apply_motion(b: &mut Browser) {
             g_object_set(all, ANIMATIONS.as_ptr(), 0 as std::ffi::c_int, NONE);
         }
     }
-    set_class(b.window, "lively", lively(b));
+    show_motion(b);
+}
+
+fn show_motion(b: &mut Browser) {
+    let on = lively(b);
+    set_class(b.window, "lively", on);
+    super::water::set_lively(on);
     crate::shared::flights::look(b);
 }
 
@@ -159,7 +162,6 @@ const CSS: &str = "
 .volant .address button.on { color: @accent_color; }
 .volant .switcher { margin: 0 8px 6px 8px; }
 .volant .switcher .track { background-color: alpha(currentColor, .08); border-radius: 9px; min-height: 30px; padding: 2px; }
-.volant .switcher .plate { background-color: @raised; border-radius: 7px; }
 .volant .switcher button.place { font-weight: 500; font-size: .92em; min-height: 26px; min-width: 0; padding: 0; margin: 2px 0; border-radius: 7px; background: none; }
 .volant .switcher button.place label, .volant .switcher button.place image { opacity: .65; }
 .volant .switcher button.place:hover label, .volant .switcher button.place:hover image, .volant .switcher button.place.on label, .volant .switcher button.place.on image { opacity: 1; }
@@ -183,7 +185,6 @@ const CSS: &str = "
 
 .volant .holder { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; margin: 0 2px; }
 .volant .holder button { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; }
-.volant .holder button.on { background-color: @raised; }
 .volant .holder button.news image { color: @accent_color; }
 
 .volant .letter { color: white; border-radius: 4px; font-size: 9px; font-weight: 700; min-width: 16px; min-height: 16px; }
@@ -207,6 +208,28 @@ const CSS: &str = "
 .volant .bar > label { margin: 0 8px; }
 
 .volant popover > contents { background-color: @popover_bg_color; border: none; box-shadow: none; }
+/* Volant's own menus: a drop of water goes behind the lines. */
+.volant popover.fluid, .volant popover.fluid > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; }
+popover.fluid .bank { padding: 14px; }
+popover.fluid .sheet-of { padding: 7px; }
+popover.fluid .line { padding: 0 11px; min-height: 34px; border-radius: 10px; font-weight: normal; }
+popover.fluid button.line, popover.fluid button.line:hover, popover.fluid button.line:active, popover.fluid button.tile-of, popover.fluid button.tile-of:hover, popover.fluid button.tile-of:active { background: none; outline: none; box-shadow: none; }
+popover.fluid .line image { opacity: .75; }
+popover.fluid .line .keys, popover.fluid .line .note { opacity: .5; font-size: .92em; }
+popover.fluid .line .ticked { color: @accent_color; opacity: 1; }
+popover.fluid .danger { color: @error_color; }
+popover.fluid .apart { margin-top: 9px; }
+popover.fluid .about { padding: 6px 11px 9px 9px; }
+popover.fluid .emblem-of { background-color: alpha(currentColor, .1); border-radius: 9px; min-width: 32px; min-height: 32px; }
+popover.fluid .tiles { padding-bottom: 2px; }
+popover.fluid button.tile-of { padding: 9px 6px 7px; border-radius: 12px; min-width: 62px; font-weight: normal; font-size: .88em; }
+popover.fluid button.tile-of.chosen { color: @accent_color; }
+popover.fluid .line.plain { padding-right: 5px; }
+popover.fluid .dial button { min-height: 26px; min-width: 26px; padding: 0; border-radius: 9px; outline: none; }
+popover.fluid .dial button, popover.fluid .dial button:hover, popover.fluid .dial button:active { background: none; }
+popover.fluid .dial .says { min-width: 52px; font-weight: normal; }
+popover.fluid .back label { font-weight: bold; }
+
 .volant dialog-host > dialog.floating sheet, .volant dialog.alert sheet, .volant dialog sheet { box-shadow: none; outline: none; }
 .volant toast { box-shadow: none; outline: none; }
 .volant switch > slider, .volant scale slider { box-shadow: none; }
@@ -237,10 +260,14 @@ const CSS: &str = "
 .volant .filters { background-color: alpha(currentColor, .05); border-radius: 12px; padding: 12px; }
 
 .volant .private .head { padding: 18px 18px 8px 18px; }
-.volant .private .hold { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; }
-.volant .private .hold button { min-height: 28px; min-width: 30px; padding: 0 10px; border-radius: 7px; background: none; font-weight: 500; }
-.volant .private .hold button.image-button { padding: 0; }
-.volant .private .hold button.on { background-color: @raised; }
+.volant .hold { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; }
+.volant .hold button { min-height: 28px; min-width: 30px; padding: 0 10px; border-radius: 7px; background: none; font-weight: 500; }
+.volant .hold button.image-button { padding: 0; }
+.volant .hold button label, .volant .hold button image { opacity: .65; }
+.volant .hold button:hover label, .volant .hold button:hover image, .volant .hold button.on label, .volant .hold button.on image { opacity: 1; }
+.volant list.wet { background: none; }
+.volant list.wet > row:selected { background: none; }
+.volant switch.water { background: none; padding: 3px; }
 .volant .private .tools button.on, .volant .private .head button.on { color: @accent_color; }
 .volant .private button.starry.on, .volant .private .star { color: #e5a50a; }
 .volant .private .offer { background-color: alpha(@accent_bg_color, .12); border-radius: 12px; padding: 8px 8px 8px 14px; margin: 0 18px 8px 18px; }
@@ -315,6 +342,7 @@ const CSS: &str = "
 @keyframes go { to { opacity: 0; } }
 @keyframes turn { from { transform: rotate(-90deg); } }
 @keyframes turn-too { from { transform: rotate(-90deg); } }
+.lively.volant, .lively .stage, .lively .page, .lively .sidebar-pane, .lively .track, .lively .holder, .lively .address { transition: background-color 260ms ease-out; }
 .lively .opens { animation: drop-in 160ms ease-out; }
 .lively .opens.scrim { animation: appear 160ms ease-out; }
 .lively .goes { animation: go 120ms ease-in forwards; }
@@ -344,6 +372,32 @@ const CSS: &str = "
 .lively .home .favourite:active .tile { transform: scale(.95); }
 .lively .home .edit image { transition: transform 220ms ease-out; }
 .lively .home .edit:hover image { transform: rotate(-10deg); }
+.lively popover.fluid.going > contents { opacity: 0; transform: scale(.98); transition: opacity 90ms ease-in, transform 90ms ease-in; }
+.lively popover.fluid .sheet-of > * { animation: rise 300ms cubic-bezier(.22, 1.3, .4, 1) backwards; }
+.lively popover.fluid.up .sheet-of > * { animation-name: sink; }
+.lively popover.fluid .sheet-of > .n0 { animation-delay: 14ms; }
+.lively popover.fluid .sheet-of > .n1 { animation-delay: 30ms; }
+.lively popover.fluid .sheet-of > .n2 { animation-delay: 46ms; }
+.lively popover.fluid .sheet-of > .n3 { animation-delay: 62ms; }
+.lively popover.fluid .sheet-of > .n4 { animation-delay: 78ms; }
+.lively popover.fluid .sheet-of > .n5 { animation-delay: 94ms; }
+.lively popover.fluid .sheet-of > .n6 { animation-delay: 110ms; }
+.lively popover.fluid .sheet-of > .n7 { animation-delay: 126ms; }
+.lively popover.fluid .sheet-of > .n8 { animation-delay: 142ms; }
+.lively popover.fluid .sheet-of > .n9 { animation-delay: 158ms; }
+.lively popover.fluid .sheet-of > .n10 { animation-delay: 174ms; }
+.lively popover.fluid .sheet-of > .n11 { animation-delay: 190ms; }
+@keyframes rise { from { opacity: 0; transform: translateY(-9px); } }
+@keyframes sink { from { opacity: 0; transform: translateY(9px); } }
+@keyframes gives { 35% { transform: scale(1.16); } }
+@keyframes gives-too { 35% { transform: scale(1.16); } }
+.lively .dial .says.one label { animation: gives 260ms ease-out; }
+.lively .dial .says.two label { animation: gives-too 260ms ease-out; }
+.lively popover.fluid button.line image, .lively popover.fluid button.tile-of image { transition: transform 320ms cubic-bezier(.2, 2, .4, 1); }
+.lively popover.fluid button.line:hover image { transform: scale(1.12); }
+.lively popover.fluid button.tile-of:hover image { transform: translateY(-2px) scale(1.1); }
+.lively popover.fluid button.line:active, .lively popover.fluid button.tile-of:active { transform: scale(.97); }
+.lively popover.fluid button.line, .lively popover.fluid button.tile-of { transition: transform 260ms cubic-bezier(.2, 2, .4, 1); }
 .lively .sheet, .lively .listhead, .lively .things { animation: arrive 260ms ease-out backwards; }
 .volant .key { background-color: alpha(currentColor, .1); border-radius: 6px; padding: 2px 8px; font-size: .9em; }
 ";

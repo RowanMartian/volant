@@ -202,6 +202,111 @@ fn private() -> Vec<Step> {
     ]
 }
 
+/// Things that flow, one after another, for whoever watches (`scripts` record it).
+fn fluid() -> Vec<Step> {
+    let then = |secs: f64, f: fn(&mut Browser)| -> Step { (secs, None, Box::new(f)) };
+    vec![
+        then(1.5, |b| {
+            b.settings.onboarded = true;
+            for u in ["volant://settings", "volant://history", "volant://bookmarks"] {
+                actions::open_tab(b, u, false);
+            }
+            actions::navigate(b, "volant://settings");
+        }),
+        then(1.5, spaces::private),
+        then(1.0, |b| spaces::go(b, 0)),
+        // Changed its mind on the way.
+        then(1.0, |b| spaces::go(b, volant_core::tabs::PRIVATE)),
+        then(0.1, |b| spaces::go(b, 0)),
+        then(1.0, |b| { let id = b.tabs.here().nth(3).map(|t| t.id); id.into_iter().for_each(|id| actions::select(b, id)) }),
+        then(1.0, |b| { let id = b.tabs.here().next().map(|t| t.id); id.into_iter().for_each(|id| actions::select(b, id)) }),
+        then(1.0, |b| actions::navigate(b, "volant://blocker")),
+        then(1.5, |b| super::water::press(b, "Trusted Sites")),
+        then(1.0, |b| super::water::press(b, "Filter Lists")),
+        then(1.0, |b| super::water::press(b, "Settings")),
+        then(1.0, |b| super::water::press(b, "")),
+        then(1.0, |b| super::water::press(b, "")),
+        then(1.0, |_| {}),
+    ]
+}
+
+/// Every menu, opened and gone through with the keys.
+fn every_menu() -> Vec<Step> {
+    use super::{menu, ui};
+    const DOWN: u32 = 0xff54;
+    const RIGHT: u32 = 0xff53;
+    const LEFT: u32 = 0xff51;
+    fn key(k: u32) -> impl FnOnce(&mut Browser) {
+        move |_| check("the menu takes the key", menu::key_pressed(k, false))
+    }
+    fn has(what: &'static str) -> impl FnOnce(&mut Browser) {
+        move |_| {
+            let (all, right) = menu::says();
+            eprintln!("menu: {}", all.join(" | "));
+            check(what, all.iter().any(|w| w == what) && right);
+        }
+    }
+    fn step(secs: f64, shot: Option<&'static str>, f: impl FnOnce(&mut Browser) + 'static) -> Step {
+        (secs, shot, Box::new(f))
+    }
+    vec![
+        step(1.5, None, |b| {
+            b.settings.onboarded = true;
+            for u in ["volant://history", "volant://bookmarks", "volant://settings"] {
+                actions::open_tab(b, u, false);
+            }
+            actions::navigate(b, "https://example.com/");
+        }),
+        step(4.0, None, ui::settings_menu),
+        step(0.7, Some("n-settings"), key(DOWN)),
+        step(0.3, None, key(RIGHT)),
+        step(0.3, None, key(DOWN)),
+        step(0.3, None, key(DOWN)),
+        step(0.5, Some("n-settings-on"), has("History")),
+        step(0.1, None, |_| check("it closes", menu::close())),
+        step(0.8, None, ui::new_tab_menu),
+        step(0.7, Some("n-new"), |_| { menu::close(); }),
+        step(0.8, None, ui::page_menu),
+        step(0.7, None, key(DOWN)),
+        step(0.5, Some("n-page"), has("Reader")),
+        step(0.2, None, |_| { menu::press("More"); }),
+        step(0.6, None, |b| check("the menu zooms", b.tabs.active.and_then(|id| b.webs.get(&id)).is_some_and(|w| (web::zoom(w) - 1.1).abs() < 0.01))),
+        step(0.1, None, |_| { menu::press("As it was"); }),
+        step(0.4, None, |_| { menu::press("Block Ads Here"); }),
+        step(1.2, Some("n-page-off"), |_| { menu::close(); }),
+        step(0.6, None, |b| {
+            let w = b.tabs.active_tab().map(|t| t.id).and_then(|id| b.webs.get(&id)).map(web::host).unwrap_or_default();
+            check("the menu turns blocking off for the site", !w.is_empty() && !super::blocking::site_on(b, &w));
+            super::blocking::toggle_site(b);
+        }),
+        step(1.0, None, |b| ui::ask(b, "shield")),
+        step(0.7, Some("n-shield"), |_| { menu::close(); }),
+        step(0.8, None, |b| ui::ask(b, "tab")),
+        step(0.7, Some("n-tab"), |_| { menu::press("Move To"); }),
+        step(0.9, Some("n-tab-move"), has("Private")),
+        step(0.1, None, key(LEFT)),
+        step(0.9, None, has("Close Other Tabs")),
+        step(0.1, None, |_| { menu::close(); }),
+        step(0.8, None, |b| ui::ask(b, "space")),
+        step(0.7, Some("n-space"), |_| { menu::close(); }),
+        step(0.8, None, |b| ui::ask(b, "place")),
+        step(0.7, Some("n-place"), |_| { menu::close(); }),
+        step(0.8, None, |b| {
+            let id = b.tabs.here().nth(1).map(|t| t.id);
+            id.into_iter().for_each(|id| actions::close_tab(b, id));
+            ui::new_tab_menu(b);
+        }),
+        step(0.7, Some("n-new-closed"), |_| { menu::press("Recently Closed"); }),
+        step(0.6, Some("n-closed"), |_| { let first = menu::says().0.into_iter().nth(1).unwrap_or_default(); menu::press(&first); }),
+        step(0.8, None, |b| check("a closed tab came back", b.tabs.here().count() == 4)),
+        page("vault"),
+        step(1.5, None, |b| super::water::press(b, "Newest First")),
+        step(0.7, Some("n-sort"), |_| { menu::close(); }),
+        page("mail"),
+        step(1.0, None, |_| {}),
+    ]
+}
+
 /// Mail from a real server: $VOLANT_SMOKE_IMAP, with an address and a password. It's one
 /// made for this, with `Köln` in one subject and a message with a file.
 fn posted(server: &str) -> Vec<Step> {
@@ -310,15 +415,15 @@ pub fn run() {
         })),
         (0.7, Some("4-menu-page"), Box::new(|_| {})),
         (0.6, None, Box::new(|b| {
-            check("the address has a menu", super::gtk::close_menu());
+            check("the address has a menu", super::menu::close());
             actions::zoom(b, 0);
         })),
         (0.5, None, Box::new(super::ui::new_tab_menu)),
         (0.7, Some("4-menu-new"), Box::new(|_| {})),
-        (0.6, None, Box::new(|_| check("New Tab has a menu", super::gtk::close_menu()))),
+        (0.6, None, Box::new(|_| check("New Tab has a menu", super::menu::close()))),
         (0.5, None, Box::new(|b| check("F10 is a key", super::keys::act(b, 0xffc7, 0)))),
         (0.7, Some("4-menu-settings"), Box::new(|_| {})),
-        (0.6, None, Box::new(|_| check("Settings has a menu", super::gtk::close_menu()))),
+        (0.6, None, Box::new(|_| check("Settings has a menu", super::menu::close()))),
         (0.5, None, Box::new(find::open)),
         (1.0, Some("4-find"), Box::new(|_| {})),
         (1.0, None, Box::new(|b| {
@@ -405,7 +510,7 @@ pub fn run() {
         (0.6, None, Box::new(|b| check("F10 is a key without a sidebar", super::keys::act(b, 0xffc7, 0)))),
         (0.8, Some("8-no-sidebar"), Box::new(|_| {})),
         (0.5, None, Box::new(|b| {
-            check("its menu comes from the strip, and the sidebar stays away", super::gtk::close_menu() && !b.settings.sidebar);
+            check("its menu comes from the strip, and the sidebar stays away", super::menu::close() && !b.settings.sidebar);
             actions::toggle_sidebar(b);
         })),
         (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
@@ -483,6 +588,11 @@ pub fn run() {
         steps = vec![(2.0, None, Box::new(|b| b.settings.onboarded = true))];
         steps.extend(private());
     }
+    match std::env::var("VOLANT_SMOKE_PART").as_deref() {
+        Ok("fluid") => steps = fluid(),
+        Ok("menus") => steps = every_menu(),
+        _ => {}
+    }
     if let Ok(server) = std::env::var("VOLANT_SMOKE_IMAP") {
         steps = vec![(2.0, None, Box::new(|b| b.settings.onboarded = true))];
         steps.extend(posted(&server));
@@ -497,7 +607,7 @@ pub fn run() {
             let wrong = WRONG.with(|w| w.take()).join(", ");
             let rows = ROWS.with(|r| r.get());
             // (A part of it has no pages from the web, and no tabs that come and go.)
-            let part = std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "private") || std::env::var("VOLANT_SMOKE_IMAP").is_ok();
+            let part = std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p != "main") || std::env::var("VOLANT_SMOKE_IMAP").is_ok();
             let verdict = if !wrong.is_empty() || !part && (!rows || title.is_empty() || live < 4) || !missing.is_empty() { "FAIL" } else { "PASS" };
             let report = format!(
                 "first page asked for {shown} ms after the process started\npage title: {title}\n{live} live pages, {} tabs\nVolant app process: {kb}\npages GTK didn’t draw, or that don’t fit: {}\nwhat went wrong with the jet and spaces: {}\na row for each tab after some came and went: {rows}\n{verdict}\n",

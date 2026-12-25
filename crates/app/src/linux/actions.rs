@@ -133,6 +133,13 @@ pub fn reopen_closed(b: &mut Browser) {
     }
 }
 
+/// Brings back one of the closed tabs, by its number.
+pub fn reopen(b: &mut Browser, i: usize) {
+    if let Some(id) = b.tabs.reopen_at(i, super::now()) {
+        select(b, id);
+    }
+}
+
 /// WebKit wants a new window (target=_blank, window.open): give it a tab.
 pub fn adopt_popup(b: &mut Browser, opener: P, url: &str, front: bool) -> P {
     let space = b.webs.iter().find(|(_, w)| w.view.ptr() == opener).and_then(|(id, _)| b.tabs.get(*id)).map_or(b.tabs.space(), |t| t.space);

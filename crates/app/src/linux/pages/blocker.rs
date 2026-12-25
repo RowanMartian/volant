@@ -4,7 +4,7 @@ use super::settings::toggle;
 use super::{blocker_status, sheet, News, Page};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, action_row, add, add_rows, class, column, group, icon, row, set_text, show, spring, when, when_changed, word_button, words, CENTER};
-use crate::os::Browser;
+use crate::os::{water, Browser};
 use crate::shared::pages::handle;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -42,9 +42,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let s = b.settings.clone();
     let page = sheet("", 680);
     unsafe {
-        let on = gtk_switch_new();
-        gtk_switch_set_active(on, s.ublock as c_int);
-        gtk_widget_set_valign(on, CENTER);
+        let on = water::switch(s.ublock);
         when_changed(on, "active", move |b| {
             let want = gtk_switch_get_active(on) != 0;
             if want != b.settings.ublock {
@@ -62,9 +60,17 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         // Only as big as the one that shows.
         gtk_stack_set_vhomogeneous(panes, 0);
         gtk_stack_set_hhomogeneous(panes, 0);
-        let switcher = gtk_stack_switcher_new();
-        gtk_stack_switcher_set_stack(switcher, panes);
-        gtk_widget_set_halign(switcher, CENTER);
+        let cols: Rc<RefCell<Vec<P>>> = Rc::default();
+        let all = cols.clone();
+        let switcher = water::Choice::new(&["Settings", "Filter Lists", "My Filters", "Trusted Sites"], 0, move |_, i| {
+            if let Some(col) = all.borrow().get(i) {
+                gtk_stack_set_visible_child(panes, *col);
+            }
+        }).root;
+        // It comes from the side that was pressed.
+        gtk_stack_set_transition_type(panes, 6);
+        gtk_stack_set_transition_duration(panes, 220);
+        gtk_stack_set_interpolate_size(panes, 1);
         // (In a narrow window it's swiped along.)
         let bar = gtk_scrolled_window_new();
         gtk_scrolled_window_set_policy(bar, 3, 2);
@@ -72,14 +78,15 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         gtk_scrolled_window_set_child(bar, switcher);
         gtk_widget_set_halign(bar, CENTER);
         add(page.column, &[bar, panes]);
-        let pane = |name: &str, title: &str| {
+        let pane = || {
             let col = column(18);
-            gtk_stack_add_titled(panes, col, c(name).as_ptr(), c(title).as_ptr());
+            gtk_stack_add_child(panes, col);
+            cols.borrow_mut().push(col);
             col
         };
 
         // ---- settings
-        let col = pane("settings", "Settings");
+        let col = pane();
         let what = group("");
         add_rows(what, &[
             toggle("Hide Page Elements", "Cosmetic filtering: removes the empty boxes and banners ads leave behind", "ublock_cosmetic", s.ublock_cosmetic),
@@ -96,7 +103,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         add(col, &[what, how]);
 
         // ---- lists, grouped as uBlock Origin groups them
-        let col = pane("lists", "Filter Lists");
+        let col = pane();
         let catalog = &b.blocking.shield.catalog();
         let saved: BTreeSet<String> = catalog.iter().filter(|l| s.ublock_lists.contains(&l.id)).map(|l| l.id.clone()).collect();
         let (saved, chosen) = (Rc::new(RefCell::new(saved.clone())), Rc::new(RefCell::new(saved)));
@@ -148,18 +155,16 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         let mine = b.blocking.shield.my_filters.clone();
         let trusted = b.blocking.shield.trusted_text();
         let mut edited = Vec::new();
-        for (name, title, help, text, height, cmd) in [
+        for (help, text, height, cmd) in [
             (
-                "mine",
-                "My Filters",
                 "One filter per line, in uBlock Origin’s syntax: example.com##.banner hides an element, ||ads.example^ blocks a server, @@||site.example^ makes an exception, example.com##+js(set, adsEnabled, false) runs a scriptlet. Lines starting with ! are comments.",
                 mine,
                 300,
                 "ublockMyFilters",
             ),
-            ("trusted", "Trusted Sites", "Blocking is off on these sites, one per line. The shield in the address bar adds or removes the site you’re on.", trusted, 200, "ublockTrusted"),
+            ("Blocking is off on these sites, one per line. The shield in the address bar adds or removes the site you’re on.", trusted, 200, "ublockTrusted"),
         ] {
-            let col = pane(name, title);
+            let col = pane();
             let view = gtk_text_view_new();
             gtk_text_view_set_monospace(view, 1);
             gtk_text_view_set_wrap_mode(view, 3);

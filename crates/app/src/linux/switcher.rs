@@ -1,14 +1,16 @@
 //! The switcher above the tabs: a button for each space, one for private tabs,
-//! and a plus. The one in front has a lighter plate behind it, which slides over
-//! to another when that's pressed. A two-finger swipe over the sidebar goes to
-//! the one beside it.
+//! and a plus. The one in front has a lighter plate behind it, which flows over
+//! to another when that's pressed. Two fingers over the sidebar take it along,
+//! to the one beside it.
 
 use super::ffi::*;
-use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_text, show, tip, when, when_clicked, CENTER, START};
-use super::{theme, Browser};
-use crate::shared::spaces;
+use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_text, show, tip, when, when_clicked, CENTER};
+use super::water::{self, Ink, Pool};
+use super::{menu, Browser};
+use crate::shared::{menus, spaces};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_double, c_int};
+use std::rc::Rc;
 use std::time::Instant;
 use volant_core::tabs::{SpaceId, PRIVATE};
 
@@ -29,19 +31,13 @@ struct Part {
 pub struct Switcher {
     /// All of it.
     pub root: P,
-    /// The places, and behind them the plate.
-    places: P,
-    row: P,
-    plate: P,
+    /// The places, and behind the one in front a plate.
+    places: Rc<Pool>,
     plus: P,
     field: P,
     parts: RefCell<Vec<Part>>,
     /// What's being named: a new one, or this one again.
     whose: Cell<Option<Option<SpaceId>>>,
-    /// Where the plate is and how wide, and where it's going.
-    now: Cell<(f64, f64)>,
-    to: Cell<(f64, f64)>,
-    last: Cell<Option<Instant>>,
 }
 
 impl Switcher {
@@ -49,18 +45,9 @@ impl Switcher {
         unsafe {
             let root = row(4);
             class(root, "switcher");
-            let places = gtk_overlay_new();
-            gtk_widget_set_hexpand(places, 1);
-            let track = row(0);
-            class(track, "track");
-            let plate = row(0);
-            class(plate, "plate");
-            gtk_widget_set_halign(plate, START);
-            add(track, &[plate]);
-            gtk_overlay_set_child(places, track);
-            let line = row(0);
-            gtk_widget_set_margin_start(line, IN as c_int);
-            gtk_overlay_add_overlay(places, line);
+            let places = water::marked_row(0, Ink::Raised, 7.0);
+            class(places.root, "track");
+            gtk_widget_set_hexpand(places.root, 1);
             let plus = icon_button(icon("list-add", 16), "New Space");
             class(plus, "plus");
             when_clicked(plus, |b| name(b, None));
@@ -73,8 +60,8 @@ impl Switcher {
             let focus = gtk_event_controller_focus_new();
             when(focus, "leave", |_| super::later(|| super::with(named)));
             gtk_widget_add_controller(field, focus);
-            add(root, &[places, plus, field]);
-            Self { root, places, row: line, plate, plus, field, parts: RefCell::default(), whose: Cell::new(None), now: Cell::default(), to: Cell::default(), last: Cell::new(None) }
+            add(root, &[places.root, plus, field]);
+            Self { root, places, plus, field, parts: RefCell::default(), whose: Cell::new(None) }
         }
     }
 }
@@ -99,7 +86,7 @@ fn make_part(p: &spaces::Place) -> Part {
     let root = gtk::button(inner, &spaces::hint(p));
     class(root, "flat place");
     when_clicked(root, move |b| spaces::go(b, id));
-    on_press(root, 3, move |b, _, _| menu(b, id));
+    on_press(root, 3, move |b, _, _| ask(b, id));
     Part { id, root, name, icon }
 }
 
@@ -111,11 +98,11 @@ pub fn update(b: &Browser) {
     let fresh = !parts.iter().map(|p| p.id).eq(all.iter().map(|p| p.id));
     if fresh {
         for p in parts.drain(..) {
-            unsafe { gtk_box_remove(s.row, p.root) };
+            unsafe { gtk_box_remove(s.places.root, p.root) };
         }
         *parts = all.iter().map(make_part).collect();
         for p in parts.iter() {
-            unsafe { gtk_box_append(s.row, p.root) };
+            unsafe { gtk_box_append(s.places.root, p.root) };
         }
     }
     let more = spaces::can_add(b);
@@ -148,80 +135,23 @@ pub fn update(b: &Browser) {
             show(part.name, whole);
             show(dot, p.open && i != front);
         }
-        if i == front {
-            slide(b, (x.round() - IN, w), fresh);
-        }
         x += w;
     }
+    s.places.stir();
 }
 
-/// The plate goes there.
-fn slide(b: &Browser, to: (f64, f64), at_once: bool) {
-    let s = &b.ui.switcher;
-    s.to.set(to);
-    if at_once || !theme::lively(b) {
-        s.now.set(to);
-        put(s);
-    } else if s.now.get() != to && s.last.get().is_none() {
-        s.last.set(Some(Instant::now()));
-        unsafe { gtk_widget_add_tick_callback(s.plate, moved, NULL, None) };
+pub fn ask(b: &mut Browser, id: SpaceId) {
+    let at = b.ui.switcher.parts.borrow().iter().find(|p| p.id == id).map(|p| p.root);
+    if let (Some(at), Some(m)) = (at, menus::space(b, id)) {
+        menu::open(b, at, m);
     }
-}
-
-fn put(s: &Switcher) {
-    let (x, w) = s.now.get();
-    unsafe {
-        gtk_widget_set_margin_start(s.plate, x.round() as c_int);
-        gtk_widget_set_size_request(s.plate, w.round() as c_int, -1);
-    }
-}
-
-unsafe extern "C" fn moved(_: P, _: P, _: P) -> c_int {
-    super::try_with(|b| {
-        let s = &b.ui.switcher;
-        let now = Instant::now();
-        let dt = s.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
-        let ((x, w), (tx, tw)) = (s.now.get(), s.to.get());
-        let left = (-18.0 * dt).exp();
-        let there = (tx - x).abs() < 0.6 && (tw - w).abs() < 0.6;
-        s.now.set(if there { (tx, tw) } else { (tx - (tx - x) * left, tw - (tw - w) * left) });
-        put(s);
-        if there {
-            s.last.set(None);
-        }
-        !there as c_int
-    })
-    .unwrap_or(1)
-}
-
-fn menu(b: &mut Browser, id: SpaceId) {
-    let Some(at) = b.ui.switcher.parts.borrow().iter().find(|p| p.id == id).map(|p| p.root) else { return };
-    let items = if id == PRIVATE {
-        let mut all = vec![gtk::item("New Private Tab", spaces::private)];
-        if b.tabs.list.iter().any(|t| t.space == PRIVATE) {
-            all.push(gtk::item("Close Private Tabs", spaces::close_private));
-        }
-        all
-    } else {
-        let mut all = vec![gtk::item("Rename…", move |b| name(b, Some(id)))];
-        if id != 0 {
-            all.push(gtk::item("Delete…", move |b| spaces::ask_remove(b, id)));
-        }
-        all
-    };
-    gtk::menu(at, vec![items]);
 }
 
 /// Whether it shows every place, and the plate is behind the one in front (for the smoke test).
 pub fn is_right(b: &Browser) -> bool {
     let (s, parts) = (&b.ui.switcher, b.ui.switcher.parts.borrow());
-    let mut at = [0f32; 4];
-    let front = parts.iter().find(|p| p.id == b.tabs.space()).is_some_and(|p| unsafe { gtk_widget_compute_bounds(p.root, s.row, &mut at) } != 0);
-    let (x, w) = s.now.get();
-    let good = parts.iter().map(|p| p.id).eq(spaces::places(b).iter().map(|p| p.id)) && front && (at[0] as f64 - x).abs() < 1.5 && (at[2] as f64 - w).abs() < 1.5;
-    if !good {
-        eprintln!("switcher: the one in front is at {at:?}, and the plate at {x} {w}");
-    }
+    let front = parts.iter().filter(|p| unsafe { gtk_widget_has_css_class(p.root, c"on".as_ptr()) != 0 }).map(|p| p.id).eq([b.tabs.space()]);
+    let good = parts.iter().map(|p| p.id).eq(spaces::places(b).iter().map(|p| p.id)) && front && s.places.is_right();
     good
 }
 
@@ -237,7 +167,7 @@ pub fn name(b: &mut Browser, whose: Option<SpaceId>) {
     let s = &b.ui.switcher;
     gtk::set_entry(s.field, &whose.and_then(|id| b.spaces.get(id)).map(|s| s.name.clone()).unwrap_or_default());
     s.whose.set(Some(whose));
-    show(s.places, false);
+    show(s.places.root, false);
     show(s.plus, false);
     show(s.field, true);
     unsafe { gtk_widget_grab_focus(s.field) };
@@ -293,7 +223,7 @@ pub fn named(b: &mut Browser) {
     }
     let had = unsafe { gtk_widget_has_focus(gtk_editable_get_delegate(s.field)) != 0 };
     show(s.field, false);
-    show(s.places, true);
+    show(s.places.root, true);
     if had {
         super::ui::focus_page(b);
     }
@@ -321,9 +251,17 @@ pub fn listen(side: P) {
         // Before the list of tabs, which would scroll.
         gtk_event_controller_set_propagation_phase(wheel, 1);
         on(wheel, "scroll", scrolled as *const (), 0);
+        on(wheel, "scroll-end", let_go as *const (), 0);
         gtk_widget_add_controller(side, wheel);
     }
 }
+
+extern "C" fn let_go(_: P, _: P) {
+    super::try_with(|b| b.ui.switcher.places.pull(0.0));
+}
+
+/// How far two fingers go for the one beside it.
+const FAR: f64 = 46.0;
 
 unsafe extern "C" fn scrolled(wheel: P, dx: c_double, dy: c_double, _: P) -> c_int {
     let now = Instant::now();
@@ -341,11 +279,17 @@ unsafe extern "C" fn scrolled(wheel: P, dx: c_double, dy: c_double, _: P) -> c_i
         s.sideways = Some(s.x.abs() > s.y.abs() * 1.5);
     }
     let ours = s.sideways == Some(true);
-    if ours && s.x.abs() > 46.0 && s.done.is_none_or(|d| now.duration_since(d).as_secs_f64() > 0.45) {
-        let by = if s.x > 0.0 { 1 } else { -1 };
-        s.done = Some(now);
-        s.x = 0.0;
-        super::later(move || super::with(move |b| spaces::step(b, by)));
+    if ours && s.done.is_none_or(|d| now.duration_since(d).as_secs_f64() > 0.45) {
+        if s.x.abs() > FAR {
+            let by = if s.x > 0.0 { 1 } else { -1 };
+            s.done = Some(now);
+            s.x = 0.0;
+            super::later(move || super::with(move |b| spaces::step(b, by)));
+        }
+        // The plate goes along with the fingers, and back if they stop there.
+        let (by, mine) = (s.x * 0.6, s.last);
+        super::try_with(move |b| b.ui.switcher.places.pull(by));
+        super::after(0.2, move || if SWIPE.with(|s| s.get().last) == mine { let_go(NULL, NULL) });
     }
     SWIPE.with(|c| c.set(s));
     ours as c_int

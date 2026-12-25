@@ -19,6 +19,21 @@ pub struct Color {
     pub a: f32,
 }
 
+/// Bounds (x, y, width, height), and how round each corner is.
+#[repr(C)]
+pub struct RoundedRect {
+    pub bounds: [f32; 4],
+    pub corner: [[f32; 2]; 4],
+}
+
+#[repr(C)]
+pub struct TypeQuery {
+    pub ty: usize,
+    pub name: Str,
+    pub class_size: c_uint,
+    pub instance_size: c_uint,
+}
+
 #[repr(C)]
 pub struct GError {
     pub domain: u32,
@@ -44,8 +59,6 @@ extern "C" {
     pub fn g_bytes_new(data: *const u8, len: usize) -> P;
     pub fn g_bytes_unref(b: P);
     pub fn g_bytes_get_data(b: P, len: *mut usize) -> *const u8;
-    pub fn g_variant_new_string(s: Str) -> P;
-    pub fn g_variant_new_boolean(on: c_int) -> P;
     pub fn g_set_prgname(name: Str);
     pub fn g_set_application_name(name: Str);
 
@@ -56,6 +69,8 @@ extern "C" {
     pub fn g_object_set(o: P, first: Str, ...);
     pub fn g_signal_connect_data(o: P, signal: Str, f: *const (), data: P, destroy: P, flags: c_uint) -> c_ulong;
     pub fn g_type_name_from_instance(o: P) -> Str;
+    pub fn g_type_query(ty: usize, out: *mut TypeQuery);
+    pub fn g_type_register_static_simple(parent: usize, name: Str, class_size: c_uint, class_init: unsafe extern "C" fn(P, P), instance_size: c_uint, init: Option<unsafe extern "C" fn(P, P)>, flags: c_uint) -> usize;
 
     pub fn g_application_run(app: P, argc: c_int, argv: *const Str) -> c_int;
     pub fn g_application_quit(app: P);
@@ -64,15 +79,6 @@ extern "C" {
     pub fn g_object_get(o: P, first: Str, ...);
     pub fn g_object_set_data_full(o: P, key: Str, data: P, destroy: Option<unsafe extern "C" fn(P)>);
     pub fn g_object_get_data(o: P, key: Str) -> P;
-    pub fn g_simple_action_new(name: Str, ty: P) -> P;
-    pub fn g_simple_action_new_stateful(name: Str, ty: P, state: P) -> P;
-    pub fn g_simple_action_group_new() -> P;
-    pub fn g_action_map_add_action(m: P, a: P);
-    pub fn g_menu_new() -> P;
-    pub fn g_menu_append_item(m: P, item: P);
-    pub fn g_menu_append_section(m: P, label: Str, section: P);
-    pub fn g_menu_item_new(label: Str, action: Str) -> P;
-    pub fn g_menu_item_set_attribute_value(item: P, name: Str, value: P);
     pub fn g_list_store_new(ty: usize) -> P;
     pub fn g_list_store_append(l: P, item: P);
     pub fn g_date_time_new_from_unix_local(t: i64) -> P;
@@ -132,7 +138,6 @@ extern "C" {
     pub fn gtk_overlay_add_overlay(o: P, child: P);
     pub fn gtk_stack_new() -> P;
     pub fn gtk_stack_add_child(s: P, child: P) -> P;
-    pub fn gtk_stack_add_titled(s: P, child: P, name: Str, title: Str) -> P;
     pub fn gtk_stack_remove(s: P, child: P);
     pub fn gtk_flow_box_new() -> P;
     pub fn gtk_flow_box_append(f: P, w: P);
@@ -148,11 +153,12 @@ extern "C" {
     pub fn gtk_orientable_set_orientation(o: P, to: c_int);
     pub fn gtk_scrolled_window_set_propagate_natural_width(s: P, on: c_int);
     pub fn gtk_stack_get_visible_child(s: P) -> P;
+    pub fn gtk_stack_set_transition_type(s: P, how: c_int);
+    pub fn gtk_stack_set_transition_duration(s: P, ms: c_uint);
+    pub fn gtk_stack_set_interpolate_size(s: P, on: c_int);
     pub fn gtk_stack_set_visible_child(s: P, child: P);
     pub fn gtk_stack_set_hhomogeneous(s: P, on: c_int);
     pub fn gtk_stack_set_vhomogeneous(s: P, on: c_int);
-    pub fn gtk_stack_switcher_new() -> P;
-    pub fn gtk_stack_switcher_set_stack(s: P, stack: P);
     pub fn gtk_scrolled_window_new() -> P;
     pub fn gtk_scrolled_window_set_child(s: P, child: P);
     pub fn gtk_scrolled_window_set_policy(s: P, h: c_int, v: c_int);
@@ -178,7 +184,6 @@ extern "C" {
     pub fn gtk_check_button_set_active(b: P, on: c_int);
     pub fn gtk_check_button_get_active(b: P) -> c_int;
     pub fn gtk_check_button_set_group(b: P, other: P);
-    pub fn gtk_switch_new() -> P;
     pub fn gtk_switch_set_active(s: P, on: c_int);
     pub fn gtk_switch_get_active(s: P) -> c_int;
     pub fn gtk_label_new(text: Str) -> P;
@@ -214,6 +219,7 @@ extern "C" {
     pub fn gtk_list_box_insert(l: P, row: P, at: c_int);
     pub fn gtk_list_box_row_get_index(r: P) -> c_int;
     pub fn gtk_list_box_remove(l: P, row: P);
+    pub fn gtk_list_box_get_selected_row(l: P) -> P;
     pub fn gtk_list_box_select_row(l: P, row: P);
     pub fn gtk_list_box_set_selection_mode(l: P, mode: c_int);
     pub fn gtk_list_box_row_new() -> P;
@@ -234,8 +240,9 @@ extern "C" {
     pub fn gtk_popover_popup(p: P);
     pub fn gtk_popover_popdown(p: P);
     pub fn gtk_popover_set_has_arrow(p: P, on: c_int);
+    pub fn gtk_popover_set_pointing_to(p: P, at: *const [c_int; 4]);
+    pub fn gtk_popover_set_offset(p: P, x: c_int, y: c_int);
     pub fn gtk_popover_set_position(p: P, side: c_int);
-    pub fn gtk_popover_menu_new_from_model(m: P) -> P;
     pub fn gtk_drawing_area_new() -> P;
     pub fn gtk_drawing_area_set_draw_func(a: P, f: unsafe extern "C" fn(P, P, c_int, c_int, P), data: P, destroy: Option<unsafe extern "C" fn(P)>);
     pub fn gtk_builder_new_from_string(xml: Str, len: isize) -> P;
@@ -254,7 +261,6 @@ extern "C" {
 
     pub fn gtk_widget_set_parent(w: P, parent: P);
     pub fn gtk_widget_unparent(w: P);
-    pub fn gtk_widget_insert_action_group(w: P, name: Str, group: P);
     pub fn gtk_widget_add_css_class(w: P, class: Str);
     pub fn gtk_widget_has_css_class(w: P, name: *const c_char) -> c_int;
     pub fn gtk_widget_remove_css_class(w: P, class: Str);
@@ -277,6 +283,8 @@ extern "C" {
     pub fn gtk_widget_get_width(w: P) -> c_int;
     pub fn gtk_widget_get_height(w: P) -> c_int;
     pub fn gtk_widget_compute_bounds(w: P, of: P, out: *mut [f32; 4]) -> c_int;
+    pub fn gtk_widget_set_can_focus(w: P, on: c_int);
+    pub fn gtk_widget_activate(w: P) -> c_int;
     pub fn gtk_widget_grab_focus(w: P) -> c_int;
     pub fn gtk_widget_has_focus(w: P) -> c_int;
     pub fn gtk_widget_is_ancestor(w: P, ancestor: P) -> c_int;
@@ -310,6 +318,7 @@ extern "C" {
     pub fn gtk_event_controller_focus_new() -> P;
     pub fn gtk_editable_get_delegate(e: P) -> P;
     pub fn gtk_gesture_click_new() -> P;
+    pub fn gtk_event_controller_get_widget(c: P) -> P;
     pub fn gtk_gesture_single_set_button(g: P, button: c_uint);
     pub fn gtk_gesture_single_get_current_button(g: P) -> c_uint;
     pub fn gtk_drag_source_new() -> P;
@@ -365,6 +374,19 @@ extern "C" {
     pub fn gtk_picture_set_content_fit(p: P, fit: c_int);
     pub fn gtk_picture_set_can_shrink(p: P, on: c_int);
 
+    pub fn gsk_path_builder_new() -> P;
+    pub fn gsk_path_builder_move_to(b: P, x: f32, y: f32);
+    pub fn gsk_path_builder_cubic_to(b: P, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32);
+    pub fn gsk_path_builder_close(b: P);
+    pub fn gsk_path_builder_free_to_path(b: P) -> P;
+    pub fn gtk_snapshot_append_fill(s: P, path: P, rule: c_int, color: *const Color);
+    pub fn gtk_snapshot_append_color(s: P, color: *const Color, at: *const [f32; 4]);
+    pub fn gtk_snapshot_push_rounded_clip(s: P, shape: *const RoundedRect);
+    pub fn gtk_snapshot_pop(s: P);
+    pub fn gtk_box_get_type() -> usize;
+    pub fn gtk_button_get_type() -> usize;
+    pub fn gtk_box_set_homogeneous(b: P, on: c_int);
+    pub fn gtk_switch_get_type() -> usize;
     pub fn gsk_path_parse(svg: Str) -> P;
     pub fn gsk_path_unref(p: P);
     pub fn gsk_path_to_cairo(p: P, c: P);
@@ -453,9 +475,6 @@ extern "C" {
     pub fn adw_action_row_add_prefix(r: P, w: P);
     pub fn adw_action_row_add_suffix(r: P, w: P);
     pub fn adw_action_row_set_activatable_widget(r: P, w: P);
-    pub fn adw_switch_row_new() -> P;
-    pub fn adw_switch_row_set_active(r: P, on: c_int);
-    pub fn adw_switch_row_get_active(r: P) -> c_int;
     pub fn adw_combo_row_new() -> P;
     pub fn adw_combo_row_set_model(r: P, m: P);
     pub fn adw_combo_row_set_selected(r: P, i: c_uint);

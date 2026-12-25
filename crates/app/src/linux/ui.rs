@@ -5,10 +5,11 @@ use super::command::{self, Mode};
 use super::ffi::*;
 use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_changed, when_clicked, CENTER, START};
 use super::switcher::{self, Switcher};
-use super::{actions, blocking, find, help, later, system, theme, web, with, Browser};
+use super::water::{self, Ink};
+use super::{actions, blocking, later, menu, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
 use crate::shared::places::{self, PLACES};
-use crate::shared::{import, logins, palette::tile, sleep, spaces};
+use crate::shared::{logins, menus, palette::tile, sleep, spaces};
 use std::cell::Cell;
 use std::ffi::{c_double, c_int};
 use std::time::Instant;
@@ -54,6 +55,7 @@ pub struct Ui {
     forward: P,
     reload: P,
     reload_icon: P,
+    pill: P,
     address: P,
     address_icon: P,
     address_text: P,
@@ -274,7 +276,8 @@ impl Ui {
             class(list, "navigation-sidebar tabs");
             gtk_list_box_set_selection_mode(list, 1);
             on(list, "row-activated", row_activated as *const (), 0);
-            gtk_viewport_set_child(view, list);
+            let tabs = water::under_list(list, 9.0);
+            gtk_viewport_set_child(view, tabs.root);
             gtk_viewport_set_scroll_to_focus(view, 0);
             gtk_scrolled_window_set_child(scroll, view);
             let col = gtk::column(0);
@@ -288,12 +291,12 @@ impl Ui {
             class(downloads, "flat downloads");
             gtk_widget_set_hexpand(downloads, 1);
             show(downloads, false);
-            let holder = row(2);
+            let holder = water::marked_row(2, Ink::Raised, 7.0).root;
             class(holder, "holder");
             let places = ["mail-unread", "document-edit", "system-lock-screen"].map(|i| icon_button(icon(i, 16), ""));
             for (i, w) in places.into_iter().enumerate() {
                 when(w, "clicked", move |b| actions::open_or_switch(b, PLACES[i].url));
-                on_press(w, 3, move |_, _, _| gtk::menu(w, vec![vec![gtk::item(format!("Remove {} From Here", PLACES[i].name), move |b| places::take_out(b, i))]]));
+                on_press(w, 3, move |b, _, _| menu::open(b, w, menus::place(b, i)));
                 add(holder, &[w]);
             }
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)\nRight-click for bookmarks, history and more"), |b| actions::open_or_switch(b, "volant://settings"));
@@ -373,6 +376,7 @@ impl Ui {
                 forward,
                 reload,
                 reload_icon,
+                pill,
                 address,
                 address_icon,
                 address_text,
@@ -642,99 +646,57 @@ pub fn scroll_to_active(_: &Browser) {
 // ---------------------------------------------------------------- menus
 
 fn tab_menu(b: &mut Browser, id: TabId) {
-    let (Some(r), Some(t)) = (b.ui.rows.iter().find(|r| r.id == id), b.tabs.get(id)) else { return };
-    let pin = if t.pinned { "Unpin Tab" } else { "Pin Tab" };
-    gtk::menu(
-        r.root,
-        vec![
-            vec![
-                gtk::item(pin, move |b| actions::toggle_pin(b, id)),
-                gtk::item("Duplicate Tab", move |b| sleep::duplicate(b, id)),
-                gtk::item("Copy Link", move |b| {
-                    let url = b.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
-                    system::copy_text(b, &url);
-                }),
-                gtk::item("Bookmarks", |b| actions::open_or_switch(b, "volant://bookmarks")),
-            ],
-            vec![
-                gtk::item("Close Tab", move |b| actions::close_tab(b, id)),
-                gtk::item("Close Other Tabs", move |b| {
-                    let others: Vec<TabId> = b.tabs.here().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
-                    others.into_iter().for_each(|o| actions::close_tab(b, o));
-                }),
-            ],
-            spaces::elsewhere(b, id).into_iter().map(|(to, words)| gtk::item(words, move |b| spaces::send(b, id, to))).collect(),
-        ],
-    );
+    let at = b.ui.rows.iter().find(|r| r.id == id).map(|r| r.root);
+    if let (Some(at), Some(m)) = (at, menus::tab(b, id)) {
+        menu::open(b, at, m);
+    }
 }
 
 /// The address's menu: what can be done with the page.
 pub fn page_menu(b: &mut Browser) {
-    let Some((id, url)) = b.tabs.active_tab().map(|t| (t.id, t.url.clone())) else { return };
-    if !url.starts_with("http") {
-        return gtk::menu(b.ui.address, vec![vec![gtk::keyed("Copy Address", "<Control><Shift>c", move |b| system::copy_text(b, &url)), zoom_back(b)]]);
+    if let Some(m) = menus::address(b) {
+        menu::open(b, b.ui.pill, m);
     }
-    let marked = if b.bookmarks.has(&url) { "Remove Bookmark" } else { "Bookmark This Page" };
-    let reader = if actions::in_reader(b, id) { "Leave Reader" } else { "Show Reader" };
-    gtk::menu(
-        b.ui.address,
-        vec![
-            vec![gtk::keyed(marked, "<Control><Shift>d", import::toggle), gtk::keyed("Copy Address", "<Control><Shift>c", move |b| system::copy_text(b, &url))],
-            vec![gtk::keyed("Find on Page…", "<Control>f", find::open), gtk::keyed(reader, "<Control><Alt>r", actions::toggle_reader), gtk::keyed("Print…", "<Control>p", actions::print)],
-            vec![gtk::keyed("Zoom In", "<Control>plus", |b| actions::zoom(b, 1)), gtk::keyed("Zoom Out", "<Control>minus", |b| actions::zoom(b, -1)), zoom_back(b)],
-        ],
-    );
-}
-
-fn zoom_back(b: &Browser) -> gtk::Item {
-    let now = b.tabs.active.and_then(|id| b.webs.get(&id)).map_or(1.0, |w| unsafe { webkit_web_view_get_zoom_level(w.view.ptr()) });
-    let words = if (now - 1.0).abs() < 0.01 { "Normal Size".into() } else { format!("Normal Size (Now {:.0}%)", now * 100.0) };
-    gtk::keyed(words, "<Control>0", |b| actions::zoom(b, 0))
 }
 
 /// New Tab's menu: the other ways to begin.
 pub fn new_tab_menu(b: &mut Browser) {
-    let mut all = vec![gtk::keyed("New Private Tab", "<Control><Shift>n", spaces::private)];
-    if spaces::can_add(b) {
-        all.push(gtk::item("New Space…", |b| switcher::name(b, None)));
-    }
-    if b.tabs.can_reopen() {
-        all.push(gtk::keyed("Reopen Closed Tab", "<Control><Shift>t", actions::reopen_closed));
-    }
-    gtk::menu(b.ui.new_tab, vec![all]);
+    menu::open(b, b.ui.new_tab, menus::new_tab(b));
 }
 
 /// Settings' menu (F10 too): the rest of what's Volant's own.
 pub fn settings_menu(b: &mut Browser) {
     // From the strip, while the sidebar's away.
     let at = if unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) != 0 } { b.ui.settings } else { b.ui.unhide };
-    if b.ui.page_full {
-        return;
+    if !b.ui.page_full {
+        menu::open(b, at, menus::settings(b));
     }
-    gtk::menu(
-        at,
-        vec![
-            vec![
-                gtk::keyed("Bookmarks", "<Control><Shift>o", |b| actions::open_or_switch(b, "volant://bookmarks")),
-                gtk::keyed("History", "<Control>h", |b| actions::open_or_switch(b, "volant://history")),
-                gtk::item("Passwords", |b| actions::open_or_switch(b, "volant://passwords")),
-            ],
-            vec![gtk::keyed("Keyboard Shortcuts", "<Control>question", help::shortcuts), gtk::item("About Volant", help::about)],
-        ],
-    );
+}
+
+/// Opens the menu of one of these, as a press on it would (for the smoke test).
+pub fn ask(b: &mut Browser, what: &str) {
+    match what {
+        "shield" => shield_menu(b),
+        "tab" => b.tabs.active.into_iter().for_each(|id| tab_menu(b, id)),
+        "space" => switcher::ask(b, volant_core::tabs::PRIVATE),
+        _ => {
+            if let Some((i, w)) = b.ui.places.iter().enumerate().next() {
+                menu::open(b, *w, menus::place(b, i));
+            }
+        }
+    }
 }
 
 /// The key beside the address: the one password there is, or a choice of them.
 fn key_pressed(b: &mut Browser) {
-    let all = logins::choices(b);
-    if all.len() == 1 {
+    if logins::choices(b).len() == 1 {
         return logins::fill(b, 0);
     }
-    gtk::menu(b.ui.key, vec![all.iter().enumerate().map(|(i, l)| gtk::item(logins::words(l), move |b| logins::fill(b, i))).collect()]);
+    menu::open(b, b.ui.key, menus::key(b));
 }
 
 fn shield_menu(b: &mut Browser) {
-    gtk::menu(b.ui.shield, vec![vec![gtk::item("Block Element…", |b| blocking::pick_element(b)), gtk::item("Blocker Settings…", |b| actions::open_or_switch(b, "volant://blocker"))]]);
+    menu::open(b, b.ui.shield, menus::shield(b));
 }
 
 // ---------------------------------------------------------------- the address and buttons

@@ -50,6 +50,7 @@ pub mod store;
 pub mod tabs;
 pub mod zip;
 pub mod ublock;
+pub mod water;
 
 /// Seconds since the Unix epoch.
 pub fn now() -> u64 {

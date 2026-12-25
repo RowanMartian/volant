@@ -4,9 +4,10 @@ use super::lists::Clock;
 use super::private::{self, frame, Head};
 use super::{News, Page};
 use crate::os::ffi::*;
-use crate::os::gtk::{self, add, class, column, icon, icon_button, item, label, row, set_class, set_icon, set_text, show, tip, when, when_clicked, word_button, words, CENTER};
-use crate::os::{actions, later, with, Browser};
+use crate::os::gtk::{self, add, class, column, icon, icon_button, label, row, set_class, set_icon, set_text, show, tip, when, when_clicked, word_button, words, CENTER};
+use crate::os::{actions, later, menu, water, with, Browser};
 use crate::shared::mail::{self, Health, Which, SERVICES};
+use crate::shared::menus::{Icon, Item};
 use crate::shared::palette::tile;
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_uint};
@@ -344,8 +345,8 @@ impl Mail {
                 add(chip, &[icon(mark, 16), name, size]);
                 let press = gtk::button(chip, &a.name);
                 class(press, "clip");
-                when(press, "clicked", move |_| {
-                    gtk::menu(press, vec![vec![item("Save to Downloads", move |b| mail::save(b, i, false)), item("Keep in the Vault", move |b| mail::save(b, i, true))]]);
+                when(press, "clicked", move |b| {
+                    menu::list(b, press, vec![vec![Item::new("Save to Downloads", SAVE, move |b| mail::save(b, i, false)), Item::new("Keep in the Vault", KEEP, move |b| mail::save(b, i, true))]]);
                 });
                 gtk_flow_box_append(self.clips, press);
             }
@@ -410,6 +411,23 @@ impl Mail {
 
 fn set_label(b: P, t: &str) {
     unsafe { set_text(gtk_widget_get_first_child(gtk_button_get_child(b)), t) };
+}
+
+const SAVE: Icon = Icon("folder-download", "square.and.arrow.down");
+const KEEP: Icon = Icon("system-lock-screen", "lock");
+const ONE: Icon = Icon("avatar-default", "person");
+const ALL: Icon = Icon("system-users", "person.2");
+const ADD: Icon = Icon("list-add", "plus");
+const REMOVE: Icon = Icon("user-trash", "trash");
+
+fn picture_of(r: Role) -> Icon {
+    match r {
+        Role::Inbox => Icon("mail-unread", "tray"),
+        Role::Sent => Icon("mail-send", "paperplane"),
+        Role::Archive => Icon("package-x-generic", "archivebox"),
+        Role::Junk => Icon("mail-mark-junk", "xmark.bin"),
+        Role::Trash => REMOVE,
+    }
 }
 
 /// A button that opens a menu: a word, and an arrow.
@@ -478,8 +496,8 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         gtk_widget_set_valign(search, CENTER);
         let check = icon_button(icon("view-refresh", 16), "Check for Mail");
         when_clicked(check, mail::check);
-        let menu = icon_button(icon("view-more", 16), "Accounts");
-        let head = private::head(b, "Mail", &[gtk::spring(), check, menu]);
+        let more_of = icon_button(icon("view-more", 16), "Accounts");
+        let head = private::head(b, "Mail", &[gtk::spring(), check, more_of]);
 
         // ---- the list
         let filters = row(6);
@@ -493,7 +511,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let more = word_button("Older Messages", "flat more", |_| {});
         gtk_widget_set_halign(more, CENTER);
         let col = column(6);
-        add(col, &[none, list, more]);
+        add(col, &[none, water::under_list(list, 10.0).root, more]);
         let scroll = gtk_scrolled_window_new();
         gtk_scrolled_window_set_policy(scroll, 2, 1);
         gtk_scrolled_window_set_child(scroll, col);
@@ -628,11 +646,11 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         g_signal_connect_data(list, c"row-activated".as_ptr(), chosen as *const (), Box::into_raw(Box::new(me.clone())) as P, drop_me as *const () as P, 0);
 
         let m = me.clone();
-        when(folder, "clicked", move |_| {
+        when(folder, "clicked", move |b| {
             let now = m.role.get();
             let items = ROLES.map(|r| {
                 let m = m.clone();
-                gtk::Item { ticked: Some(r == now), ..item(r.title(), move |b| {
+                Item::new(r.title(), picture_of(r), move |b| {
                     m.role.set(r);
                     m.open.set(None);
                     m.shut();
@@ -640,22 +658,23 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
                     mail::look(b, r);
                     m.look(b);
                     m.fill(b);
-                }) }
+                }).ticked(r == now)
             });
-            gtk::menu(m.folder, vec![items.into()]);
+            menu::list(b, m.folder, vec![items.into()]);
         });
         let m = me.clone();
         when(whose, "clicked", move |b| {
             let all = std::iter::once((None, "All accounts".to_string())).chain(b.mail.accounts.iter().map(|a| (Some(a.id), a.email.clone())));
             let items = all.map(|(id, name)| {
                 let to = m.clone();
-                gtk::Item { ticked: Some(m.account.get() == id), ..item(name, move |b| {
+                let unread = mail::unread(b, id);
+                Item::new(name, if id.is_some() { ONE } else { ALL }, move |b| {
                     to.account.set(id);
                     to.look(b);
                     to.fill(b);
-                }) }
+                }).note(if unread > 0 { unread.to_string() } else { String::new() }).ticked(m.account.get() == id)
             });
-            gtk::menu(m.whose, vec![items.collect()]);
+            menu::list(b, m.whose, vec![items.collect()]);
         });
         let m = me.clone();
         when_clicked(new_only, move |b| {
@@ -664,19 +683,19 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
             m.fill(b);
         });
         let m = me.clone();
-        when(menu, "clicked", move |b| {
+        when(more_of, "clicked", move |b| {
             let to = m.clone();
-            let mut all = vec![vec![item("Add Account…", move |b| {
+            let mut all = vec![vec![Item::new("Add Account…", ADD, move |b| {
                 to.show_form(b, true);
                 to.pick(0);
             })]];
             all.push(b.mail.accounts.iter().map(|a| {
                 let (id, email) = (a.id, a.email.clone());
-                item(format!("Remove {}…", a.email), move |b| {
+                Item::new(format!("Remove {}…", a.email), REMOVE, move |b| {
                     gtk::confirm(b, &format!("Remove {email}?"), "Its mail stays on its servers. What Volant kept of it here is deleted, and so is its password.", "Remove", move |b| mail::remove(b, id));
-                })
+                }).danger()
             }).collect());
-            gtk::menu(menu, all);
+            menu::list(b, more_of, all);
         });
         let m = me.clone();
         when(search, "search-changed", move |b| m.fill(b));

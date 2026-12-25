@@ -1,9 +1,8 @@
-//! GTK and libadwaita, a little handier: signals that call closures, menus,
+//! GTK and libadwaita, a little handier: signals that call closures,
 //! dialogs, and the rows Volant's pages are made of.
 
 use super::ffi::*;
 use super::{later, with, Browser};
-use std::cell::Cell;
 use std::ffi::{c_int, c_uint};
 use std::rc::Rc;
 
@@ -58,6 +57,14 @@ pub fn class(w: P, names: &str) {
 
 pub fn set_class(w: P, name: &str, on: bool) {
     unsafe { if on { gtk_widget_add_css_class(w, c(name).as_ptr()) } else { gtk_widget_remove_css_class(w, c(name).as_ptr()) } }
+    if name == "on" {
+        // What's behind the one in front goes there.
+        super::water::marked(w);
+    }
+}
+
+pub fn has_class(w: P, name: &str) -> bool {
+    unsafe { gtk_widget_has_css_class(w, c(name).as_ptr()) != 0 }
 }
 
 pub fn show(w: P, on: bool) {
@@ -310,10 +317,21 @@ pub fn action_row(title: &str, sub: &str, more: &[P]) -> P {
 }
 
 pub fn switch_row(title: &str, sub: &str, on: bool, f: impl Fn(&mut Browser, bool) + 'static) -> P {
-    let r = titled(unsafe { adw_switch_row_new() }, title, sub);
-    unsafe { adw_switch_row_set_active(r, on as c_int) };
-    when_changed(r, "active", move |b| f(b, unsafe { adw_switch_row_get_active(r) } != 0));
+    let s = super::water::switch(on);
+    let r = action_row(title, sub, &[s]);
+    unsafe {
+        adw_action_row_set_activatable_widget(r, s);
+        g_object_set_data_full(r, SWITCH.as_ptr(), s, None);
+    }
+    when_changed(s, "active", move |b| f(b, unsafe { gtk_switch_get_active(s) } != 0));
     r
+}
+
+const SWITCH: &std::ffi::CStr = c"volant-switch";
+
+/// Puts the switch of a [`switch_row`] where it should be.
+pub fn set_switch(row: P, on: bool) {
+    unsafe { gtk_switch_set_active(g_object_get_data(row, SWITCH.as_ptr()), on as c_int) };
 }
 
 /// A row to choose one of `all` in. `f` gets its place among them.
@@ -342,83 +360,6 @@ pub fn tag(r: P, title: &str, word: &str) {
     unsafe {
         adw_preferences_row_set_use_markup(r, 1);
         adw_preferences_row_set_title(r, c(&format!("{}  <span size=\"small\" weight=\"bold\" alpha=\"50%\">{word}</span>", escape(title))).as_ptr());
-    }
-}
-
-// ---------------------------------------------------------------- menus
-
-pub struct Item {
-    pub words: String,
-    /// The key that does the same, to show beside it.
-    pub key: &'static str,
-    /// It's one of a few to choose from, and whether it's the one.
-    pub ticked: Option<bool>,
-    pub act: Act,
-}
-
-pub fn item(words: impl Into<String>, act: impl Fn(&mut Browser) + 'static) -> Item {
-    keyed(words, "", act)
-}
-
-/// The same, with the key for it (such as "<Control>f") beside it.
-pub fn keyed(words: impl Into<String>, key: &'static str, act: impl Fn(&mut Browser) + 'static) -> Item {
-    Item { words: words.into(), key, ticked: None, act: Rc::new(act) }
-}
-
-thread_local!(static MENU: Cell<P> = const { Cell::new(NULL) });
-
-/// Closes the menu that's open, and says whether there was one (for the smoke test).
-pub fn close_menu() -> bool {
-    let m = MENU.with(|m| m.get());
-    if !m.is_null() {
-        unsafe { gtk_popover_popdown(m) };
-    }
-    !m.is_null()
-}
-
-/// Opens a menu under `parent`, or at a point in it.
-pub fn menu(parent: P, sections: Vec<Vec<Item>>) {
-    unsafe extern "C" fn closed(menu: P, _: P) {
-        MENU.with(|m| m.set(NULL));
-        let menu = Obj::own(g_object_ref(menu));
-        // What was chosen happens after it closes; then it can go.
-        super::after(0.3, move || gtk_widget_unparent(menu.ptr()));
-    }
-    unsafe {
-        let (model, group) = (Obj::own(g_menu_new()), Obj::own(g_simple_action_group_new()));
-        let mut n = 0;
-        for items in sections {
-            let section = Obj::own(g_menu_new());
-            for i in items {
-                let name = c(&format!("i{n}"));
-                let action = Obj::own(match i.ticked {
-                    Some(on) => g_simple_action_new_stateful(name.as_ptr(), NULL, g_variant_new_boolean(on as c_int)),
-                    None => g_simple_action_new(name.as_ptr(), NULL),
-                });
-                let act = i.act;
-                connect(action.ptr(), "activate", run1 as *const (), Rc::new(move |_| {
-                    let act = act.clone();
-                    // Once the menu has let go of the keyboard.
-                    super::after(0.05, move || with(move |b| act(b)));
-                }));
-                g_action_map_add_action(group.ptr(), action.ptr());
-                let item = Obj::own(g_menu_item_new(c(&i.words.replace('_', "__")).as_ptr(), c(&format!("menu.i{n}")).as_ptr()));
-                if !i.key.is_empty() {
-                    g_menu_item_set_attribute_value(item.ptr(), c"accel".as_ptr(), g_variant_new_string(c(i.key).as_ptr()));
-                }
-                g_menu_append_item(section.ptr(), item.ptr());
-                n += 1;
-            }
-            g_menu_append_section(model.ptr(), NONE, section.ptr());
-        }
-        let pop = gtk_popover_menu_new_from_model(model.ptr());
-        gtk_widget_insert_action_group(pop, c"menu".as_ptr(), group.ptr());
-        gtk_popover_set_has_arrow(pop, 0);
-        gtk_popover_set_position(pop, 3);
-        gtk_widget_set_parent(pop, parent);
-        on(pop, "closed", closed as *const (), 0);
-        gtk_popover_popup(pop);
-        MENU.with(|m| m.set(pop));
     }
 }
 

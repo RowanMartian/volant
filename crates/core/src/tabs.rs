@@ -246,9 +246,9 @@ impl Tabs {
         self.active
     }
 
-    /// Whether there's a closed tab to bring back.
-    pub fn can_reopen(&self) -> bool {
-        !self.closed.is_empty()
+    /// The closed tabs there are to bring back, the newest first, each with its number for [`Tabs::reopen_at`].
+    pub fn recently_closed(&self) -> Vec<(usize, &SavedTab)> {
+        self.closed.iter().enumerate().rev().map(|(i, c)| (i, &c.0)).collect()
     }
 
     /// Forgets the closed tabs of a space that's gone.
@@ -259,7 +259,15 @@ impl Tabs {
     /// Brings back the most recently closed tab (⇧⌘T), asleep if there's
     /// something to wake it to.
     pub fn reopen(&mut self, now: u64) -> Option<TabId> {
-        let (s, at, kept) = self.closed.pop()?;
+        self.reopen_at(self.closed.len().checked_sub(1)?, now)
+    }
+
+    /// The same, for any of them.
+    pub fn reopen_at(&mut self, i: usize, now: u64) -> Option<TabId> {
+        if i >= self.closed.len() {
+            return None;
+        }
+        let (s, at, kept) = self.closed.remove(i);
         self.enter(s.space);
         let id = self.open(&s.url, &s.title, s.pinned, false, now);
         let cur = self.index(id)?;
