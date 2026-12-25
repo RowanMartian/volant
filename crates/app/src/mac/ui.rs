@@ -554,6 +554,18 @@ fn layout_rows(b: &Browser) {
     }
 }
 
+/// Has the pointer over that tab, or none (for the smoke test).
+pub fn point_at_tab(b: &Browser, at: Option<usize>) {
+    for (i, r) in b.ui.rows.iter().enumerate() {
+        r.hit.set_hover(at == Some(i));
+    }
+}
+
+/// How many tabs are lit, and whether nothing's lit but tabs (for the smoke test).
+pub fn lit_tabs(b: &Browser) -> (usize, bool) {
+    b.ui.pools[2].lit(&b.ui.rows.iter().map(|r| &*r.hit as &NSView).collect::<Vec<_>>())
+}
+
 /// The plate goes behind the tab in front.
 fn mark_tab(b: &Browser) {
     if b.ui.marked.replace(b.tabs.space()) != b.tabs.space() {

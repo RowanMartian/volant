@@ -489,6 +489,19 @@ fn fluid() -> Vec<Step> {
         took.sort_by(f64::total_cmp);
         t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), all && took[4] < 60.0);
     })));
+    // The pointer goes over the tabs, past the one in front and back: each is lit where it is, and nothing's between them.
+    let well = Arc::new(Mutex::new(true));
+    for at in [Some(0), Some(1), None, Some(2), Some(1), Some(0), Some(2), Some(0), Some(1), Some(0)] {
+        let w = well.clone();
+        all.push((0.03, Box::new(move |b, _| super::ui::point_at_tab(b, at))));
+        all.push((0.02, Box::new(move |b, _| *w.lock().unwrap() &= super::ui::lit_tabs(b).1)));
+    }
+    all.push((0.6, Box::new(move |b, t| {
+        let (n, right) = super::ui::lit_tabs(b);
+        let front = b.tabs.here().position(|t| Some(t.id) == b.tabs.active) == Some(0);
+        t.check(&format!("tabs are lit where they are ({n} at the end)"), *well.lock().unwrap() && right && n == !front as usize);
+        super::ui::point_at_tab(b, None);
+    })));
     // The sidebar on its way out, held there: the page is right beside it, and between where it was and will be.
     for (p, n) in [(0.85, "65-panel-a"), (0.4, "65-panel-b"), (0.1, "65-panel-c")] {
         all.push((0.3, Box::new(move |b, _| super::ui::hold_sidebar(b, Some(p)))));

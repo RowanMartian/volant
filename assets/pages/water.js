@@ -31,11 +31,11 @@ class Drop {
     this.seen.to = 1;
     Drop.body(to).forEach((n, i) => { this.e[i].to = n; });
   }
-  dry() { this.seen.to = 0; }
+  dry(soon = false) { if (this.seen.to || soon) this.soon = soon; this.seen.to = 0; }
   settle() { for (const s of [...this.e, this.seen]) Object.assign(s, spring(s.to)); }
   step(dt) {
     for (const s of this.e) pull(s, dt, 25, 0.78);
-    pull(this.seen, dt, this.seen.to ? 26 : 60, 0.999);
+    pull(this.seen, dt, !this.seen.to && this.soon ? 60 : 26, 0.999);
     const done = this.e.every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);
     if (done) this.settle();
     return !done;
@@ -110,14 +110,25 @@ const sheetOf = (cls) => {
 };
 const pathIn = (s, cls) => { const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', cls); s.append(p); return p; };
 
-/* Puts `box` over water: a drop's behind the one of its things that's `on`, and a
-   fainter one goes along with the pointer over those that match `over`. */
+/* Puts `box` over water: a drop's behind the one of its things that's `on`, and what
+   matches `over` is lit a little when it's pointed at. Beside a drop that light stays
+   where it is, and comes up under the next one; with none there it goes along. */
 function water(box, { round = 7, over = ':scope > button', on = ':scope > .on' } = {}) {
   if (box.pool) return box.pool;
   box.classList.add('wet');
-  const s = sheetOf('water'), hover = pathIn(s, 'hover'), plate = pathIn(s, 'plate');
-  const drops = [[new Drop(), plate], [new Drop(), hover]];
-  let near = null;
+  const s = sheetOf('water'), lights = [0, 1, 2, 3].map(() => [new Drop(), pathIn(s, 'hover')]);
+  const drops = [[new Drop(), pathIn(s, 'plate')], ...lights];
+  let near = null, lit = 0, under = null;
+  const light = (x, to, goes) => {
+    if (!goes && (x !== under || !lights[lit][0].seen.to)) {
+      lights[lit][0].dry();
+      const want = Drop.body(to), there = lights.findIndex(([d]) => d.seen.at > 0 && d.e.every((s, i) => Math.abs(s.to - want[i]) < 1));
+      lit = there >= 0 ? there : lights.reduce((m, [d], i) => (d.seen.at < lights[m][0].seen.at ? i : m), 0);
+      if (there < 0) { lights[lit][0].put(to); lights[lit][0].seen.at = 0; }
+    }
+    under = x;
+    lights[lit][0].flow(to);
+  };
   const place = (x) => {
     if (!x || !x.isConnected || !x.offsetWidth) return null;
     let l = 0, t = 0;
@@ -134,7 +145,9 @@ function water(box, { round = 7, over = ':scope > button', on = ':scope > .on' }
   const stir = () => {
     if (!s.isConnected) box.prepend(s);
     const chosen = $(on, box);
-    [place(chosen), near && near !== chosen ? place(near) : null].forEach((to, i) => { if (to) drops[i][0].flow(to); else drops[i][0].dry(); });
+    const at = place(chosen), to = near && near !== chosen ? place(near) : null;
+    if (at) drops[0][0].flow(at); else drops[0][0].dry();
+    if (to) light(near, to, !at); else lights.forEach(([d]) => d.dry(!!near));
     if (still()) { drops.forEach(([d]) => d.settle()); show(); } else move(flow);
   };
   if (over) {

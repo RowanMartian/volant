@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_double, c_int, c_uint};
 use std::rc::Rc;
 use std::time::Instant;
-use volant_core::water::{Drop as Water, Outline, Place, Pond};
+use volant_core::water::{Drop as Water, Glow, Outline, Place, Pond};
 pub use volant_core::water::BANK;
 
 thread_local!(static LIVELY: Cell<bool> = const { Cell::new(true) });
@@ -65,8 +65,8 @@ pub struct Pool {
     /// Less than what it's behind by this much, on every side.
     inset: f64,
     drop: RefCell<Water>,
-    /// A lighter one, that goes along with the pointer.
-    hover: RefCell<Water>,
+    /// What the pointer's on is lit a little.
+    hover: RefCell<Glow>,
     near: Cell<Near>,
     /// The colour it has now, on its way to the one it should.
     shade: Cell<Color>,
@@ -126,15 +126,15 @@ impl Pool {
         self.bounds(w)
     }
 
-    /// Where the pointer is, if that isn't what the plate's behind already.
-    fn hovered(&self) -> Option<Place> {
+    /// What the pointer's on, and where that is, or whether that's what the plate's behind already.
+    fn hovered(&self) -> Result<(P, Place), bool> {
         let w = match self.near.get() {
-            Near::Nothing => return None,
+            Near::Nothing => return Err(false),
             Near::This(w) => w,
             Near::Row(list, y) => unsafe { gtk_list_box_get_row_at_y(list, y as c_int) },
         };
         let taken = unsafe { !w.is_null() && (gtk_widget_has_css_class(w, c"on".as_ptr()) != 0 || gtk_widget_get_state_flags(w) & SELECTED != 0) };
-        if taken { None } else { self.bounds(w) }
+        if taken { Err(true) } else { self.bounds(w).map(|at| (w, at)).ok_or(false) }
     }
 
     fn point(&self, near: Near) {
@@ -203,7 +203,8 @@ impl Pool {
         let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         let mut d = self.drop.borrow_mut();
         let tied = self.tied.get().is_some_and(|t| t.elapsed().as_secs_f64() < 0.26);
-        match self.target() {
+        let target = self.target();
+        match target {
             Some(to) if tied => d.carry(to),
             Some(to) => d.flow(to),
             None => d.dry(),
@@ -213,8 +214,8 @@ impl Pool {
         }
         let mut h = self.hover.borrow_mut();
         match self.hovered() {
-            Some(to) => h.flow(to),
-            None => h.dry(),
+            Ok((w, to)) => h.over(w as usize, to, target.is_none()),
+            Err(chosen) => h.none(chosen),
         }
         if !LIVELY.with(|l| l.get()) {
             h.settle();
@@ -256,12 +257,11 @@ impl Pool {
                 _ => {}
             }
         }
-        let h = self.hover.borrow();
-        if h.seen() > 0.01 {
+        for h in self.hover.borrow().drops() {
             let mut color = Color::default();
             unsafe { gtk_widget_get_color(self.root, &mut color) };
             color.a *= 0.06 * h.seen() as f32;
-            fill(snapshot, &h, self.round, color);
+            fill(snapshot, h, self.round, color);
         }
         if d.seen() < 0.01 {
             return;

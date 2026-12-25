@@ -25,7 +25,7 @@ pub struct Pull(pub f64, pub f64);
 
 /// How a drop goes.
 const MOVE: Pull = Pull(25.0, 0.78);
-/// How it comes up, and how it goes: that's quicker, so it's out of the way of one that comes.
+/// How it comes up and goes, and how it goes when another comes to where it is: it's out of the way by then.
 const SEEN: Pull = Pull(26.0, 1.0);
 const GONE: Pull = Pull(60.0, 1.0);
 /// How a side panel comes and goes, and the page with it. (Never too far: there's nothing behind it.)
@@ -102,6 +102,8 @@ pub struct Drop {
     body: [Spring; 4],
     /// 1 if it's there to be seen, 0 if not.
     seen: Spring,
+    /// It goes quickly.
+    makes_way: bool,
 }
 
 impl Drop {
@@ -141,7 +143,16 @@ impl Drop {
 
     /// It's in the way of nobody: it goes, where it is.
     pub fn dry(&mut self) {
+        if !self.is_dry() {
+            self.makes_way = false;
+        }
         self.seen.to = 0.0;
+    }
+
+    /// The same, but another one's coming to where it is.
+    pub fn make_way(&mut self) {
+        self.seen.to = 0.0;
+        self.makes_way = true;
     }
 
     pub fn is_dry(&self) -> bool {
@@ -158,7 +169,7 @@ impl Drop {
         // (A frame that was very late isn't made up for.)
         let dt = dt.clamp(0.0, 0.05);
         self.body.iter_mut().for_each(|s| s.step(dt, MOVE));
-        self.seen.step(dt, if self.is_dry() { GONE } else { SEEN });
+        self.seen.step(dt, if self.is_dry() && self.makes_way { GONE } else { SEEN });
         let still = self.body.iter().all(|s| s.is_still(0.12)) && self.seen.is_still(0.01);
         if still {
             self.settle();
@@ -273,6 +284,64 @@ impl Drop {
         }
         all.push((d.outline(r), d.seen()));
         all
+    }
+}
+
+/// What's under the pointer, lit a little. Beside a drop that marks what's
+/// chosen it stays where it is, and comes up under what's pointed at next while it
+/// goes from the last: two things that go about in one list, and through each
+/// other, are one too many. Where there's no such drop it goes along with the pointer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glow {
+    all: [Drop; 4],
+    now: usize,
+    /// What it's under, by any number that's only that one's.
+    who: usize,
+}
+
+/// Which of these should come up at `to`, and whether it's there still: else it's the one there's least of.
+pub fn next_glow(all: &[Drop], to: Place) -> (usize, bool) {
+    let there = |d: &Drop| {
+        let (a, b) = (d.to(), to);
+        d.seen() > 0.0 && (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1.0
+    };
+    let least = || (0..all.len()).min_by(|a, b| all[*a].seen().total_cmp(&all[*b].seen())).unwrap_or(0);
+    all.iter().position(there).map_or_else(|| (least(), false), |i| (i, true))
+}
+
+impl Glow {
+    /// The pointer's over `who`, which is there. `goes`: it goes along.
+    pub fn over(&mut self, who: usize, to: Place, goes: bool) {
+        if !goes && (who != self.who || self.all[self.now].is_dry()) {
+            self.all[self.now].dry();
+            let (next, there) = next_glow(&self.all, to);
+            self.now = next;
+            if !there {
+                self.all[next].come(to, 0.0);
+            }
+        }
+        self.who = who;
+        self.all[self.now].flow(to);
+    }
+
+    /// It's over nothing, or over what's `chosen`.
+    pub fn none(&mut self, chosen: bool) {
+        for d in &mut self.all {
+            if chosen { d.make_way() } else { d.dry() }
+        }
+    }
+
+    pub fn settle(&mut self) {
+        self.all.iter_mut().for_each(|d| d.settle());
+    }
+
+    /// Lets `dt` seconds go by. False once it's still.
+    pub fn step(&mut self, dt: f64) -> bool {
+        self.all.iter_mut().fold(false, |more, d| d.step(dt) | more)
+    }
+
+    pub fn drops(&self) -> impl Iterator<Item = &Drop> {
+        self.all.iter().filter(|d| d.seen() > 0.01)
     }
 }
 
@@ -512,11 +581,49 @@ mod tests {
     fn it_is_gone_before_another_comes() {
         let mut d = Drop::default();
         d.put(A);
-        d.dry();
+        d.make_way();
         (0..4).for_each(|_| { d.step(1.0 / 60.0); });
         assert!(d.seen() < 0.1, "{}", d.seen());
         d.come(B, 36.0);
         assert_eq!((d.at().x, d.to(), d.seen()), (B.x + 36.0, B, 0.0));
+    }
+
+    #[test]
+    fn a_glow_beside_a_plate_stays_where_it_is() {
+        let tab = |i: usize| Place::new(8.0, i as f64 * 38.0, 240.0, 36.0);
+        let mut g = Glow::default();
+        // Over a few, over a gap, over the chosen one, and back and forth as fast as it goes.
+        for who in [1, 2, 3, 0, 3, 9, 1, 2, 1, 2, 1, 2, 5, 6, 7, 8] {
+            match who {
+                0 => g.none(false),
+                9 => g.none(true),
+                _ => g.over(who, tab(who), false),
+            }
+            for _ in 0..3 {
+                g.step(1.0 / 60.0);
+                // Each is right behind one of them, and as it is when it's still.
+                assert!(g.drops().all(|d| d.is_plain() && (1..9).any(|i| d.at() == tab(i))));
+            }
+        }
+        while g.step(1.0 / 60.0) {}
+        assert_eq!(g.drops().map(|d| (d.at(), d.seen())).collect::<Vec<_>>(), [(tab(8), 1.0)]);
+        // A gap that's crossed is hardly noticed.
+        g.none(false);
+        g.step(1.0 / 60.0);
+        g.over(8, tab(8), false);
+        let least = (0..20).map(|_| { g.step(1.0 / 60.0); g.drops().next().map_or(0.0, |d| d.seen()) }).fold(1.0, f64::min);
+        assert!(least > 0.8 && g.drops().count() == 1, "{least}");
+        // What it's under moves: it goes along.
+        g.over(8, tab(7), false);
+        g.step(1.0 / 60.0);
+        assert!(g.drops().count() == 1 && !g.drops().next().unwrap().is_plain());
+        // And with no plate there it goes from one to the other.
+        let mut g = Glow::default();
+        g.over(1, tab(1), true);
+        while g.step(1.0 / 60.0) {}
+        g.over(2, tab(2), true);
+        g.step(1.0 / 60.0);
+        assert!(g.drops().count() == 1 && !g.drops().next().unwrap().is_plain());
     }
 
     #[test]

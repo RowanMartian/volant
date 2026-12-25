@@ -17,7 +17,7 @@ use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect};
 use objc2_quartz_core::{CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming, CAShapeLayer, CATransaction};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use volant_core::water::{Drop as Water, Outline, Place, Pond};
+use volant_core::water::{next_glow, Drop as Water, Outline, Place, Pond};
 pub use volant_core::water::BANK;
 
 /// Outlines for each second. (Core Animation draws what's between them.)
@@ -166,6 +166,12 @@ impl Plate {
         }
     }
 
+    fn make_way(&self) {
+        if self.now().seen() > 0.0 {
+            self.change(|d| d.make_way());
+        }
+    }
+
     /// Whether that's where it is, or is going (for the smoke test).
     pub fn is_for(&self, r: NSRect) -> bool {
         let d = self.drop.get();
@@ -178,12 +184,14 @@ impl Plate {
     }
 }
 
-/// The plate behind the one that's chosen, and a lighter drop that goes along
-/// with the pointer over the others.
+/// The plate behind the one that's chosen, and what's under the pointer lit a
+/// little: beside a plate that stays where it is, and else it goes along (`Glow`
+/// in `volant_core::water` has the reason; here each drop has a layer).
 pub struct Pool {
     host: Retained<NSView>,
     pub plate: Plate,
-    over: Plate,
+    over: [Plate; 4],
+    lit: Cell<usize>,
     /// What the pointer's over, and what's chosen, by where they are in memory.
     near: Cell<usize>,
     chosen: Cell<usize>,
@@ -195,7 +203,7 @@ fn who(v: &NSView) -> usize {
 
 impl Pool {
     pub fn new(host: &NSView, round: f64) -> Rc<Self> {
-        Rc::new(Self { host: host.retain(), over: Plate::new(host, round), plate: Plate::new(host, round), near: Cell::new(0), chosen: Cell::new(0) })
+        Rc::new(Self { host: host.retain(), over: [0; 4].map(|_| Plate::new(host, round)), lit: Cell::new(0), plate: Plate::new(host, round), near: Cell::new(0), chosen: Cell::new(0) })
     }
 
     /// A pool for these, which tell it when they're pointed at.
@@ -209,7 +217,7 @@ impl Pool {
 
     pub fn paint(&self, plate: Rgba, over: Rgba) {
         self.plate.paint(plate);
-        self.over.paint(over);
+        self.over.iter().for_each(|p| p.paint(over));
     }
 
     fn place_of(&self, v: &NSView) -> NSRect {
@@ -224,7 +232,7 @@ impl Pool {
             None => self.plate.dry(),
         }
         if self.near.get() == self.chosen.get() {
-            self.over.dry();
+            self.make_way();
         }
     }
 
@@ -233,15 +241,28 @@ impl Pool {
         self.chosen.set(who(v));
         let to = place(self.place_of(v));
         self.plate.change(|d| d.come(to, from));
-        self.over.dry();
+        self.make_way();
     }
 
     /// The pointer came over `v`, or it's no longer there.
     pub fn point(&self, v: &NSView, on: bool) {
         let me = who(v);
         if on {
-            self.near.set(me);
-            if self.chosen.get() == me { self.over.dry() } else { self.over.flow(self.place_of(v)) }
+            let before = self.near.replace(me);
+            if self.chosen.get() == me {
+                return self.make_way();
+            }
+            let to = self.place_of(v);
+            let lit = &self.over[self.lit.get()];
+            if self.chosen.get() != 0 && (before != me || lit.drop.get().is_dry()) {
+                lit.dry();
+                let (next, there) = next_glow(&self.over.each_ref().map(|p| p.now()), place(to));
+                self.lit.set(next);
+                if !there {
+                    return self.over[next].change(|d| d.come(place(to), 0.0));
+                }
+            }
+            self.over[self.lit.get()].flow(to);
         } else if self.near.get() == me {
             self.leave();
         }
@@ -249,7 +270,17 @@ impl Pool {
 
     pub fn leave(&self) {
         self.near.set(0);
-        self.over.dry();
+        self.over.iter().for_each(|p| p.dry());
+    }
+
+    fn make_way(&self) {
+        self.over.iter().for_each(|p| p.make_way());
+    }
+
+    /// How many are lit this moment, and whether each is right behind one of these (for the smoke test).
+    pub fn lit(&self, all: &[&NSView]) -> (usize, bool) {
+        let on: Vec<Water> = self.over.iter().map(|p| p.now()).filter(|d| d.seen() > 0.01).collect();
+        (on.len(), on.iter().all(|d| all.iter().any(|v| near(d.at(), place(self.place_of(v))))))
     }
 }
 
