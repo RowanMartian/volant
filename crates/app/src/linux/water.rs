@@ -180,11 +180,6 @@ impl Pool {
         good
     }
 
-    /// How far it's drawn out just now (for the smoke test).
-    pub fn stretch(&self) -> f64 {
-        self.drop.borrow().stretch()
-    }
-
     /// One frame. False if there's no need for another.
     fn flow(&self) -> bool {
         let now = Instant::now();
@@ -725,11 +720,6 @@ pub fn switch(on_now: bool) -> P {
     }
 }
 
-/// How far the knob of a switch is drawn out just now (for the smoke test).
-pub fn knob_stretch(w: P) -> f64 {
-    Knob::of(w).map_or(0.0, |k| k.drop.borrow().stretch())
-}
-
 /// Presses the button with that word on the page in front, or its first switch if there's none (for the smoke test).
 pub fn press(b: &Browser, word: &str) {
     unsafe fn find(w: P, word: &str) -> P {
@@ -741,8 +731,13 @@ pub fn press(b: &Browser, word: &str) {
         }
         let mut child = gtk_widget_get_first_child(w);
         while !child.is_null() {
-            if !word.is_empty() && text(g_type_name_from_instance(child)) == "GtkLabel" && text(gtk_label_get_text(child)) == word && text(g_type_name_from_instance(w)) == "GtkButton" {
-                return w;
+            if !word.is_empty() && text(g_type_name_from_instance(child)) == "GtkLabel" && text(gtk_label_get_text(child)) == word {
+                // (There may be a picture beside it, and so something round both.)
+                for w in [w, gtk_widget_get_parent(w)] {
+                    if text(g_type_name_from_instance(w)) == "GtkButton" {
+                        return w;
+                    }
+                }
             }
             let found = find(child, word);
             if !found.is_null() {

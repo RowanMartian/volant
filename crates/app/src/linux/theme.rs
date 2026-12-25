@@ -338,7 +338,6 @@ popover.fluid .back label { font-weight: bold; }
 @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
 @keyframes appear { from { opacity: 0; } }
 @keyframes appear-too { from { opacity: 0; } }
-@keyframes drop-in { from { opacity: 0; transform: translateY(-10px); } }
 @keyframes slide-in { from { opacity: 0; transform: translateX(-14px); } }
 @keyframes from-right { from { opacity: 0; transform: translateX(36px); } }
 @keyframes from-left { from { opacity: 0; transform: translateX(-36px); } }

@@ -1046,7 +1046,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let head = private::head(b, "Vault", &[gtk::spring(), more]);
         let tools = row(2);
         class(tools, "tools");
-        add(tools, &[hold, search, starred, smaller, larger, sort, select]);
+        add(tools, &[hold, search, water::buttons(2, 9.0, &[starred, smaller, larger, sort, select])]);
 
         // ---- photos
         let model = gtk_string_list_new([NONE].as_ptr());

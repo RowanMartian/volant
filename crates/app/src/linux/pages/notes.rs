@@ -514,7 +514,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let copy = icon_button(icon("edit-copy", 16), "Copy the Text");
         let delete = icon_button(icon("user-trash", 16), "Delete…");
         let tools = row(2);
-        add(tools, &[back, hold, gtk::spring(), undo, redo, pin, copy, delete]);
+        add(tools, &[back, hold, gtk::spring(), water::buttons(2, 9.0, &[undo, redo, pin, copy, delete])]);
         class(tools, "tools");
 
         // ---- the page

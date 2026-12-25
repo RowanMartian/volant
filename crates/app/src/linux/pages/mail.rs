@@ -497,7 +497,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let check = icon_button(icon("view-refresh", 16), "Check for Mail");
         when_clicked(check, mail::check);
         let more_of = icon_button(icon("view-more", 16), "Accounts");
-        let head = private::head(b, "Mail", &[gtk::spring(), check, more_of]);
+        let head = private::head(b, "Mail", &[gtk::spring(), water::buttons(2, 9.0, &[check, more_of])]);
 
         // ---- the list
         let filters = row(6);
@@ -531,7 +531,7 @@ pub fn make(b: &Browser) -> Rc<dyn Page> {
         let trash = icon_button(icon("user-trash", 16), "Move to the Trash (Delete)");
         let tools = row(2);
         class(tools, "tools");
-        add(tools, &[back, gtk::spring(), seen, star, archive, trash]);
+        add(tools, &[back, gtk::spring(), water::buttons(2, 9.0, &[seen, star, archive, trash])]);
         let subject = words("", "title-3");
         gtk_label_set_selectable(subject, 1);
         let face_ = gtk_label_new(c"".as_ptr());

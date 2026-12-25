@@ -3,6 +3,7 @@
 
 use super::{News, Page};
 use crate::os::ffi::*;
+use crate::os::water;
 use crate::os::gtk::{self, add, class, column, icon, icon_button, label, row, set_text, show, tip, when, when_clicked, word_button, words, CENTER};
 use crate::os::{later, with, Browser};
 use crate::shared::pages::handle;
@@ -212,7 +213,7 @@ pub fn head(b: &Browser, title: &str, more: &[P]) -> Head {
         when_clicked(lock, locker::lock);
         let set = icon_button(icon("changes-allow", 16), "Set a Pass…");
         when_clicked(set, |b| ask_pass(b, Ask::Set));
-        add(line, &[lock, set]);
+        add(line, &[water::buttons(2, 9.0, &[lock, set])]);
         // Suggested once, and never again.
         let offer = row(10);
         class(offer, "offer");
