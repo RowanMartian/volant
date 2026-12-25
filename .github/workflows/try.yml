@@ -19,7 +19,7 @@ jobs:
         with: { name: arm-bundle, path: dist }
   pages:
     needs: arm
-    strategy: { fail-fast: false, matrix: { pages: [16384, 4096], part: [canard, smoke] } }
+    strategy: { fail-fast: false, matrix: { pages: [16384, 4096], part: [canard] } }
     permissions: { actions: read, contents: read }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90

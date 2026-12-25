@@ -39,7 +39,11 @@ fn serve() -> Option<(u16, Asked)> {
                         break;
                     }
                 }
-                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // Connections are made in advance, and some close without having asked for anything.
+                let Some(path) = head.split_whitespace().nth(1).map(str::to_string) else {
+                    *count.lock().unwrap().entry(String::new()).or_default() += 1;
+                    return;
+                };
                 // As far away as a typical site.
                 if path == "/" || path == "/plain" {
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -94,6 +98,10 @@ fn ask(b: &Browser, id: TabId, r: &R, js: &str, then: impl FnOnce(&mut Run, Stri
         Some(w) => web::ask(w, js, move |t| then(&mut r.borrow_mut(), t.unwrap_or_else(|| "no answer".into()))),
         None => then(&mut r.borrow_mut(), "no view".into()),
     }
+}
+
+fn asked_for(r: &Run, n: u32) -> String {
+    format!("asked for {n} times, and {} connections asked for nothing", r.times(""))
 }
 
 /// Times how long the page asked for just now takes to be on the screen.
@@ -219,7 +227,8 @@ pub fn start(b: &mut Browser) {
         (2.5, Box::new(|b, r| {
             let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
             let (n, visits) = (r.borrow().times("/"), b.history.get(&url).map_or(0, |p| p.visits));
-            r.borrow_mut().check("the page loads ahead", n == 1, &format!("asked for {n} times"));
+            let asked = asked_for(&r.borrow(), n);
+            r.borrow_mut().check("the page loads ahead", n == 1, &asked);
             r.borrow_mut().check("out of sight of the history", visits == 6 && b.tabs.list.iter().all(|t| t.url != url), &visits.to_string());
             let typed = volant_core::omnibox::resolve(&volant_core::omnibox::display(&url), &b.settings.engine);
             time(r, "a page made ahead", "/", Instant::now());
@@ -229,7 +238,8 @@ pub fn start(b: &mut Browser) {
             let Some(id) = b.tabs.active else { return };
             let url = format!("{}/", r.borrow().site.replace("127.0.0.1", "localhost"));
             let (n, visits) = (r.borrow().times("/"), b.history.get(&url).map_or(0, |p| p.visits));
-            r.borrow_mut().check("Return shows it, without asking again", n == 1, &format!("asked for {n} times"));
+            let asked = asked_for(&r.borrow(), n);
+            r.borrow_mut().check("Return shows it, without asking again", n == 1, &asked);
             r.borrow_mut().check("and it's been visited", visits == 7 && b.tabs.get(id).is_some_and(|t| t.url == url && t.title == "Page /"), &visits.to_string());
             ask(b, id, r, "location.pathname+'|'+document.visibilityState+'|'+innerWidth+'|'+history.length", |r, got| {
                 let wide = got.split('|').nth(2).and_then(|w| w.parse::<u32>().ok()).is_some_and(|w| w > 300);
