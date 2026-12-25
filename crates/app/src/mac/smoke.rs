@@ -490,7 +490,7 @@ fn fluid() -> Vec<Step> {
         t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), all && took[4] < 60.0);
     })));
     // The sidebar on its way out, held there: the page is right beside it, and between where it was and will be.
-    for (p, n) in [(0.75, "65-panel-a"), (0.4, "65-panel-b"), (0.1, "65-panel-c")] {
+    for (p, n) in [(0.85, "65-panel-a"), (0.4, "65-panel-b"), (0.1, "65-panel-c")] {
         all.push((0.3, Box::new(move |b, _| super::ui::hold_sidebar(b, Some(p)))));
         all.push((0.4, Box::new(move |b, t| {
             let (x, y) = super::anim::seen_from(&b.ui.content, &b.ui.root);

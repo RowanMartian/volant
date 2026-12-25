@@ -420,6 +420,10 @@ impl Panel {
     fn carry(&self, ui: &Ui, all: &[f64]) {
         anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
         anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+        // The window's own buttons stay where they are: these are gone before they'd be under them.
+        for b in [&ui.back, &ui.forward, &ui.reload] {
+            anim::veil(&b.hit, all.iter().map(|p| ((p - 0.74) / 0.26).clamp(0.0, 1.0)));
+        }
     }
 
     /// It's where it belongs.
@@ -428,6 +432,9 @@ impl Panel {
         self.moves.set(false);
         anim::release(&ui.sidebar);
         anim::release(&ui.content);
+        for b in [&ui.back, &ui.forward, &ui.reload] {
+            anim::release(&b.hit);
+        }
     }
 }
 

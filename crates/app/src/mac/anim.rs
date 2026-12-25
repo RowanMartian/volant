@@ -76,9 +76,23 @@ pub fn carry(v: &NSView, all: impl Iterator<Item = (f64, f64)>) {
     put(v, 0.0, all.map(|(x, y)| Off { x, y, ..RIGHT_THERE }), true);
 }
 
-/// `v` is where it is again.
+/// Shows this much of `v` at each frame, and has it stay so until it's [`release`]d.
+pub fn veil(v: &NSView, all: impl Iterator<Item = f64>) {
+    let Some(layer) = v.layer().filter(|_| on()) else { return };
+    let whole = v.alphaValue();
+    let steps: Vec<Retained<AnyObject>> = all.map(|s| NSNumber::new_f64(s * whole).into_super().into_super().into_super()).collect();
+    let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("opacity")));
+    unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
+    a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
+    a.setRemovedOnCompletion(false);
+    a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+    layer.addAnimation_forKey(&a, Some(&ns("volant.veil")));
+}
+
+/// `v` is where it is again, and all there.
 pub fn release(v: &NSView) {
     if let Some(l) = v.layer() {
+        l.removeAnimationForKey(&ns("volant.veil"));
         l.removeAnimationForKey(&ns("volant.move"));
     }
 }
