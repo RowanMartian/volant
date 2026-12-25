@@ -219,6 +219,7 @@ extern "C" {
     pub fn gtk_list_box_insert(l: P, row: P, at: c_int);
     pub fn gtk_list_box_row_get_index(r: P) -> c_int;
     pub fn gtk_list_box_remove(l: P, row: P);
+    pub fn gtk_list_box_get_row_at_y(l: P, y: c_int) -> P;
     pub fn gtk_list_box_get_selected_row(l: P) -> P;
     pub fn gtk_list_box_select_row(l: P, row: P);
     pub fn gtk_list_box_set_selection_mode(l: P, mode: c_int);
@@ -284,6 +285,7 @@ extern "C" {
     pub fn gtk_widget_get_height(w: P) -> c_int;
     pub fn gtk_widget_compute_bounds(w: P, of: P, out: *mut [f32; 4]) -> c_int;
     pub fn gtk_widget_set_can_focus(w: P, on: c_int);
+    pub fn gtk_widget_get_state_flags(w: P) -> u32;
     pub fn gtk_widget_activate(w: P) -> c_int;
     pub fn gtk_widget_grab_focus(w: P) -> c_int;
     pub fn gtk_widget_has_focus(w: P) -> c_int;
@@ -475,10 +477,6 @@ extern "C" {
     pub fn adw_action_row_add_prefix(r: P, w: P);
     pub fn adw_action_row_add_suffix(r: P, w: P);
     pub fn adw_action_row_set_activatable_widget(r: P, w: P);
-    pub fn adw_combo_row_new() -> P;
-    pub fn adw_combo_row_set_model(r: P, m: P);
-    pub fn adw_combo_row_set_selected(r: P, i: c_uint);
-    pub fn adw_combo_row_get_selected(r: P) -> c_uint;
     pub fn adw_entry_row_new() -> P;
     pub fn adw_entry_row_set_show_apply_button(r: P, on: c_int);
     pub fn adw_entry_row_add_suffix(r: P, w: P);

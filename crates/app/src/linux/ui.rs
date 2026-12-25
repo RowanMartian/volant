@@ -222,9 +222,7 @@ impl Ui {
             class(back, "back");
             class(forward, "forward");
             class(reload, "reload");
-            for w in [reload, forward, back] {
-                adw_header_bar_pack_end(head, w);
-            }
+            adw_header_bar_pack_end(head, water::buttons(2, 9.0, &[back, forward, reload]));
             adw_toolbar_view_add_top_bar(side, head);
 
             let pill = row(0);
@@ -250,7 +248,7 @@ impl Ui {
             for w in [key, shield, reader] {
                 class(w, "dips");
             }
-            add(pill, &[address, key, shield, reader]);
+            add(pill, &[address, water::buttons(0, 6.0, &[key, shield, reader])]);
 
             let switcher = Switcher::new();
             switcher::listen(side);
@@ -291,7 +289,8 @@ impl Ui {
             class(downloads, "flat downloads");
             gtk_widget_set_hexpand(downloads, 1);
             show(downloads, false);
-            let holder = water::marked_row(2, Ink::Raised, 7.0).root;
+            let pool = water::marked_row(2, Ink::Raised, 7.0);
+            let holder = pool.root;
             class(holder, "holder");
             let places = ["mail-unread", "document-edit", "system-lock-screen"].map(|i| icon_button(icon(i, 16), ""));
             for (i, w) in places.into_iter().enumerate() {
@@ -299,6 +298,7 @@ impl Ui {
                 on_press(w, 3, move |b, _, _| menu::open(b, w, menus::place(b, i)));
                 add(holder, &[w]);
             }
+            water::follow(&pool, &places);
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)\nRight-click for bookmarks, history and more"), |b| actions::open_or_switch(b, "volant://settings"));
             class(settings, "gear");
             let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);

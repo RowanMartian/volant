@@ -172,6 +172,7 @@ const CSS: &str = "
 .volant .newtabline button { font-weight: normal; padding: 0 10px; min-height: 34px; }
 .volant .newtabline button.named { background-color: alpha(currentColor, .08); font-size: .9em; min-height: 26px; }
 .volant .tabs { background: none; padding: 0; }
+.volant .wet > row:hover, .volant .wet > row:active { background: none; }
 .volant .tabs > row { padding: 0 4px 0 10px; margin: 0 8px 2px 8px; min-height: 0; border-radius: 9px; }
 .volant .tabs > row > revealer > box { min-height: 36px; }
 .volant .tabs > row.last-pin { margin-bottom: 14px; }
@@ -198,19 +199,20 @@ const CSS: &str = "
 .volant .loadbar { background-color: @accent_bg_color; border-radius: 0 2px 2px 0; }
 .volant .scrim { background-color: alpha(black, .25); }
 
-.volant .panel { background-color: @popover_bg_color; border-radius: 15px; padding: 8px; margin: 12px; }
+.volant .panel { padding: 8px; }
 .volant .panel > entry { background: none; outline: none; min-height: 44px; font-size: 1.25em; padding: 0 10px; }
 .volant .panel .row { border-radius: 9px; min-height: 46px; padding: 0 12px; }
 .volant .panel .row:hover { background-color: alpha(currentColor, .05); }
-.volant .panel .row.on { background-color: alpha(@accent_bg_color, .25); }
+.volant .panel .row.on { background: none; }
 
-.volant .bar { background-color: @popover_bg_color; border-radius: 12px; padding: 6px; margin: 10px; }
+.volant .bar { padding: 6px; }
 .volant .bar > label { margin: 0 8px; }
 
 .volant popover > contents { background-color: @popover_bg_color; border: none; box-shadow: none; }
 /* Volant's own menus: a drop of water goes behind the lines. */
 .volant popover.fluid, .volant popover.fluid > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; }
-popover.fluid .bank { padding: 14px; }
+.volant .bank { padding: 14px; }
+.volant .flows button, .volant .flows button:hover, .volant .flows button:active { background: none; box-shadow: none; }
 popover.fluid .sheet-of { padding: 7px; }
 popover.fluid .line { padding: 0 11px; min-height: 34px; border-radius: 10px; font-weight: normal; }
 popover.fluid button.line, popover.fluid button.line:hover, popover.fluid button.line:active, popover.fluid button.tile-of, popover.fluid button.tile-of:hover, popover.fluid button.tile-of:active { background: none; outline: none; box-shadow: none; }
@@ -289,6 +291,7 @@ popover.fluid .back label { font-weight: bold; }
 .volant .private .pot { min-width: 16px; min-height: 16px; border-radius: 8px; }
 .volant .private .pot.pot0 { background-color: currentColor; }
 .volant .private .nib { background-color: currentColor; border-radius: 99px; }
+.volant button.chooser { min-height: 32px; padding: 0 12px; border-radius: 9px; font-weight: normal; background-color: alpha(currentColor, .07); }
 .volant .private button.chooser { min-height: 28px; padding: 0 10px; border-radius: 8px; font-weight: 600; background-color: alpha(currentColor, .07); }
 .volant .private button.chooser.on { background-color: @accent_bg_color; color: @accent_fg_color; }
 .volant .private .mail > row { padding: 10px 12px; margin: 0 0 2px 0; border-radius: 10px; min-height: 0; }
@@ -343,7 +346,7 @@ popover.fluid .back label { font-weight: bold; }
 @keyframes turn { from { transform: rotate(-90deg); } }
 @keyframes turn-too { from { transform: rotate(-90deg); } }
 .lively.volant, .lively .stage, .lively .page, .lively .sidebar-pane, .lively .track, .lively .holder, .lively .address { transition: background-color 260ms ease-out; }
-.lively .opens { animation: drop-in 160ms ease-out; }
+.lively .opens { animation: appear 90ms ease-out; }
 .lively .opens.scrim { animation: appear 160ms ease-out; }
 .lively .goes { animation: go 120ms ease-in forwards; }
 .lively .tabs > row.new { animation: slide-in 180ms ease-out; }
@@ -354,7 +357,14 @@ popover.fluid .back label { font-weight: bold; }
 .lively .tabs > row button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
 .lively .address button.go.one label { animation: appear 180ms ease-out; }
 .lively .address button.go.two label { animation: appear-too 180ms ease-out; }
-.lively button image { transition: transform 180ms ease-out, opacity 130ms ease-out; }
+.lively button image { transition: transform 320ms cubic-bezier(.2, 2, .4, 1), opacity 130ms ease-out; }
+/* Pressed, it gives; let go, it comes back a little further than it was. */
+.lively button { transition: transform 340ms cubic-bezier(.2, 2.4, .4, 1), background-color 150ms ease-out, color 150ms ease-out, opacity 130ms ease-out; }
+.lively button:active { transform: scale(.94); transition: transform 70ms ease-out, background-color 70ms ease-out; }
+.lively .address button.go:active, .lively .newtabline button:active { transform: scale(.985); }
+.lively windowcontrols button:active { transform: scale(.86); }
+.lively list.boxed-list > row.activatable:active > box { transform: scale(.99); }
+.lively list.boxed-list > row > box { transition: transform 300ms cubic-bezier(.2, 2, .4, 1); }
 .lively button.back:hover image { transform: translateX(-2px); }
 .lively button.back:active image { transform: translateX(-5px); }
 .lively button.forward:hover image { transform: translateX(2px); }

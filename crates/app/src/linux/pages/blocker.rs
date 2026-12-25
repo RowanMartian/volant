@@ -1,7 +1,7 @@
 //! The blocker's settings: what it does, its lists, your filters and trusted sites.
 
 use super::settings::toggle;
-use super::{blocker_status, sheet, News, Page};
+use super::{blocker_status, sheet, News, Page, Panes};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, action_row, add, add_rows, class, column, group, icon, row, set_text, show, spring, when, when_changed, word_button, words, CENTER};
 use crate::os::{water, Browser};
@@ -56,34 +56,10 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         let status = words(&blocker_status(b), "dim-label");
         add(page.column, &[head, status]);
 
-        let panes = gtk_stack_new();
-        // Only as big as the one that shows.
-        gtk_stack_set_vhomogeneous(panes, 0);
-        gtk_stack_set_hhomogeneous(panes, 0);
-        let cols: Rc<RefCell<Vec<P>>> = Rc::default();
-        let all = cols.clone();
-        let switcher = water::Choice::new(&["Settings", "Filter Lists", "My Filters", "Trusted Sites"], 0, move |_, i| {
-            if let Some(col) = all.borrow().get(i) {
-                gtk_stack_set_visible_child(panes, *col);
-            }
-        }).root;
-        // It comes from the side that was pressed.
-        gtk_stack_set_transition_type(panes, 6);
-        gtk_stack_set_transition_duration(panes, 220);
-        gtk_stack_set_interpolate_size(panes, 1);
-        // (In a narrow window it's swiped along.)
-        let bar = gtk_scrolled_window_new();
-        gtk_scrolled_window_set_policy(bar, 3, 2);
-        gtk_scrolled_window_set_propagate_natural_width(bar, 1);
-        gtk_scrolled_window_set_child(bar, switcher);
-        gtk_widget_set_halign(bar, CENTER);
-        add(page.column, &[bar, panes]);
-        let pane = || {
-            let col = column(18);
-            gtk_stack_add_child(panes, col);
-            cols.borrow_mut().push(col);
-            col
-        };
+        let panes = Panes::new(&["Settings", "Filter Lists", "My Filters", "Trusted Sites"]);
+        add(page.column, &[panes.bar, panes.stack]);
+        let mut parts = panes.parts.iter().copied();
+        let mut pane = || parts.next().unwrap_or(panes.stack);
 
         // ---- settings
         let col = pane();
@@ -98,7 +74,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         let how = group("On a Page");
         add_rows(how, &[
             action_row("Turn Blocking Off for a Site", "Click the shield in the address bar. The site is added to Trusted Sites", &[]),
-            action_row("Block an Element", "Right-click the shield → Block Element… (Ctrl+Alt+B), then click the part of the page to remove", &[]),
+            action_row("Hide Part of a Page", "Right-click the shield → Hide Part of the Page… (Ctrl+Alt+B), then click the part of the page to remove", &[]),
         ]);
         add(col, &[what, how]);
 

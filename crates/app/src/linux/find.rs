@@ -2,11 +2,14 @@
 
 use super::ffi::*;
 use super::gtk::{add, class, close_down, open_up, icon, icon_button, row, show, when, END, START};
+use super::water::{self, Paper};
 use super::{actions, keys, ui, with, Browser};
 use std::ffi::{c_int, c_uint};
+use std::rc::Rc;
 
 pub struct FindBar {
     bar: P,
+    paper: Rc<Paper>,
     entry: P,
     count: P,
     open: bool,
@@ -15,8 +18,12 @@ pub struct FindBar {
 impl FindBar {
     pub fn build(stage: P) -> Self {
         unsafe {
-            let bar = row(4);
-            class(bar, "bar");
+            let inner = row(4);
+            class(inner, "bar");
+            let paper = Paper::new();
+            let bar = paper.root;
+            add(bar, &[inner]);
+            paper.under(inner);
             gtk_widget_set_halign(bar, END);
             gtk_widget_set_valign(bar, START);
             let entry = gtk_entry_new();
@@ -26,15 +33,16 @@ impl FindBar {
             on(entry, "activate", entered as *const (), 0);
             let count = gtk_label_new(c"".as_ptr());
             class(count, "dim-label numeric");
-            add(bar, &[entry, count]);
-            for (name, tip, act) in [("go-up", "Previous (Shift+Enter)", 0), ("go-down", "Next (Enter)", 1), ("window-close", "Close (Esc)", 2)] {
+            add(inner, &[entry, count]);
+            let buttons = [("go-up", "Previous (Shift+Enter)", 0), ("go-down", "Next (Enter)", 1), ("window-close", "Close (Esc)", 2)].map(|(name, tip, act)| {
                 let button = icon_button(icon(name, 16), tip);
                 when(button, "clicked", move |b| if act == 2 { close(b) } else { step(b, act == 0) });
-                add(bar, &[button]);
-            }
+                button
+            });
+            add(inner, &[water::buttons(0, 9.0, &buttons)]);
             show(bar, false);
             gtk_overlay_add_overlay(stage, bar);
-            Self { bar, entry, count, open: false }
+            Self { bar, paper, entry, count, open: false }
         }
     }
 }
@@ -80,6 +88,7 @@ pub fn open(b: &mut Browser) {
     b.find.open = true;
     unsafe {
         open_up(b.find.bar);
+        b.find.paper.pour(1.0, 90.0, false);
         gtk_widget_grab_focus(b.find.entry);
         gtk_editable_select_region(b.find.entry, 0, -1);
     }

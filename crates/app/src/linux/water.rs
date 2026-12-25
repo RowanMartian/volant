@@ -42,6 +42,15 @@ enum Behind {
     Told(P),
 }
 
+/// What the pointer's on.
+#[derive(Clone, Copy, PartialEq)]
+enum Near {
+    Nothing,
+    This(P),
+    /// The row that's this far down in this list. (It may be another by the time it's drawn.)
+    Row(P, f64),
+}
+
 /// A box with a plate in it, under one of the things there.
 pub struct Pool {
     pub root: P,
@@ -51,6 +60,9 @@ pub struct Pool {
     /// Less than what it's behind by this much, on every side.
     inset: f64,
     drop: RefCell<Water>,
+    /// A lighter one, that goes along with the pointer.
+    hover: RefCell<Water>,
+    near: Cell<Near>,
     /// The colour it has now, on its way to the one it should.
     shade: Cell<Color>,
     /// Pulled to the side by a finger.
@@ -60,6 +72,8 @@ pub struct Pool {
     quiet: Cell<u8>,
 }
 
+/// GTK's word for what's selected.
+const SELECTED: u32 = 4;
 const KEY: &std::ffi::CStr = c"volant-water";
 const KNOB: &std::ffi::CStr = c"volant-knob";
 
@@ -69,7 +83,7 @@ impl Pool {
             drop(Rc::from_raw(p as *const Pool));
         }
         let root = unsafe { g_object_new(pool_type(), c"orientation".as_ptr(), way, c"spacing".as_ptr(), spacing, NONE) };
-        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), shade: Cell::default(), pulled: Cell::new(0.0), last: Cell::new(None), quiet: Cell::new(0) });
+        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::default(), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), last: Cell::new(None), quiet: Cell::new(0) });
         unsafe {
             g_object_set_data_full(root, KEY.as_ptr(), Rc::into_raw(pool.clone()) as P, Some(gone));
             on(root, "map", mapped as *const (), 0);
@@ -102,6 +116,27 @@ impl Pool {
             Behind::Selected(list) => unsafe { gtk_list_box_get_selected_row(list) },
             Behind::Told(w) => w,
         };
+        self.bounds(w)
+    }
+
+    /// Where the pointer is, if that isn't what the plate's behind already.
+    fn hovered(&self) -> Option<Place> {
+        let w = match self.near.get() {
+            Near::Nothing => return None,
+            Near::This(w) => w,
+            Near::Row(list, y) => unsafe { gtk_list_box_get_row_at_y(list, y as c_int) },
+        };
+        let taken = unsafe { !w.is_null() && (gtk_widget_has_css_class(w, c"on".as_ptr()) != 0 || gtk_widget_get_state_flags(w) & SELECTED != 0) };
+        if taken { None } else { self.bounds(w) }
+    }
+
+    fn point(&self, near: Near) {
+        if self.near.replace(near) != near {
+            self.stir();
+        }
+    }
+
+    fn bounds(&self, w: P) -> Option<Place> {
         let mut at = [0f32; 4];
         if w.is_null() || unsafe { gtk_widget_get_visible(w) == 0 || gtk_widget_compute_bounds(w, self.root, &mut at) == 0 } || at[2] < 1.0 {
             return None;
@@ -162,7 +197,15 @@ impl Pool {
         if !LIVELY.with(|l| l.get()) {
             d.settle();
         }
-        if d.step(dt) {
+        let mut h = self.hover.borrow_mut();
+        match self.hovered() {
+            Some(to) => h.flow(to),
+            None => h.dry(),
+        }
+        if !LIVELY.with(|l| l.get()) {
+            h.settle();
+        }
+        if d.step(dt) | h.step(dt) {
             self.quiet.set(0);
         } else {
             // (Where things are is only known a frame after they were changed.)
@@ -198,6 +241,13 @@ impl Pool {
                 None if !d.is_dry() => *d = Water::default(),
                 _ => {}
             }
+        }
+        let h = self.hover.borrow();
+        if h.seen() > 0.01 {
+            let mut color = Color::default();
+            unsafe { gtk_widget_get_color(self.root, &mut color) };
+            color.a *= 0.06 * h.seen() as f32;
+            fill(snapshot, &h, self.round, color);
         }
         if d.seen() < 0.01 {
             return;
@@ -263,9 +313,9 @@ pub struct Paper {
     pub root: P,
     /// It's as big as this.
     under: Cell<P>,
-    /// Where it will come out, once its size is known: whether that's on the left, how
+    /// Where it will come out, once its size is known: how far to the right, how
     /// wide, and whether it's at the foot.
-    from: Cell<Option<(bool, f64, bool)>>,
+    from: Cell<Option<(f64, f64, bool)>>,
     pond: RefCell<Pond>,
     last: Cell<Option<Instant>>,
     quiet: Cell<u8>,
@@ -324,9 +374,9 @@ impl Paper {
         }
     }
 
-    /// It comes out of a place `w` wide at its edge, on the left or in the middle.
-    pub fn pour(&self, left: bool, w: f64, up: bool) {
-        self.from.set(Some((left, w, up)));
+    /// It comes out of a place `w` wide at its edge: 0 is on the left, 0.5 in the middle and 1 on the right.
+    pub fn pour(&self, side: f64, w: f64, up: bool) {
+        self.from.set(Some((side, w, up)));
         self.stir();
     }
 
@@ -341,8 +391,8 @@ impl Paper {
         let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         let mut p = self.pond.borrow_mut();
         if let Some(to) = self.target().filter(|t| t.h > 24.0) {
-            if let Some((left, w, up)) = self.from.take() {
-                let x = if left { to.x } else { to.x + ((to.w - w) / 2.0).max(0.0) };
+            if let Some((side, w, up)) = self.from.take() {
+                let x = to.x + ((to.w - w) * side).max(0.0);
                 p.put(Place::new(x, if up { to.y + to.h - 12.0 } else { to.y }, w.min(to.w), 12.0));
             }
             p.flow(to);
@@ -417,6 +467,38 @@ pub fn column(spacing: c_int, ink: Ink, round: f64) -> Rc<Pool> {
     Pool::new(1, spacing, ink, round, |_| Behind::Told(NULL))
 }
 
+/// Has the lighter plate go along with the pointer, over these buttons of the pool's.
+/// (They stay as long as it does.)
+pub fn follow(pool: &Rc<Pool>, all: &[P]) {
+    unsafe extern "C" fn over(c: P, _: c_double, _: c_double, pool: P) {
+        if let Some(p) = Pool::of(pool) {
+            p.point(Near::This(gtk_event_controller_get_widget(c)));
+        }
+    }
+    unsafe extern "C" fn left(_: P, pool: P) {
+        if let Some(p) = Pool::of(pool) {
+            p.point(Near::Nothing);
+        }
+    }
+    class(pool.root, "flows");
+    for w in all {
+        unsafe {
+            let m = gtk_event_controller_motion_new();
+            on(m, "enter", over as *const (), pool.root as usize as u64);
+            on(m, "leave", left as *const (), pool.root as usize as u64);
+            gtk_widget_add_controller(*w, m);
+        }
+    }
+}
+
+/// A row of buttons the lighter plate goes along.
+pub fn buttons(spacing: c_int, round: f64, all: &[P]) -> P {
+    let pool = Pool::new(0, spacing, Ink::Soft(0.1), round, |_| Behind::Told(NULL));
+    gtk::add(pool.root, all);
+    follow(&pool, all);
+    pool.root
+}
+
 /// Puts `list` in a pool, with the plate behind the row that's selected. (Its
 /// rows are rounded in the theme; the selected one's own fill should be none.)
 pub fn under_list(list: P, round: f64) -> Rc<Pool> {
@@ -432,6 +514,23 @@ pub fn under_list(list: P, round: f64) -> Rc<Pool> {
         gtk_box_append(pool.root, list);
     }
     on(list, "row-selected", chosen as *const (), pool.root as usize as u64);
+    unsafe extern "C" fn over(c: P, _: c_double, y: c_double, pool: P) {
+        if let Some(p) = Pool::of(pool) {
+            p.point(Near::Row(gtk_event_controller_get_widget(c), y));
+        }
+    }
+    unsafe extern "C" fn left(_: P, pool: P) {
+        if let Some(p) = Pool::of(pool) {
+            p.point(Near::Nothing);
+        }
+    }
+    unsafe {
+        let m = gtk_event_controller_motion_new();
+        on(m, "enter", over as *const (), pool.root as usize as u64);
+        on(m, "motion", over as *const (), pool.root as usize as u64);
+        on(m, "leave", left as *const (), pool.root as usize as u64);
+        gtk_widget_add_controller(list, m);
+    }
     pool
 }
 

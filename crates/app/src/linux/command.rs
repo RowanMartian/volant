@@ -2,11 +2,13 @@
 //! open tabs, over the page.
 
 use super::ffi::*;
-use super::gtk::{class, clamp, close_down, column, icon, label, on_press, open_up, row, set_icon, show, START, CENTER};
+use super::gtk::{class, clamp, close_down, column, icon, label, on_press, open_up, row, set_class, set_icon, show, START, CENTER};
+use super::water::{self, Ink, Paper, BANK};
 use super::{actions, find, help, jet, keys, switcher, ui, Browser};
 use crate::shared::{import, instant, spaces};
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
 use std::ffi::c_int;
+use std::rc::Rc;
 use volant_core::{omnibox, search};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,7 @@ pub struct CommandBar {
     /// Dims the window behind the panel; a click on it closes the bar.
     scrim: P,
     panel: P,
+    paper: Rc<Paper>,
     entry: P,
     rows: Vec<Row>,
     suggs: Vec<Offer>,
@@ -99,11 +102,15 @@ impl CommandBar {
             let scrim = column(0);
             class(scrim, "scrim");
             on_press(scrim, 0, |b, _, _| close(b));
-            let inner = column(0);
+            // The marked row has a drop behind it, and it's all on a sheet as big as what's found.
+            let inner = water::marked_column(0, Ink::Accent(0.25), 10.0).root;
             class(inner, "panel");
-            let panel = clamp(inner, 640);
+            let paper = Paper::new();
+            gtk_box_append(paper.root, inner);
+            paper.under(inner);
+            let panel = clamp(paper.root, 640 + 2 * BANK as c_int);
             gtk_widget_set_valign(panel, START);
-            gtk_widget_set_margin_top(panel, 108);
+            gtk_widget_set_margin_top(panel, 106);
             let entry = gtk_entry_new();
             gtk_entry_set_placeholder_text(entry, c"Search or enter an address".as_ptr());
             on(entry, "changed", field_changed as *const (), 0);
@@ -135,7 +142,7 @@ impl CommandBar {
                 show(w, false);
                 gtk_overlay_add_overlay(root, w);
             }
-            Self { scrim, panel, entry, rows, suggs: Vec::new(), selected: 0, open: false, typed: String::new(), rest: String::new(), shown: String::new() }
+            Self { scrim, panel, paper, entry, rows, suggs: Vec::new(), selected: 0, open: false, typed: String::new(), rest: String::new(), shown: String::new() }
         }
     }
 }
@@ -162,6 +169,7 @@ pub fn open(b: &mut Browser, _mode: Mode, url: &str) {
         for w in [b.command.scrim, b.command.panel] {
             open_up(w);
         }
+        b.command.paper.pour(0.5, 260.0, false);
         gtk_widget_grab_focus(b.command.entry);
         gtk_editable_select_region(b.command.entry, 0, -1);
     }
@@ -310,7 +318,7 @@ fn rebuild(b: &mut Browser) {
 fn mark(b: &Browser) {
     for (i, row) in b.command.rows.iter().enumerate() {
         let on = i == b.command.selected && !(b.command.typed.is_empty() && i == 0);
-        unsafe { if on { gtk_widget_add_css_class(row.root, c"on".as_ptr()) } else { gtk_widget_remove_css_class(row.root, c"on".as_ptr()) } }
+        set_class(row.root, "on", on);
     }
 }
 

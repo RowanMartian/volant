@@ -2,7 +2,9 @@
 //! dialogs, and the rows Volant's pages are made of.
 
 use super::ffi::*;
-use super::{later, with, Browser};
+use super::{later, menu, water, with, Browser};
+use crate::shared::menus::Item;
+use std::cell::Cell;
 use std::ffi::{c_int, c_uint};
 use std::rc::Rc;
 
@@ -260,14 +262,6 @@ pub fn clamp(child: P, most: c_int) -> P {
     }
 }
 
-/// A model of words, for lists to choose from.
-pub fn strings<'a>(all: impl IntoIterator<Item = &'a str>) -> P {
-    let all: Vec<_> = all.into_iter().map(c).collect();
-    let mut ptrs: Vec<Str> = all.iter().map(|s| s.as_ptr()).collect();
-    ptrs.push(NONE);
-    unsafe { gtk_string_list_new(ptrs.as_ptr()) }
-}
-
 // ---------------------------------------------------------------- rows of settings
 
 pub fn group(title: &str) -> P {
@@ -334,15 +328,38 @@ pub fn set_switch(row: P, on: bool) {
     unsafe { gtk_switch_set_active(g_object_get_data(row, SWITCH.as_ptr()), on as c_int) };
 }
 
-/// A row to choose one of `all` in. `f` gets its place among them.
+/// A row to choose one of `all` in. `f` gets its place among them. A few short ones are
+/// beside each other right there; more of them are in a menu.
 pub fn choice_row(title: &str, sub: &str, all: &[&str], now: usize, f: impl Fn(&mut Browser, usize) + 'static) -> P {
-    let r = titled(unsafe { adw_combo_row_new() }, title, sub);
-    unsafe {
-        let model = Obj::own(strings(all.iter().copied()));
-        adw_combo_row_set_model(r, model.ptr());
-        adw_combo_row_set_selected(r, now as c_uint);
+    let r = titled(unsafe { adw_action_row_new() }, title, sub);
+    if all.len() < 4 && all.iter().map(|w| w.chars().count()).sum::<usize>() < 22 {
+        let choice = water::Choice::new(all, now, f);
+        unsafe { adw_action_row_add_suffix(r, choice.root) };
+        return r;
     }
-    when_changed(r, "selected", move |b| f(b, unsafe { adw_combo_row_get_selected(r) } as usize));
+    let (value, inner) = (label(all.get(now).copied().unwrap_or_default()), row(6));
+    unsafe { gtk_widget_set_hexpand(value, 0) };
+    add(inner, &[value, icon("pan-down", 12)]);
+    let b = button(inner, "");
+    class(b, "chooser");
+    let (all, now, f) = (all.iter().map(|w| w.to_string()).collect::<Vec<_>>(), Rc::new(Cell::new(now)), Rc::new(f));
+    when(b, "clicked", move |browser| {
+        let items = all.iter().enumerate().map(|(i, words)| {
+            let (ticked, now, f, name) = (now.get() == i, now.clone(), f.clone(), words.clone());
+            Item::plain(words, move |b| {
+                if now.replace(i) != i {
+                    set_text(value, &name);
+                    f(b, i);
+                }
+            }).ticked(ticked)
+        });
+        menu::list(browser, b, vec![items.collect()]);
+    });
+    unsafe {
+        gtk_widget_set_valign(b, CENTER);
+        adw_action_row_add_suffix(r, b);
+        adw_action_row_set_activatable_widget(r, b);
+    }
     r
 }
 

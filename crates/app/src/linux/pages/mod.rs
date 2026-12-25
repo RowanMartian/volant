@@ -17,8 +17,8 @@ mod vault;
 mod welcome;
 
 use super::ffi::*;
-use super::gtk::{add, class, clamp, column, words};
-use super::{theme, ui, web, Browser};
+use super::gtk::{add, class, clamp, column, words, CENTER};
+use super::{theme, ui, water, web, Browser};
 pub use crate::shared::pages::News;
 pub use private::{is_dark, is_player};
 use crate::shared::pages::{asset, real_page, stand_in};
@@ -267,6 +267,51 @@ pub fn sheet(title: &str, width: c_int) -> Sheet {
         }
         gtk_scrolled_window_set_child(root, clamp(col, width));
         Sheet { root, column: col }
+    }
+}
+
+/// The parts of a page that has several: what's chosen at its top slides in under that.
+pub struct Panes {
+    /// What to choose from. (In a narrow window it's swiped along.)
+    pub bar: P,
+    pub stack: P,
+    /// What each part goes in.
+    pub parts: Vec<P>,
+    choice: Rc<water::Choice>,
+}
+
+impl Panes {
+    pub fn new(names: &[&str]) -> Self {
+        unsafe {
+            let stack = gtk_stack_new();
+            // Only as big as the one that shows.
+            gtk_stack_set_vhomogeneous(stack, 0);
+            gtk_stack_set_hhomogeneous(stack, 0);
+            // It comes from the side that was pressed.
+            gtk_stack_set_transition_type(stack, 6);
+            gtk_stack_set_transition_duration(stack, 260);
+            gtk_stack_set_interpolate_size(stack, 1);
+            let parts: Vec<P> = names.iter().map(|_| {
+                let col = column(18);
+                gtk_stack_add_child(stack, col);
+                col
+            }).collect();
+            let all = parts.clone();
+            let choice = water::Choice::new(names, 0, move |_, i| if let Some(col) = all.get(i) { gtk_stack_set_visible_child(stack, *col) });
+            let bar = gtk_scrolled_window_new();
+            gtk_scrolled_window_set_policy(bar, 3, 2);
+            gtk_scrolled_window_set_propagate_natural_width(bar, 1);
+            gtk_scrolled_window_set_child(bar, choice.root);
+            gtk_widget_set_halign(bar, CENTER);
+            Self { bar, stack, parts, choice }
+        }
+    }
+
+    pub fn show(&self, i: usize) {
+        self.choice.set(i);
+        if let Some(col) = self.parts.get(i) {
+            unsafe { gtk_stack_set_visible_child(self.stack, *col) };
+        }
     }
 }
 

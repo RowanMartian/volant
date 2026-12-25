@@ -1,6 +1,6 @@
 //! Settings.
 
-use super::{ago, blocker_status, sheet, thousands, News, Page};
+use super::{ago, blocker_status, sheet, thousands, News, Page, Panes};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, action_row, add, add_rows, choice_row, confirm, group, icon, set_subtitle, show, switch_row, tag, toast, word_button, CENTER};
 use crate::os::{actions, help, later, system, with, Browser};
@@ -12,10 +12,14 @@ use std::rc::Rc;
 use volant_core::search::ENGINES;
 use volant_core::store::AUTO;
 
+/// The parts of it: what comes after # in the address, and what they're called.
+const PARTS: [(&str, &str); 6] = [("general", "General"), ("speed", "Speed"), ("privacy", "Privacy"), ("private", "Mail & Vault"), ("spaces", "Spaces"), ("about", "About")];
+
 const LINKS: &str = "https://github.com/RowanMartian/volant";
 
 struct Settings {
     root: P,
+    panes: Panes,
     memory: P,
     blocking: P,
     history: P,
@@ -70,20 +74,9 @@ impl Page for Rc<Settings> {
         }
     }
     fn go(&self, place: &str) {
-        if place != "spaces" {
-            return;
+        if let Some(i) = PARTS.iter().position(|p| p.0 == place) {
+            self.panes.show(i);
         }
-        let (root, to) = (self.root, self.spaces);
-        let alive = Rc::downgrade(self);
-        // Once it's been laid out.
-        crate::os::after(0.15, move || unsafe {
-            let mut at = [0f32; 4];
-            let Some(_me) = alive.upgrade() else { return };
-            if gtk_widget_compute_bounds(to, root, &mut at) != 0 {
-                let a = gtk_scrolled_window_get_vadjustment(root);
-                gtk_adjustment_set_value(a, gtk_adjustment_get_value(a) + at[1] as f64 - 40.0);
-            }
-        });
     }
 }
 
@@ -188,8 +181,12 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         pick("Search Engine", "Used for anything that isn’t an address", "engine", &engines, volant_core::search::engine(&s.engine).id.into()),
         action_row("Bookmarks", "Ctrl+Shift+D bookmarks a page", &[go_to("Bookmarks…", "volant://bookmarks")]),
         action_row("Import from Another Browser", "Your bookmarks and history", &[go_to("Import…", "volant://import")]),
-        pick("Appearance", "", "appearance", &[("system", "Follow the desktop"), ("light", "Light"), ("dark", "Dark")], s.appearance.as_str().into()),
+        pick("Appearance", "Auto follows the desktop", "appearance", &[("system", "Auto"), ("light", "Light"), ("dark", "Dark")], s.appearance.as_str().into()),
         toggle("Reopen Tabs at Launch", "Pick up where you left off", "restore_session", s.restore_session),
+    ]);
+
+    let speed = group("Memory and Speed");
+    add_rows(speed, &[
         pick(
             "Sleep Background Tabs",
             "Frees memory. They come back as you left them.",
@@ -297,8 +294,12 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     }
     add_rows(about, &[volant, action_row("Keyboard Shortcuts", "Everything the keyboard can do", &[word_button("View", "", help::shortcuts)]), action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", updates, &[])]);
 
-    add(page.column, &[general, motion, privacy, private, spaces, system, about]);
-    let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
+    let panes = Panes::new(&PARTS.map(|p| p.1));
+    add(page.column, &[panes.bar, panes.stack]);
+    for (part, groups) in panes.parts.iter().zip([vec![general, motion, system], vec![speed], vec![privacy], vec![private], vec![spaces], vec![about]]) {
+        add(*part, &groups);
+    }
+    let settings = Rc::new(Settings { root: page.root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
     *me.borrow_mut() = Some(settings.clone());
     settings.show_spaces(b);
     crate::shared::locker::enter(b);

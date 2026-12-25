@@ -75,14 +75,8 @@ fn place_of(b: &Browser, w: P) -> ([f32; 4], bool) {
     }
 }
 
-/// Has a sheet pour out from under `from`, or over it if that's at the window's
-/// foot, with `w` on it. It's as big as `under`, which is in that.
-pub fn pour(b: &Browser, from: P, w: P, under: P) -> (P, Rc<Paper>) {
-    unsafe extern "C" fn closed(pop: P, _: P) {
-        OPEN.with(|o| o.borrow_mut().take_if(|o| o.pop.get() == pop));
-        let pop = Obj::own(g_object_ref(pop));
-        after(0.3, move || gtk_widget_unparent(pop.ptr()));
-    }
+/// Makes `pop` one of those that pour: `w` is on its sheet, which is as big as `under`.
+pub fn dress(pop: P, w: P, under: P) -> Rc<Paper> {
     unsafe extern "C" fn beside(g: P, _: c_int, x: c_double, y: c_double, paper: P) {
         // There's room round it, which isn't it.
         if !(*(paper as *const Paper)).has(x, y) {
@@ -91,12 +85,34 @@ pub fn pour(b: &Browser, from: P, w: P, under: P) -> (P, Rc<Paper>) {
             later(move || gtk_popover_popdown(pop as P));
         }
     }
+    let paper = Paper::new();
+    add(paper.root, &[w]);
+    paper.under(under);
+    class(pop, "fluid");
+    unsafe {
+        gtk_popover_set_has_arrow(pop, 0);
+        gtk_popover_set_child(pop, paper.root);
+        let g = gtk_gesture_click_new();
+        on(g, "pressed", beside as *const (), Rc::as_ptr(&paper) as u64);
+        gtk_widget_add_controller(paper.root, g);
+    }
+    paper
+}
+
+/// Has a sheet pour out from under `from`, or over it if that's at the window's
+/// foot, with `w` on it. It's as big as `under`, which is in that.
+pub fn pour(b: &Browser, from: P, w: P, under: P) -> (P, Rc<Paper>) {
+    unsafe extern "C" fn closed(pop: P, _: P) {
+        OPEN.with(|o| o.borrow_mut().take_if(|o| o.pop.get() == pop));
+        let pop = Obj::own(g_object_ref(pop));
+        after(0.3, move || gtk_widget_unparent(pop.ptr()));
+    }
     unsafe {
         // It's the window's, not the button's: it doesn't take after that.
         let (at, up) = place_of(b, from);
         let pop = gtk_popover_new();
-        class(pop, if up { "fluid up" } else { "fluid" });
-        gtk_popover_set_has_arrow(pop, 0);
+        let paper = dress(pop, w, under);
+        set_class(pop, "up", up);
         gtk_popover_set_position(pop, if up { 2 } else { 3 });
         gtk_popover_set_pointing_to(pop, &at.map(|n| n.round() as c_int));
         // From the edge of something wide, and the middle of a button.
@@ -104,17 +120,10 @@ pub fn pour(b: &Browser, from: P, w: P, under: P) -> (P, Rc<Paper>) {
         gtk_widget_set_halign(pop, if wide { START } else { CENTER });
         let bank = BANK as c_int;
         gtk_popover_set_offset(pop, if wide { -bank } else { 0 }, if up { bank - 6 } else { 6 - bank });
-        let paper = Paper::new();
-        add(paper.root, &[w]);
-        gtk_popover_set_child(pop, paper.root);
-        let g = gtk_gesture_click_new();
-        on(g, "pressed", beside as *const (), Rc::as_ptr(&paper) as u64);
-        gtk_widget_add_controller(paper.root, g);
         gtk_widget_set_parent(pop, b.ui.toasts);
         on(pop, "closed", closed as *const (), 0);
         gtk_popover_popup(pop);
-        paper.under(under);
-        paper.pour(wide, f64::from(at[2]).min(150.0), up);
+        paper.pour(if wide { 0.0 } else { 0.5 }, f64::from(at[2]).min(150.0), up);
         (pop, paper)
     }
 }

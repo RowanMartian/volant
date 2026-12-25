@@ -3,7 +3,7 @@
 use super::{News, Page};
 use crate::os::ffi::*;
 use crate::os::gtk::{self, add, clamp, class, column, icon, icon_button, label, on_press, row, set_text, show, tip, when, word_button, words, CENTER, END, START};
-use crate::os::{actions, after, theme, ui, with, Browser};
+use crate::os::{actions, after, menu, theme, ui, with, Browser};
 use crate::shared::pages::handle;
 use crate::shared::{favicons, spaces, weather};
 use std::cell::{Cell, RefCell};
@@ -426,7 +426,10 @@ pub fn make(b: &mut Browser, id: TabId) -> Rc<dyn Page> {
         gtk_scrolled_window_set_max_content_height(holder, 560);
         gtk_scrolled_window_set_child(holder, inside);
         let pop = gtk_popover_new();
-        gtk_popover_set_child(pop, holder);
+        let paper = menu::dress(pop, holder, holder);
+        class(pop, "up");
+        gtk_popover_set_offset(pop, 0, 8);
+        when(pop, "map", move |_| paper.pour(1.0, 40.0, true));
         let edit = gtk_menu_button_new();
         gtk_menu_button_set_icon_name(edit, c"document-edit-symbolic".as_ptr());
         gtk_menu_button_set_direction(edit, 0);
