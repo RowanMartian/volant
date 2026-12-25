@@ -151,8 +151,14 @@ jobs:
             dist/Volant-mac.zip
 
   linux:
-    name: Linux
-    runs-on: ubuntu-24.04
+    name: Linux (${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: x86_64, os: ubuntu-24.04 }
+          - { machine: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
     env:
       # The runner doesn't allow WebKitGTK's sandbox. (Volant never turns it off itself.)
       WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
@@ -168,7 +174,7 @@ jobs:
       - name: WebKitGTK, and a screen to draw on
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libwebkitgtk-6.0-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb dbus-x11 imagemagick fonts-cantarell gnome-keyring
+          sudo apt-get install -y -q --no-install-recommends gawk libwebkitgtk-6.0-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb dbus-x11 imagemagick fonts-cantarell gnome-keyring
 
       - name: Test
         run: cargo test --locked -p volant-core -p canard -p volant
@@ -179,8 +185,13 @@ jobs:
           VOLANT_REPO: ${{ github.repository }}
         run: |
           bash scripts/bundle-linux.sh
-          mkdir -p "$RUNNER_TEMP/try" smoke && tar -C "$RUNNER_TEMP/try" -xzf dist/Volant-linux-x86_64.tar.gz
-          PREFIX="$RUNNER_TEMP/prefix" "$RUNNER_TEMP/try/Volant-linux-x86_64/install.sh"
+          mkdir -p "$RUNNER_TEMP/try" smoke && tar -C "$RUNNER_TEMP/try" -xzf dist/Volant-linux-${{ matrix.machine }}.tar.gz
+          PREFIX="$RUNNER_TEMP/prefix" "$RUNNER_TEMP/try/Volant-linux-${{ matrix.machine }}/install.sh"
+          # Apple's processors have memory in pages of 16 KB under Linux: the program's parts have to start on one.
+          readelf -lW "$RUNNER_TEMP/prefix/bin/volant" | awk '$1 == "LOAD" { n++; if ("${{ matrix.machine }}" == "aarch64" && strtonum($NF) < 16384) bad = 1; print } END { exit bad || !n }'
+
+      - name: Install, update and uninstall scripts
+        run: bash linux/test.sh
 
       - name: Smoke test (launch, browse, screenshot, quit)
         run: |
@@ -209,14 +220,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-test-linux
+          name: smoke-test-linux-${{ matrix.machine }}
           path: smoke
 
       - name: Keep a copy with this run
         uses: actions/upload-artifact@v4
         with:
-          name: Volant-linux
-          path: dist/Volant-linux-x86_64.tar.gz
+          name: Volant-linux-${{ matrix.machine }}
+          path: |
+            dist/Volant-linux-${{ matrix.machine }}.tar.gz
+            dist/Volant-linux-${{ matrix.machine }}.sums
 
   publish:
     name: Publish
@@ -245,8 +258,9 @@ jobs:
             if [ -n "$changed" ]; then echo "main has moved on; not publishing"; exit 0; fi
             echo "main has moved on, but only the website changed; publishing"
           fi
+          cat dist/Volant-linux-x86_64.sums dist/Volant-linux-aarch64.sums > dist/SHA256SUMS
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/Volant.dmg dist/Volant-mac.zip dist/Volant-linux-x86_64.tar.gz \
+          gh release create latest dist/Volant.dmg dist/Volant-mac.zip dist/Volant-linux-x86_64.tar.gz dist/Volant-linux-aarch64.tar.gz dist/SHA256SUMS \
             --title "Volant — latest build" \
             --target "$GITHUB_SHA" \
-            --notes "Built automatically from commit ${GITHUB_SHA::7}. On a Mac, download **Volant.dmg**, open it, and drag Volant into Applications. On Linux, unpack **Volant-linux-x86_64.tar.gz** and run its install.sh."
+            --notes "Built automatically from commit ${GITHUB_SHA::7}. On a Mac, download **Volant.dmg**, open it, and drag Volant into Applications. On Linux, unpack **Volant-linux-x86_64.tar.gz** (or **Volant-linux-aarch64.tar.gz** for ARM, such as Asahi Linux on a Mac) and run its install.sh."

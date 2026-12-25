@@ -300,10 +300,26 @@ pub fn run() {
         (1.0, None, Box::new(|b| command::open(b, Mode::Current, ""))),
         (0.5, None, Box::new(|b| command::type_text(b, "gnu"))),
         (1.2, Some("3-command-bar"), Box::new(|_| {})),
-        (1.0, None, Box::new(|b| {
+        // What the main menu had: in the bar, and under the address, New Tab and Settings.
+        (0.2, None, Box::new(|b| command::type_text(b, "print"))),
+        (0.8, Some("3-bar-does"), Box::new(|b| check("the bar offers to print", command::offers(b, "Print")))),
+        (0.6, None, Box::new(|b| {
             command::close(b);
-            find::open(b);
+            actions::zoom(b, 1);
+            super::ui::page_menu(b);
         })),
+        (0.7, Some("4-menu-page"), Box::new(|_| {})),
+        (0.6, None, Box::new(|b| {
+            check("the address has a menu", super::gtk::close_menu());
+            actions::zoom(b, 0);
+        })),
+        (0.5, None, Box::new(super::ui::new_tab_menu)),
+        (0.7, Some("4-menu-new"), Box::new(|_| {})),
+        (0.6, None, Box::new(|_| check("New Tab has a menu", super::gtk::close_menu()))),
+        (0.5, None, Box::new(|b| check("F10 is a key", super::keys::act(b, 0xffc7, 0)))),
+        (0.7, Some("4-menu-settings"), Box::new(|_| {})),
+        (0.6, None, Box::new(|_| check("Settings has a menu", super::gtk::close_menu()))),
+        (0.5, None, Box::new(find::open)),
         (1.0, Some("4-find"), Box::new(|_| {})),
         (1.0, None, Box::new(|b| {
             find::close(b);
@@ -386,7 +402,12 @@ pub fn run() {
         })),
         (0.8, None, Box::new(|b| ROWS.with(|r| r.set(super::ui::rows_match(b))))),
         (1.0, None, Box::new(actions::toggle_sidebar)),
-        (1.2, Some("8-no-sidebar"), Box::new(actions::toggle_sidebar)),
+        (0.6, None, Box::new(|b| check("F10 is a key without a sidebar", super::keys::act(b, 0xffc7, 0)))),
+        (0.8, Some("8-no-sidebar"), Box::new(|_| {})),
+        (0.5, None, Box::new(|b| {
+            check("its menu comes from the strip, and the sidebar stays away", super::gtk::close_menu() && !b.settings.sidebar);
+            actions::toggle_sidebar(b);
+        })),
         (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
         (1.2, Some("8-narrow"), Box::new(actions::toggle_sidebar)),
         (1.0, Some("8-narrow-sidebar"), Box::new(|_| {})),

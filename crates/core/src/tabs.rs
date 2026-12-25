@@ -246,6 +246,11 @@ impl Tabs {
         self.active
     }
 
+    /// Whether there's a closed tab to bring back.
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
     /// Forgets the closed tabs of a space that's gone.
     pub fn forget_closed(&mut self, space: SpaceId) {
         self.closed.retain(|c| c.0.space != space);
