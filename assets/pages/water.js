@@ -83,7 +83,7 @@ class Pond {
     const [l, rt, t, b] = this.at, w = Math.max(rt - l, 1), h = Math.max(b - t, 1);
     const [bl, br, bt, bb] = this.e.map((s, i) => {
       const out = i % 2 ? 1 : -1, long = i < 2 ? h : w, most = Math.min(0.16 * long, 0.2 * Math.max(long - 2 * r, 0)), past = Math.max((s.at - s.to) * out, 0);
-      const ahead = Math.min(Math.max(-9, Math.min(9, s.v * 0.011)) * out, BANK - 2 - past);
+      const ahead = Math.min(Math.max(-9, Math.min(9, s.v * 0.011)) * out, Math.max(BANK - 2 - past, 0));
       return Math.max(-most, Math.min(most, ahead)) * out * 4 / 3;
     });
     r = Math.min(r, w / 2, h / 2);

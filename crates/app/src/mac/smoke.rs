@@ -472,17 +472,16 @@ fn fluid() -> Vec<Step> {
     })));
     // What the window's own work for one comes to, before it's shown.
     all.push((0.5, Box::new(|b, t| {
-        let mut took: Vec<f64> = (0..9)
-            .map(|_| {
-                let from = std::time::Instant::now();
-                menu(b, Kind::Address);
-                let ms = from.elapsed().as_secs_f64() * 1000.0;
-                sheet::close();
-                ms
-            })
-            .collect();
+        let (mut took, mut all) = (Vec::new(), true);
+        for i in 0..9 {
+            let from = std::time::Instant::now();
+            // (In turns: a press on what a menu came from is what closes it.)
+            menu(b, if i % 2 == 0 { Kind::Address } else { Kind::Settings });
+            took.push(from.elapsed().as_secs_f64() * 1000.0);
+            all &= sheet::close();
+        }
         took.sort_by(f64::total_cmp);
-        t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), took[4] < 60.0);
+        t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), all && took[4] < 60.0);
     })));
     // How far the plate is drawn out on the way from one space to the other.
     all.push((0.6, Box::new(|b, _| crate::shared::spaces::private(b))));

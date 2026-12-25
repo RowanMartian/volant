@@ -40,6 +40,9 @@ pub fn install(b: &Browser) {
 unsafe extern "C" fn pressed(_c: P, key: c_uint, _code: c_uint, state: c_uint, _: P) -> c_int {
     let key = gdk_keyval_to_lower(key);
     let mods = state & (SHIFT | CTRL | ALT);
+    if super::menu::takes(key, mods) {
+        return 1;
+    }
     super::try_with(|b| act(b, key, mods)).unwrap_or(false) as c_int
 }
 

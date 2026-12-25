@@ -20,6 +20,7 @@
 //! * [`deflate`], [`hash`], [`zip`]: DEFLATE both ways, gzip, SHA-256, CRC-32 and
 //!   zip archives, for updates, downloads and packaging.
 //! * [`jet`]: the 3D jet over the new tab page, and how it flies off when you search.
+//! * [`water`]: how the drop behind what's chosen flows, and how menus pour.
 //! * [`seal`]: how the private folder's files are encrypted, with the system's ciphers.
 //! * [`imap`], [`mime`]: reading mail: the servers' protocol, and messages.
 //! * [`notes`], [`shelf`]: notes with drawings, and what's in the vault.

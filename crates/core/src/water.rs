@@ -321,7 +321,7 @@ impl Pond {
             // And a short one hardly bows.
             let long = if i < 2 { p.h } else { p.w };
             let most = (0.16 * long).min(0.2 * (long - 2.0 * r).max(0.0));
-            (ahead * out).min(BANK - 2.0 - past).clamp(-most, most) * out * 4.0 / 3.0
+            (ahead * out).min((BANK - 2.0 - past).max(0.0)).clamp(-most, most) * out * 4.0 / 3.0
         };
         let [bl, br, bt, bb] = [0, 1, 2, 3].map(bow);
         let r = r.min(p.w / 2.0).min(p.h / 2.0);
@@ -540,6 +540,18 @@ mod tests {
         assert_eq!(d.seen(), 0.0);
         d.flow(B);
         assert_eq!(d.at(), B);
+    }
+
+    #[test]
+    fn a_sheet_that_draws_in_hardly_bows() {
+        let mut p = Pond::default();
+        p.put(Place::new(0.0, 0.0, 270.0, 275.0));
+        p.flow(Place::new(0.0, 0.0, 250.0, 85.0));
+        for line in p.frames(17.0, 60.0) {
+            // The middle of the lower edge, and where that ends.
+            let bow = line[13][1] - line[12][1];
+            assert!(bow.abs() <= 12.01, "{bow}");
+        }
     }
 
     #[test]

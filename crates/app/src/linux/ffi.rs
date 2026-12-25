@@ -240,6 +240,11 @@ extern "C" {
     pub fn gtk_popover_set_child(p: P, child: P);
     pub fn gtk_popover_popup(p: P);
     pub fn gtk_popover_popdown(p: P);
+    pub fn gtk_popover_set_autohide(p: P, on: c_int);
+    pub fn gtk_popover_get_child(p: P) -> P;
+    pub fn gtk_native_get_surface(w: P) -> P;
+    pub fn gdk_event_get_surface(e: P) -> P;
+    pub fn gtk_widget_child_focus(w: P, way: c_int) -> c_int;
     pub fn gtk_popover_set_has_arrow(p: P, on: c_int);
     pub fn gtk_popover_set_pointing_to(p: P, at: *const [c_int; 4]);
     pub fn gtk_popover_set_offset(p: P, x: c_int, y: c_int);
@@ -291,6 +296,9 @@ extern "C" {
     pub fn gtk_widget_grab_focus(w: P) -> c_int;
     pub fn gtk_widget_has_focus(w: P) -> c_int;
     pub fn gtk_widget_is_ancestor(w: P, ancestor: P) -> c_int;
+    pub fn gtk_widget_get_ancestor(w: P, kind: usize) -> P;
+    pub fn gtk_window_get_type() -> usize;
+    pub fn gtk_window_set_focus(w: P, focus: P);
     pub fn gtk_widget_queue_draw(w: P);
     pub fn gtk_widget_add_controller(w: P, c: P);
     pub fn gtk_widget_get_clipboard(w: P) -> P;

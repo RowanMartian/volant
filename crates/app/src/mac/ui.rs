@@ -581,12 +581,12 @@ pub fn notice(b: &Browser, what: &str) {
     let words = label(what, 13.0, Weight::Medium, t.text, b.mtm);
     let size = words.intrinsicContentSize();
     let area = b.ui.content.bounds().size;
-    let w = (size.width.ceil() + 32.0).min(area.width - 40.0);
+    let w = (size.width.ceil() + 40.0).min(area.width - 40.0);
     // It wells up at the foot of the page, and sinks back.
     let paper = Rc::new(Paper::new(19.0, b.mtm));
     paper.set_frame(rect(((area.width - w) / 2.0).round(), area.height - 62.0, w, 38.0));
     paper.paint(t.sheet);
-    words.setFrame(rect(13.0, 10.0, w - 26.0, 18.0));
+    words.setFrame(rect(8.0, 10.0, w - 16.0, 18.0));
     words.setAlignment(objc2_app_kit::NSTextAlignment::Center);
     paper.body.addSubview(&words);
     b.ui.content.addSubview(&paper.view);

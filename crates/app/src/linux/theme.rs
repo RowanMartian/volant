@@ -215,6 +215,8 @@ const CSS: &str = "
 .volant .bar { padding: 6px; }
 .volant .bar > label { margin: 0 8px; }
 
+tooltip, tooltip.background { background-color: @sheet; color: @window_fg_color; border: none; box-shadow: none; outline: none; border-radius: 9px; }
+tooltip > box { padding: 5px 9px; }
 .volant popover > contents { background-color: @sheet; border: none; box-shadow: none; }
 /* Volant's own menus: a drop of water goes behind the lines. */
 .volant popover.fluid, .volant popover.fluid > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; }
@@ -388,7 +390,7 @@ popover.fluid .back label { font-weight: bold; }
 .lively .home .favourite:active .tile { transform: scale(.95); }
 .lively .home .edit image { transition: transform 220ms ease-out; }
 .lively .home .edit:hover image { transform: rotate(-10deg); }
-.lively popover.fluid.going > contents { opacity: 0; transform: scale(.98); transition: opacity 90ms ease-in, transform 90ms ease-in; }
+.lively popover.fluid.going > contents { opacity: 0; transition: opacity 120ms ease-in; }
 .lively popover.fluid .sheet-of > * { animation: rise 300ms cubic-bezier(.22, 1.3, .4, 1) backwards; }
 .lively popover.fluid.up .sheet-of > * { animation-name: sink; }
 .lively popover.fluid .sheet-of > .n0 { animation-delay: 14ms; }

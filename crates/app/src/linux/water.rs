@@ -319,6 +319,10 @@ pub struct Paper {
     pond: RefCell<Pond>,
     last: Cell<Option<Instant>>,
     quiet: Cell<u8>,
+    /// The same, once it has.
+    out: Cell<Option<(f64, f64, bool)>>,
+    /// It's on its way back there.
+    leaving: Cell<bool>,
 }
 
 const PAPER: &std::ffi::CStr = c"volant-paper";
@@ -332,7 +336,7 @@ impl Paper {
         unsafe {
             let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
             class(root, "bank");
-            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0) });
+            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::new(None), leaving: Cell::new(false) });
             g_object_set_data_full(root, PAPER.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
             me
         }
@@ -377,7 +381,24 @@ impl Paper {
     /// It comes out of a place `w` wide at its edge: 0 is on the left, 0.5 in the middle and 1 on the right.
     pub fn pour(&self, side: f64, w: f64, up: bool) {
         self.from.set(Some((side, w, up)));
+        self.out.set(self.from.get());
+        self.leaving.set(false);
         self.stir();
+    }
+
+    /// The paper that's `w`, if that's one, draws back some of the way to where it
+    /// came out. Says how long to give it.
+    pub fn draw_back(w: P) -> f64 {
+        let Some(p) = Self::of(w).filter(|p| !is_calm() && p.from.get().is_none() && p.out.get().is_some()) else { return 0.0 };
+        p.leaving.set(true);
+        p.stir();
+        0.12
+    }
+
+    /// Where it comes out, on the way to `to`.
+    fn mouth(to: Place, (side, w, up): (f64, f64, bool)) -> Place {
+        let x = to.x + ((to.w - w) * side).max(0.0);
+        Place::new(x, if up { to.y + to.h - 12.0 } else { to.y }, w.min(to.w), 12.0)
     }
 
     /// Whether that's on it (from the corner of [`Paper::root`]).
@@ -391,11 +412,16 @@ impl Paper {
         let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         let mut p = self.pond.borrow_mut();
         if let Some(to) = self.target().filter(|t| t.h > 24.0) {
-            if let Some((side, w, up)) = self.from.take() {
-                let x = to.x + ((to.w - w) * side).max(0.0);
-                p.put(Place::new(x, if up { to.y + to.h - 12.0 } else { to.y }, w.min(to.w), 12.0));
+            if let Some(from) = self.from.take() {
+                p.put(Self::mouth(to, from));
             }
-            p.flow(to);
+            p.flow(match self.out.get().filter(|_| self.leaving.get()) {
+                Some(out) => {
+                    let (m, part) = (Self::mouth(to, out), |a: f64, b: f64| a + (b - a) * 0.4);
+                    Place::new(part(to.x, m.x), part(to.y, m.y), part(to.w, m.w), part(to.h, m.h))
+                }
+                None => to,
+            });
         }
         if !LIVELY.with(|l| l.get()) {
             p.settle();

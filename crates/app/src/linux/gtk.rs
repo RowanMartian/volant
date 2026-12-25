@@ -229,6 +229,10 @@ pub fn on_press(w: P, button: c_uint, f: impl Fn(&mut Browser, u32, u32) + 'stat
     unsafe extern "C" fn pressed(gesture: P, _: c_int, _: f64, _: f64, data: P) {
         let f = (*(data as *const Press)).clone();
         let (button, held) = (gtk_gesture_single_get_current_button(gesture), gtk_event_controller_get_current_event_state(gesture));
+        if button == 3 {
+            // Ours, or the bar it's on would open the desktop's window menu too.
+            gtk_gesture_set_state(gesture, 1);
+        }
         later(move || with(move |b| f(b, button, held)));
     }
     unsafe extern "C" fn gone(data: P, _: P) {
