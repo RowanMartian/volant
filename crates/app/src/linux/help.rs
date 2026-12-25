@@ -38,7 +38,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         ("Bookmarks", "&lt;Control&gt;&lt;Shift&gt;o"),
         ("History", "&lt;Control&gt;h"),
         ("Settings", "&lt;Control&gt;comma"),
-        ("Main menu", "F10"),
+        ("Bookmarks, history and more", "F10"),
         ("Full screen", "F11"),
         ("Keyboard shortcuts", "&lt;Control&gt;question"),
         ("Quit", "&lt;Control&gt;q"),

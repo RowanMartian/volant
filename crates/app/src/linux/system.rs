@@ -102,12 +102,21 @@ fn pages_memory(root: u32) -> u64 {
     found[1..].iter().map(|pid| process_memory(*pid)).sum()
 }
 
+/// How big a page of memory is: 4 KB on most computers, 16 KB on Apple's.
+fn page_size() -> u64 {
+    extern "C" {
+        fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
+    }
+    // SAFETY: 30 is _SC_PAGESIZE on Linux; it only answers.
+    unsafe { sysconf(30) }.max(4096) as u64
+}
+
 fn process_memory(pid: u32) -> u64 {
     let read = |f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default();
     kb(&read("smaps_rollup"), "Pss:").map(|kb| kb << 10).unwrap_or_else(|| {
         // Not ours to look into: what it has to itself (in pages of memory).
         let sizes: Vec<u64> = read("statm").split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        sizes.get(1).zip(sizes.get(2)).map_or(0, |(all, shared)| all.saturating_sub(*shared) * 4096)
+        sizes.get(1).zip(sizes.get(2)).map_or(0, |(all, shared)| all.saturating_sub(*shared) * page_size())
     })
 }
 

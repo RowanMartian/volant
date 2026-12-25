@@ -172,11 +172,8 @@ extern "C" {
     pub fn gtk_button_set_child(b: P, child: P);
     pub fn gtk_menu_button_new() -> P;
     pub fn gtk_menu_button_set_icon_name(b: P, name: Str);
-    pub fn gtk_menu_button_set_menu_model(b: P, m: P);
     pub fn gtk_menu_button_set_popover(b: P, p: P);
     pub fn gtk_menu_button_set_direction(b: P, way: c_int);
-    pub fn gtk_menu_button_popup(b: P);
-    pub fn gtk_menu_button_set_primary(b: P, on: c_int);
     pub fn gtk_check_button_new() -> P;
     pub fn gtk_check_button_set_active(b: P, on: c_int);
     pub fn gtk_check_button_get_active(b: P) -> c_int;
@@ -235,6 +232,7 @@ extern "C" {
     pub fn gtk_popover_new() -> P;
     pub fn gtk_popover_set_child(p: P, child: P);
     pub fn gtk_popover_popup(p: P);
+    pub fn gtk_popover_popdown(p: P);
     pub fn gtk_popover_set_has_arrow(p: P, on: c_int);
     pub fn gtk_popover_set_position(p: P, side: c_int);
     pub fn gtk_popover_menu_new_from_model(m: P) -> P;

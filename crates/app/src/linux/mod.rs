@@ -241,7 +241,7 @@ fn start(app: P) {
     let bookmarks = volant_core::bookmarks::Bookmarks::load(&paths.bookmarks);
     let spaces = Spaces::load(&paths.spaces);
     let window = unsafe { adw_application_window_new(app) };
-    let ui = ui::Ui::build(app, window);
+    let ui = ui::Ui::build(window);
     switcher::watch(window);
     let command = command::CommandBar::build(ui.root);
     let find = find::FindBar::build(ui.stage);

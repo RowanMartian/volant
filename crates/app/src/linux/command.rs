@@ -2,9 +2,9 @@
 //! open tabs, over the page.
 
 use super::ffi::*;
-use super::gtk::{class, clamp, close_down, column, icon, label, on_press, open_up, row, show, START, CENTER};
-use super::{actions, jet, keys, ui, Browser};
-use crate::shared::instant;
+use super::gtk::{class, clamp, close_down, column, icon, label, on_press, open_up, row, set_icon, show, START, CENTER};
+use super::{actions, find, help, jet, keys, switcher, ui, Browser};
+use crate::shared::{import, instant, spaces};
 use crate::shared::suggest::{self, Sugg, MAX_ROWS};
 use std::ffi::c_int;
 use volant_core::{omnibox, search};
@@ -13,6 +13,59 @@ use volant_core::{omnibox, search};
 pub enum Mode {
     /// Load in the tab in front.
     Current,
+}
+
+/// Something Volant can do, for whoever types what they want.
+struct Deed {
+    name: &'static str,
+    /// What else it might be called.
+    also: &'static [&'static str],
+    icon: &'static str,
+    key: &'static str,
+    /// Only on a web page.
+    page: bool,
+    act: fn(&mut Browser),
+}
+
+const fn deed(name: &'static str, also: &'static [&'static str], icon: &'static str, key: &'static str, page: bool, act: fn(&mut Browser)) -> Deed {
+    Deed { name, also, icon, key, page, act }
+}
+
+static DEEDS: [Deed; 16] = [
+    deed("Bookmarks", &["show bookmarks"], "user-bookmarks", "Ctrl+Shift+O", false, |b| actions::open_or_switch(b, "volant://bookmarks")),
+    deed("History", &["show history", "browsing history"], "document-open-recent", "Ctrl+H", false, |b| actions::open_or_switch(b, "volant://history")),
+    deed("Passwords", &["saved passwords"], "dialog-password", "", false, |b| actions::open_or_switch(b, "volant://passwords")),
+    deed("Settings", &["preferences", "options"], "applications-system", "Ctrl+,", false, |b| actions::open_or_switch(b, "volant://settings")),
+    deed("Bookmark This Page", &["add bookmark"], "bookmark-new", "Ctrl+Shift+D", true, import::toggle),
+    deed("Find on Page", &["search page"], "edit-find", "Ctrl+F", true, find::open),
+    deed("Reader", &["show reader", "reading mode"], "view-dual", "Ctrl+Alt+R", true, actions::toggle_reader),
+    deed("Print", &["save as pdf"], "document-print", "Ctrl+P", true, actions::print),
+    deed("Zoom In", &["larger", "bigger"], "zoom-in", "Ctrl++", true, |b| actions::zoom(b, 1)),
+    deed("Zoom Out", &["smaller"], "zoom-out", "Ctrl+−", true, |b| actions::zoom(b, -1)),
+    deed("Normal Size", &["zoom normal", "reset zoom", "actual size"], "zoom-original", "Ctrl+0", true, |b| actions::zoom(b, 0)),
+    deed("New Private Tab", &["private tab", "incognito"], "view-conceal", "Ctrl+Shift+N", false, spaces::private),
+    deed("New Space", &["add space"], "list-add", "", false, |b| switcher::name(b, None)),
+    deed("Reopen Closed Tab", &["restore tab", "undo close"], "edit-undo", "Ctrl+Shift+T", false, actions::reopen_closed),
+    deed("Keyboard Shortcuts", &["shortcuts", "keys"], "input-keyboard", "Ctrl+?", false, help::shortcuts),
+    deed("About Volant", &["version", "volant version"], "help-about", "", false, help::about),
+];
+
+/// The two that best fit what's typed: its first letters, and at least three of them.
+fn deeds(b: &Browser, typed: &str) -> Vec<&'static Deed> {
+    let web = b.tabs.active_tab().is_some_and(|t| t.url.starts_with("http"));
+    matching(typed).filter(|d| web || !d.page).take(2).collect()
+}
+
+fn matching(typed: &str) -> impl Iterator<Item = &'static Deed> {
+    let q = typed.trim().to_lowercase();
+    DEEDS.iter().filter(move |d| q.len() >= 3 && (d.name.to_lowercase().starts_with(&q) || d.also.iter().any(|a| a.starts_with(&q))))
+}
+
+/// What a row offers.
+#[derive(Clone)]
+enum Offer {
+    Sugg(Sugg),
+    Do(&'static Deed),
 }
 
 struct Row {
@@ -29,7 +82,7 @@ pub struct CommandBar {
     panel: P,
     entry: P,
     rows: Vec<Row>,
-    suggs: Vec<Sugg>,
+    suggs: Vec<Offer>,
     selected: usize,
     open: bool,
     /// What was actually typed, without the address completed after it.
@@ -127,6 +180,11 @@ pub fn close(b: &mut Browser) {
     ui::focus_page(b);
 }
 
+/// Whether the bar offers to do this (for the smoke test).
+pub fn offers(b: &Browser, name: &str) -> bool {
+    b.command.suggs.iter().skip(1).any(|o| matches!(o, Offer::Do(d) if d.name == name))
+}
+
 /// Types `text` into the bar, as a person would (for the smoke test).
 pub fn type_text(b: &Browser, text: &str) {
     unsafe { gtk_editable_set_text(b.command.entry, c(text).as_ptr()) };
@@ -154,7 +212,8 @@ fn changed(b: &mut Browser) {
     b.command.selected = 0;
     rebuild(b);
     if !b.command.typed.is_empty() {
-        suggest::look_ahead(b, b.command.suggs.first(), completed);
+        let first = b.command.suggs.first().and_then(|o| if let Offer::Sugg(s) = o { Some(s) } else { None });
+        suggest::look_ahead(b, first, completed);
         let (typed, shown) = (b.command.typed.clone(), b.command.shown.clone());
         instant::consider(b, &typed, &shown);
     }
@@ -174,7 +233,17 @@ fn typed_over(typed: &str, rest: &str, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::typed_over;
+    use super::{matching, typed_over};
+
+    #[test]
+    fn what_volant_can_do_is_found_by_what_its_called() {
+        let names = |q: &str| matching(q).map(|d| d.name).collect::<Vec<_>>();
+        assert_eq!(names("prin"), ["Print"]);
+        assert_eq!(names("Zoom"), ["Zoom In", "Zoom Out", "Normal Size"]);
+        assert_eq!(names("incog"), ["New Private Tab"]);
+        assert_eq!(names("history "), ["History"]);
+        assert!(names("pr").is_empty() && names("printer ink").is_empty() && names("new york").is_empty());
+    }
 
     #[test]
     fn typing_over_a_completed_address() {
@@ -190,12 +259,32 @@ mod tests {
 fn rebuild(b: &mut Browser) {
     // An address that's just being shown isn't a search for it.
     let full = if b.command.typed.is_empty() { "" } else { &b.command.shown };
-    b.command.suggs = suggest::suggestions(b, &b.command.typed, full);
+    let mut all: Vec<Offer> = suggest::suggestions(b, &b.command.typed, full).into_iter().map(Offer::Sugg).collect();
+    // After what Enter takes, so that nothing's done by surprise.
+    let at = all.len().min(1);
+    all.splice(at..at, deeds(b, &b.command.typed).into_iter().map(Offer::Do));
+    all.truncate(MAX_ROWS);
+    b.command.suggs = all;
     let engine = search::engine(&b.settings.engine).name;
     for (i, row) in b.command.rows.iter().enumerate() {
         let s = b.command.suggs.get(i);
         show(row.root, s.is_some());
         let Some(s) = s else { continue };
+        let s = match s {
+            Offer::Sugg(s) => s,
+            Offer::Do(d) => {
+                unsafe {
+                    gtk_label_set_text(row.title, c(d.name).as_ptr());
+                    gtk_label_set_text(row.sub, c(d.key).as_ptr());
+                }
+                set_icon(row.glyph, d.icon);
+                show(row.sub, !d.key.is_empty());
+                show(row.icon.root, false);
+                show(row.glyph, true);
+                continue;
+            }
+        };
+        set_icon(row.glyph, "system-search");
         let (title, sub, url) = match s {
             Sugg::Go(u) => (omnibox::display(u), "Open website".to_string(), Some(u)),
             Sugg::Search(q) => (q.clone(), format!("Search {engine}"), None),
@@ -259,9 +348,13 @@ fn choose(b: &mut Browser, i: usize, new_tab: bool) {
         return;
     }
     match b.command.suggs.get(i).cloned() {
-        Some(Sugg::Go(url) | Sugg::Page { url, .. }) => go(b, &url, new_tab),
-        Some(Sugg::Search(q)) => go(b, &search::search_url(&b.settings.engine, &q), new_tab),
-        Some(Sugg::Tab { id, .. }) => {
+        Some(Offer::Do(d)) => {
+            close(b);
+            (d.act)(b);
+        }
+        Some(Offer::Sugg(Sugg::Go(url) | Sugg::Page { url, .. })) => go(b, &url, new_tab),
+        Some(Offer::Sugg(Sugg::Search(q))) => go(b, &search::search_url(&b.settings.engine, &q), new_tab),
+        Some(Offer::Sugg(Sugg::Tab { id, .. })) => {
             close(b);
             // A blank new tab you leave to switch elsewhere isn't worth keeping.
             let leave = b.tabs.active_tab().filter(|t| t.url == actions::NEWTAB).map(|t| t.id);

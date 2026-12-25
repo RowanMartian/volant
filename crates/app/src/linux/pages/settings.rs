@@ -220,7 +220,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     });
     let count = |b: &Browser| if b.history.is_empty() { "Nothing remembered yet".to_string() } else { format!("{} remembered", super::count(b.history.len(), "page")) };
     let m = me.clone();
-    let history = action_row("Browsing History", &count(b), &[word_button("Clear History…", "", move |b| {
+    let history = action_row("Browsing History", &count(b), &[go_to("View", "volant://history"), word_button("Clear History…", "", move |b| {
         let m = m.clone();
         confirm(b, "Clear All Browsing History?", "Volant forgets every page you’ve visited.", "Clear History", move |b| {
             handle(b, None, "clearHistory", "");
@@ -286,13 +286,16 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let source = word_button("View", "", |b| actions::navigate(b, LINKS));
     let more = word_button("About…", "", help::about);
     let volant = action_row("Volant", &version, &[more]);
+    // The installer puts a program for it beside Volant's own.
+    let ours = std::env::current_exe().is_ok_and(|p| p.with_file_name("volant-update").exists());
+    let updates = if ours { "Run volant-update in a terminal, and it gets the newest build" } else { "They come from where you installed Volant" };
     unsafe {
         let logo = gtk_image_new_from_icon_name(c(crate::os::APP_ID).as_ptr());
         gtk_image_set_pixel_size(logo, 32);
         gtk_widget_set_valign(logo, CENTER);
         adw_action_row_add_prefix(volant, logo);
     }
-    add_rows(about, &[volant, action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", "They come from where you installed Volant", &[])]);
+    add_rows(about, &[volant, action_row("Keyboard Shortcuts", "Everything the keyboard can do", &[word_button("View", "", help::shortcuts)]), action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", updates, &[])]);
 
     add(page.column, &[general, motion, privacy, private, spaces, system, about]);
     let settings = Rc::new(Settings { root: page.root, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
