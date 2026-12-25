@@ -515,7 +515,7 @@ pub fn run() {
 
 fn next(mut steps: std::vec::IntoIter<(f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>)>, shot: impl Fn(&str) + 'static) {
     let Some((secs, name, f)) = steps.next() else { return };
-    super::after(secs, move || {
+    super::after(secs * crate::shared::enginetest::pace(), move || {
         with(f);
         if let Some(name) = name {
             shot(name);

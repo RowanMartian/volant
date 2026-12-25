@@ -249,7 +249,7 @@ pub fn start(b: &mut Browser) {
             let before = b.webs.len();
             instant::field_closed(b);
             let r = r.clone();
-            after(0.5, move || {
+            after(0.5 * pace(), move || {
                 with(move |b| {
                     r.borrow_mut().check("a wrong guess is let go", b.webs.len() == before - 1, &format!("{before} views, then {}", b.webs.len()));
                 })
@@ -387,9 +387,14 @@ pub fn start(b: &mut Browser) {
     next(steps.into_iter(), Rc::new(RefCell::new(run)));
 }
 
+/// How many times longer the tests wait between steps: $VOLANT_TEST_PACE, for a slow (emulated) computer.
+pub fn pace() -> f64 {
+    std::env::var("VOLANT_TEST_PACE").ok().and_then(|p| p.parse().ok()).unwrap_or(1.0)
+}
+
 fn next(mut steps: std::vec::IntoIter<Step>, run: R) {
     let Some((secs, f)) = steps.next() else { return };
-    after(secs, move || {
+    after(secs * pace(), move || {
         let r = run.clone();
         with(move |b| f(b, &r));
         next(steps, run);
