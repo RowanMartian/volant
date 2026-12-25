@@ -39,7 +39,8 @@ fn serve() -> Option<(u16, Asked)> {
                         break;
                     }
                 }
-                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // Connections are made in advance, and some close without having asked for anything.
+                let Some(path) = head.split_whitespace().nth(1).map(str::to_string) else { return };
                 // As far away as a typical site.
                 if path == "/" || path == "/plain" {
                     std::thread::sleep(std::time::Duration::from_millis(200));
