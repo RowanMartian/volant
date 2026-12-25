@@ -17,12 +17,14 @@ use objc2_app_kit::{
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSPoint, NSSize};
+use objc2_quartz_core::CACurrentMediaTime;
 use crate::shared::palette::{tile, TILE_COLORS};
 use crate::shared::places::{self, PLACES};
 use crate::shared::{logins, spaces};
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
 use volant_core::tabs::{SpaceId, TabId};
+use volant_core::water::{Spring, PANEL};
 
 pub const SIDEBAR_W: f64 = 252.0;
 pub const INSET: f64 = 8.0;
@@ -138,6 +140,9 @@ pub struct Ui {
     pub switcher: Switcher,
     /// The space the tabs that are listed belong to.
     listed: Cell<SpaceId>,
+    /// The one the marked tab is in, and how far to the side its tabs came from.
+    marked: Cell<SpaceId>,
+    aside: Cell<f64>,
     close_private: Retained<Hit>,
     close_private_label: Retained<NSTextField>,
     pub scroll: Retained<Scroller>,
@@ -158,6 +163,8 @@ pub struct Ui {
     pub update_label: Retained<NSTextField>,
     pub update_dot: Retained<Flipped>,
     pub content: Retained<Flipped>,
+    /// The sidebar, coming and going.
+    panel: Panel,
     /// A waking tab's picture, over its page until that's back.
     cover: std::cell::RefCell<Option<Retained<Hit>>>,
     /// What's being said over the page.
@@ -322,6 +329,9 @@ impl Ui {
             new_tab_label,
             switcher,
             listed: Cell::new(0),
+            marked: Cell::new(0),
+            aside: Cell::new(0.0),
+            panel: Panel::default(),
             close_private,
             close_private_label,
             scroll,
@@ -349,30 +359,100 @@ impl Ui {
     }
 }
 
+/// The sidebar, coming and going. It and the page beside it are one sheet that's
+/// pushed along by Core Animation. Sent back on the way, it turns round where it is.
+struct Panel {
+    /// 1 while the sidebar's there, 0 while it isn't, and when that was so.
+    there: Cell<Spring>,
+    since: Cell<f64>,
+    moves: Cell<bool>,
+    /// Which time this is.
+    turn: Cell<u32>,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        // (It's nowhere yet: the first time, it's put where it belongs.)
+        Self { there: Cell::new(Spring::new(-1.0)), since: Cell::new(0.0), moves: Cell::new(false), turn: Cell::new(0) }
+    }
+}
+
+impl Panel {
+    /// Has it come or go, if it isn't there or doing so. Whether that's to be played.
+    fn go(&self, there: bool) -> bool {
+        let (mut s, to) = (self.there.get(), there as u8 as f64);
+        if s.to == to || s.to < 0.0 {
+            return false;
+        }
+        s.step(if self.moves.get() { CACurrentMediaTime() - self.since.get() } else { 0.0 }, PANEL);
+        s.to = to;
+        self.there.set(s);
+        self.moves.set(true);
+        self.turn.set(self.turn.get() + 1);
+        true
+    }
+
+    fn play(&self, ui: &Ui) {
+        let turn = self.turn.get();
+        let mut s = self.there.get();
+        let mut all = vec![s.at];
+        while all.len() < 90 && !s.is_still(0.003) {
+            s.step(1.0 / 60.0, PANEL);
+            all.push(s.at);
+        }
+        all.push(s.to);
+        self.since.set(CACurrentMediaTime());
+        anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
+        anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+        if s.to == 0.0 {
+            anim::fade(&ui.show_sidebar.hit, 0.0, 0.3);
+        }
+        super::after((all.len() - 1) as f64 / 60.0, move || {
+            super::with(move |b| {
+                if b.ui.panel.turn.get() == turn {
+                    b.ui.panel.moves.set(false);
+                    layout(b);
+                }
+            })
+        });
+    }
+
+    /// It's where it belongs.
+    fn rest(&self, ui: &Ui, there: bool) {
+        self.there.set(Spring::new(there as u8 as f64));
+        self.moves.set(false);
+        anim::release(&ui.sidebar);
+        anim::release(&ui.content);
+    }
+}
+
 /// Positions everything for the current window size.
 pub fn layout(b: &mut Browser) {
     let size = b.ui.root.frame().size;
     let (w, h) = (size.width, size.height);
     let show = b.settings.sidebar;
     let ui = &b.ui;
-    let (switched, before) = (ui.sidebar.isHidden() == show, ui.content.frame().origin);
-    ui.sidebar.setHidden(!show);
+    // It comes or goes; or it's on its way, and this is about something else.
+    let seen = b.window.isVisible() && anim::on();
+    let goes = seen && ui.panel.go(show);
+    let moves = seen && ui.panel.moves.get();
+    ui.sidebar.setHidden(!show && !moves);
     ui.sidebar.setFrame(rect(0.0, 0.0, SIDEBAR_W, h));
     super::lights::place();
     ui.show_sidebar.hit.setHidden(show);
     let full_screen = b.window.styleMask().contains(NSWindowStyleMask::FullScreen);
     ui.show_sidebar.hit.setFrame(rect(if full_screen { 10.0 } else { super::lights::end() + 12.0 }, 13.0, 28.0, 28.0));
-    let (cx, cy) = if show { (SIDEBAR_W, INSET) } else { (INSET, STRIP_H) };
-    ui.content.setFrame(rect(cx, cy, w - cx - INSET, h - cy - INSET));
-    if switched && b.window.isVisible() {
-        if show {
-            // The page makes room at once, and the sidebar comes into it.
-            anim::fade(&ui.sidebar, 0.0, 0.16);
-            anim::glide(&ui.sidebar, -28.0, 0.0);
-        } else {
-            anim::glide(&ui.content, before.x - cx, before.y - cy);
-            anim::fade(&ui.show_sidebar.hit, 0.0, 0.3);
+    if moves {
+        // The size it has without the sidebar, but as high as it is beside it: the page is
+        // laid out for that once, and it's put back when that can't be seen.
+        ui.content.setFrame(rect(INSET, STRIP_H, w - INSET * 2.0, h - INSET * 2.0));
+        if goes {
+            ui.panel.play(ui);
         }
+    } else {
+        ui.panel.rest(ui, show);
+        let (cx, cy) = if show { (SIDEBAR_W, INSET) } else { (INSET, STRIP_H) };
+        ui.content.setFrame(rect(cx, cy, w - cx - INSET, h - cy - INSET));
     }
     let cb = ui.content.bounds();
     if let Some(t) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
@@ -454,6 +534,13 @@ fn layout_rows(b: &Browser) {
 
 /// The plate goes behind the tab in front.
 fn mark_tab(b: &Browser) {
+    if b.ui.marked.replace(b.tabs.space()) != b.tabs.space() {
+        // Another space's tabs, which slide in: a plate comes with them, and the one there was has gone.
+        if let Some(r) = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active) {
+            let aside = b.ui.aside.get();
+            return b.ui.pools[2].come(&r.hit, aside);
+        }
+    }
     b.ui.pools[2].choose(b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active).map(|r| &*r.hit as &NSView));
 }
 
@@ -511,6 +598,7 @@ pub fn sync_tabs(b: &mut Browser) {
         let space = b.tabs.space();
         let before = b.ui.listed.replace(space);
         let aside = if before == space { 0.0 } else if spaces::is_after(b, space, before) { 36.0 } else { -36.0 };
+        b.ui.aside.set(aside);
         let mut was = Vec::with_capacity(ids.len());
         let mut rows = Vec::with_capacity(ids.len());
         for &id in &ids {

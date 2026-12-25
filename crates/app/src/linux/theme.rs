@@ -155,7 +155,7 @@ const PRIVATE_COLORS: &str = "
 /// (GTK gives an overlay's children classes like "top" and "left": not names for ours.)
 const CSS: &str = "
 .volant { background-color: @sidebar_bg_color; }
-.volant overlay-split-view > .sidebar-pane { background-color: @sidebar_bg_color; border: none; box-shadow: none; }
+.volant .sidebar-pane { background-color: @sidebar_bg_color; border: none; box-shadow: none; }
 .volant overlay-split-view > .content-pane { background: none; }
 .volant overlay-split-view > shadow, .volant overlay-split-view > border { background: none; min-width: 0; }
 .volant toolbarview, .volant headerbar { background: none; box-shadow: none; border: none; }
@@ -202,6 +202,9 @@ const CSS: &str = "
 
 .volant .stage { background-color: @view_bg_color; border-radius: 12px; margin: 8px 8px 8px 0; }
 .volant .stage.alone { margin: 0 8px 8px 8px; }
+/* While the sidebar comes or goes, the page has the size it has without it (but for the strip's share). */
+.volant .held > * { margin-right: -260px; min-width: 260px; }
+.volant .held .stage { margin-bottom: -30px; min-height: 30px; }
 .volant .stage.full { margin: 0; border-radius: 0; }
 .volant .loadbar { background-color: @accent_bg_color; border-radius: 0 2px 2px 0; }
 .volant .scrim { background-color: alpha(black, .25); }

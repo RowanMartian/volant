@@ -72,6 +72,8 @@ pub struct Pool {
     shade: Cell<Color>,
     /// Pulled to the side by a finger.
     pulled: Cell<f64>,
+    /// What's in it is all new, and slides in: the plate comes with it, till then.
+    tied: Cell<Option<Instant>>,
     last: Cell<Option<Instant>>,
     /// Frames since anything changed.
     quiet: Cell<u8>,
@@ -88,7 +90,7 @@ impl Pool {
             drop(Rc::from_raw(p as *const Pool));
         }
         let root = unsafe { g_object_new(pool_type(), c"orientation".as_ptr(), way, c"spacing".as_ptr(), spacing, NONE) };
-        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::default(), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), last: Cell::new(None), quiet: Cell::new(0) });
+        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::default(), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), tied: Cell::new(None), last: Cell::new(None), quiet: Cell::new(0) });
         unsafe {
             g_object_set_data_full(root, KEY.as_ptr(), Rc::into_raw(pool.clone()) as P, Some(gone));
             on(root, "map", mapped as *const (), 0);
@@ -148,6 +150,8 @@ impl Pool {
         }
         let [x, y, w, h] = at.map(|n| n as f64);
         let (i, pull) = (self.inset, self.pulled.get());
+        // (A finger takes it as far as there's room.)
+        let pull = if pull == 0.0 { 0.0 } else { pull.clamp(-x, (unsafe { gtk_widget_get_width(self.root) } as f64 - w - x).max(-x)) };
         Some(Place::new(x + i + pull, y + i, w - i * 2.0, h - i * 2.0))
     }
 
@@ -158,6 +162,14 @@ impl Pool {
             self.last.set(Some(Instant::now()));
             unsafe { gtk_widget_add_tick_callback(self.root, flowed, NULL, None) };
         }
+    }
+
+    /// Everything in it was swapped for something else, which slides in: the plate
+    /// that was there has gone, and one comes in with the row it's behind.
+    pub fn come(&self) {
+        self.drop.replace(Water::default());
+        self.tied.set(Some(Instant::now()));
+        self.stir();
     }
 
     /// It goes behind `w`, or away if that's null.
@@ -190,7 +202,9 @@ impl Pool {
         let now = Instant::now();
         let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         let mut d = self.drop.borrow_mut();
+        let tied = self.tied.get().is_some_and(|t| t.elapsed().as_secs_f64() < 0.26);
         match self.target() {
+            Some(to) if tied => d.carry(to),
             Some(to) => d.flow(to),
             None => d.dry(),
         }
@@ -205,7 +219,7 @@ impl Pool {
         if !LIVELY.with(|l| l.get()) {
             h.settle();
         }
-        if d.step(dt) | h.step(dt) {
+        if d.step(dt) | h.step(dt) | tied {
             self.quiet.set(0);
         } else {
             // (Where things are is only known a frame after they were changed.)
@@ -304,6 +318,43 @@ fn pill(snapshot: P, at: Place, round: f64, color: Color) {
         gtk_snapshot_push_rounded_clip(snapshot, &shape);
         gtk_snapshot_append_color(snapshot, &color, &bounds);
         gtk_snapshot_pop(snapshot);
+    }
+}
+
+/// Something that's drawn off its place for a while, with all that's in it.
+pub struct Slide {
+    pub root: P,
+    by: Cell<[f32; 2]>,
+}
+
+const SLIDE: &std::ffi::CStr = c"volant-slide";
+
+impl Slide {
+    pub fn round(w: P) -> Rc<Self> {
+        unsafe extern "C" fn gone(p: P) {
+            drop(Rc::from_raw(p as *const Slide));
+        }
+        unsafe {
+            let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
+            gtk_widget_set_vexpand(w, 1);
+            gtk_widget_set_hexpand(w, 1);
+            gtk_box_append(root, w);
+            let me = Rc::new(Self { root, by: Cell::default() });
+            g_object_set_data_full(root, SLIDE.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
+            me
+        }
+    }
+
+    /// It's drawn that far to the right and down of where it is.
+    pub fn to(&self, x: f64, y: f64) {
+        let by = [x as f32, y as f32];
+        if self.by.replace(by) != by {
+            unsafe { gtk_widget_queue_draw(self.root) };
+        }
+    }
+
+    fn of<'a>(w: P) -> Option<&'a Self> {
+        unsafe { (g_object_get_data(w, SLIDE.as_ptr()) as *const Self).as_ref() }
     }
 }
 
@@ -966,6 +1017,9 @@ fn pool_type() -> usize {
     unsafe extern "C" fn draw(w: P, snapshot: P) {
         if let Some(p) = Pool::of(w) {
             p.draw(snapshot);
+        }
+        if let Some(s) = Slide::of(w) {
+            gtk_snapshot_translate(snapshot, &s.by.get());
         }
         if let Some(s) = Sinking::of(w) {
             s.draw(snapshot);

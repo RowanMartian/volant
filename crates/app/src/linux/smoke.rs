@@ -570,6 +570,15 @@ pub fn run() {
         })),
         (0.8, None, Box::new(|b| ROWS.with(|r| r.set(super::ui::rows_match(b))))),
         (1.0, None, Box::new(actions::toggle_sidebar)),
+        (0.12, None, Box::new(|b| {
+            let at = super::panel::seen(b);
+            println!("the sidebar is there by {at:.2}");
+            check("the sidebar is on its way out", !super::theme::lively(b) || at > 0.0 && at < 1.0);
+            // Sent back and away again before it's there: it turns round.
+            actions::toggle_sidebar(b);
+            check("it turns round where it is", super::panel::seen(b) == at && super::panel::is_shown(b));
+            actions::toggle_sidebar(b);
+        })),
         (0.6, None, Box::new(|b| check("F10 is a key without a sidebar", super::keys::act(b, 0xffc7, 0)))),
         (0.8, Some("8-no-sidebar"), Box::new(|_| {})),
         (0.5, None, Box::new(|b| {

@@ -362,6 +362,19 @@ pub fn smoke_test(b: &Browser) {
     }));
     step(37.0, Box::new(move |_b| s8("8-home-edit")));
     step(37.5, Box::new(actions::toggle_sidebar));
+    // The page goes over to the left with the sidebar, and is seen on its way there.
+    let page = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    for i in 1..=8 {
+        let p = page.clone();
+        step(37.5 + i as f64 * 0.04, Box::new(move |b| p.lock().unwrap().push(super::anim::seen_from(&b.ui.content, &b.ui.root).0)));
+    }
+    let r = report.clone();
+    step(38.6, Box::new(move |b| {
+        let (all, end) = (page.lock().unwrap(), super::anim::seen_from(&b.ui.content, &b.ui.root));
+        let between = all.iter().filter(|x| **x > 9.0 && **x < 251.0).count();
+        let good = between > 0 && all.windows(2).all(|w| w[1] <= w[0] + 0.5) && (end.0 - 8.0).abs() < 0.5 && b.ui.sidebar.isHidden();
+        r.lock().unwrap().push_str(&format!("the sidebar went, and the page went along: {all:.0?}, then {:.0}{}\n", end.0, if good { "" } else { ": it DIDN'T GLIDE" }));
+    }));
     step(39.0, Box::new(move |_b| s9("9-no-sidebar")));
     // The blocker's own page, in dark (for the website).
     step(39.5, Box::new(|b| {

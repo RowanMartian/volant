@@ -132,6 +132,7 @@ extern "C" {
     pub fn gtk_center_box_set_center_widget(b: P, w: P);
     pub fn gtk_center_box_set_end_widget(b: P, w: P);
     pub fn gtk_box_append(b: P, child: P);
+    pub fn gtk_box_prepend(b: P, child: P);
     pub fn gtk_box_remove(b: P, child: P);
     pub fn gtk_overlay_new() -> P;
     pub fn gtk_overlay_set_child(o: P, child: P);
@@ -295,6 +296,7 @@ extern "C" {
     pub fn gtk_window_get_type() -> usize;
 
     pub fn gtk_widget_queue_draw(w: P);
+    pub fn gtk_widget_set_opacity(w: P, to: c_double);
     pub fn gtk_widget_add_controller(w: P, c: P);
     pub fn gtk_widget_get_clipboard(w: P) -> P;
     pub fn gtk_widget_get_style_context(w: P) -> P;

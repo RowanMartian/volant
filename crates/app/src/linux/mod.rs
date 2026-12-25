@@ -20,6 +20,7 @@ mod keys;
 pub mod menu;
 pub mod net;
 pub mod pages;
+pub mod panel;
 mod smoke;
 pub mod system;
 pub mod theme;

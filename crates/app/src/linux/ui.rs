@@ -3,9 +3,10 @@
 
 use super::command::{self, Mode};
 use super::ffi::*;
-use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_changed, when_clicked, CENTER, START};
+use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_clicked, CENTER, START};
+use super::panel::{self, Panel};
 use super::switcher::{self, Switcher};
-use super::water::{self, Ink};
+use super::water::{self, Ink, Pool, Slide};
 use super::{actions, blocking, later, menu, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
 use crate::shared::places::{self, PLACES};
@@ -36,8 +37,8 @@ pub struct Ui {
     pub root: P,
     /// The sidebar beside the page, or over it in a narrow window.
     split: P,
-    /// The bar across the top while the sidebar is hidden.
-    strip: P,
+    /// That, coming and going.
+    pub panel: Panel,
     /// Its button that brings the sidebar back.
     unhide: P,
     /// The window's buttons in the sidebar. (In a narrow window the strip has them.)
@@ -87,6 +88,10 @@ pub struct Ui {
     asked: Vec<Question>,
     /// A page (a video, say) has the whole window.
     page_full: bool,
+    /// Or there was no room for the sidebar beside it, till just now.
+    was_other: Cell<bool>,
+    /// The plate behind the tab in front.
+    tabs: std::rc::Rc<Pool>,
 }
 
 /// The loading line, which gets to where it's going a little later than it's told.
@@ -196,17 +201,17 @@ impl Ui {
             adw_overlay_split_view_set_min_sidebar_width(split, SIDEBAR_W);
             adw_overlay_split_view_set_max_sidebar_width(split, SIDEBAR_W);
             adw_overlay_split_view_set_pin_sidebar(split, 1);
+            adw_overlay_split_view_set_show_sidebar(split, 0);
             gtk_overlay_set_child(root, split);
             // In a narrow window the sidebar slides over the page.
             let narrow = adw_breakpoint_new(adw_breakpoint_condition_parse(c"max-width: 800sp".as_ptr()));
             when(narrow, "apply", |b| narrowed(b, true));
             when(narrow, "unapply", |b| narrowed(b, false));
             adw_application_window_add_breakpoint(window, narrow);
-            when_changed(split, "show-sidebar", sidebar_moved);
 
             // ---- the sidebar
             let side = adw_toolbar_view_new();
-            adw_overlay_split_view_set_sidebar(split, side);
+            let side_slides = Slide::round(side);
             let head = adw_header_bar_new();
             adw_header_bar_set_show_title(head, 0);
             // The window's own buttons, whichever side the desktop likes them on.
@@ -313,7 +318,7 @@ impl Ui {
 
             // ---- the page
             let main = adw_toolbar_view_new();
-            adw_overlay_split_view_set_content(split, main);
+            let main_slides = Slide::round(main);
             let strip = adw_header_bar_new();
             let unhide = hook(icon_button(icon("sidebar-show", 16), "Show Sidebar (Ctrl+S)"), actions::toggle_sidebar);
             on_press(unhide, 3, |b, _, _| settings_menu(b));
@@ -326,7 +331,8 @@ impl Ui {
             gtk_widget_set_overflow(stage, 1);
             gtk_widget_set_vexpand(stage, 1);
             gtk_widget_set_hexpand(stage, 1);
-            adw_toolbar_view_set_content(main, stage);
+            let stage_slides = Slide::round(stage);
+            adw_toolbar_view_set_content(main, stage_slides.root);
             let stack = gtk_stack_new();
             // A tab in the back has no say in how narrow the window can be.
             gtk_stack_set_hhomogeneous(stack, 0);
@@ -364,7 +370,7 @@ impl Ui {
                 toasts,
                 root,
                 split,
-                strip,
+                panel: Panel::new(split, strip, stage, [side_slides, main_slides, stage_slides]),
                 unhide,
                 controls,
                 stage,
@@ -403,6 +409,8 @@ impl Ui {
                 answers: Vec::new(),
                 asked: Vec::new(),
                 page_full: false,
+                tabs,
+                was_other: Cell::new(true),
             }
         }
     }
@@ -417,16 +425,19 @@ pub fn is_narrow(b: &Browser) -> bool {
 /// Shows what should be showing: the sidebar, or the strip in its place, or just the page.
 pub fn layout(b: &mut Browser) {
     let (full, side, narrow) = (b.ui.page_full, b.settings.sidebar, is_narrow(b));
-    unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, (side && !full && !narrow) as c_int) };
-    let strip = (narrow || !side) && !full;
-    show(b.ui.strip, strip);
+    // (A page that fills the screen, and a window that's narrow now, are just there.)
+    let glides = !full && !narrow && !b.ui.was_other.replace(full || narrow);
+    panel::set(b, side && !full && !narrow, (narrow || !side) && !full, glides);
     b.ui.controls.iter().for_each(|w| show(*w, !narrow));
-    set_class(b.ui.stage, "alone", strip);
     set_class(b.ui.stage, "full", full);
 }
 
 fn narrowed(b: &mut Browser, narrow: bool) {
-    unsafe { adw_overlay_split_view_set_collapsed(b.ui.split, narrow as c_int) };
+    unsafe {
+        adw_overlay_split_view_set_show_sidebar(b.ui.split, 0);
+        adw_overlay_split_view_set_collapsed(b.ui.split, narrow as c_int);
+    }
+    b.ui.panel.lay(narrow);
     b.webs.values().filter_map(|w| w.page.as_ref()).for_each(|p| p.narrow(narrow));
     layout(b);
 }
@@ -444,15 +455,7 @@ pub fn toggle_sidebar(b: &mut Browser) {
 
 /// Has it there, for something in it.
 pub fn show_sidebar(b: &mut Browser) {
-    if unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) == 0 } {
-        toggle_sidebar(b);
-    }
-}
-
-/// It was swiped in or out.
-fn sidebar_moved(b: &mut Browser) {
-    let shown = unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) != 0 };
-    if !is_narrow(b) && !b.ui.page_full && shown != b.settings.sidebar {
+    if !panel::is_shown(b) {
         toggle_sidebar(b);
     }
 }
@@ -578,6 +581,9 @@ pub fn sync_tabs(b: &mut Browser) {
             rows.push(r);
         }
         b.ui.rows = rows;
+        if come != "new" {
+            b.ui.tabs.come();
+        }
         for r in old {
             let root = r.root;
             unsafe {
@@ -668,7 +674,7 @@ pub fn new_tab_menu(b: &mut Browser) {
 /// Settings' menu (F10 too): the rest of what's Volant's own.
 pub fn settings_menu(b: &mut Browser) {
     // From the strip, while the sidebar's away.
-    let at = if unsafe { adw_overlay_split_view_get_show_sidebar(b.ui.split) != 0 } { b.ui.settings } else { b.ui.unhide };
+    let at = if panel::is_shown(b) { b.ui.settings } else { b.ui.unhide };
     if !b.ui.page_full {
         menu::open(b, at, menus::settings(b));
     }

@@ -21,47 +21,40 @@ const n1 = (n) => Math.round(n * 100) / 100;
 const curves = (p) => `M${p[0].map(n1)}` + Array.from({ length: 8 }, (_, i) => `C${p.slice(1 + i * 3, 4 + i * 3).map((q) => q.map(n1).join(' ')).join(' ')}`).join('') + 'Z';
 
 class Drop {
+  /* Its middle, across and down, and its size. */
   e = [0, 0, 0, 0].map(spring);
   seen = spring(0);
-  upright = false;
-  onward = false;
-  put([x, y, w, h]) { this.e = [x, x + w, y, y + h].map(spring); this.seen = spring(1); }
+  static body = ([x, y, w, h]) => [x + w / 2, y + h / 2, w, h];
+  put(to) { this.e = Drop.body(to).map(spring); this.seen = spring(1); }
   flow(to) {
     if (!this.seen.to && this.seen.at < 0.05) { this.put(to); this.seen.at = 0; return; }
     this.seen.to = 1;
-    const [x, y, w, h] = to, t = [x, x + w, y, y + h], e = this.e;
-    if (e.every((s, i) => Math.abs(s.to - t[i]) < 0.01)) return;
-    const by = (a, b) => (t[a] + t[b] - e[a].at - e[b].at) / 2, across = by(0, 1), down = by(2, 3);
-    if (Math.max(Math.abs(across), Math.abs(down)) > 1) {
-      this.upright = Math.abs(down) > Math.abs(across);
-      this.onward = this.upright ? down > 0 : across > 0;
-    }
-    e.forEach((s, i) => { s.to = t[i]; });
+    Drop.body(to).forEach((n, i) => { this.e[i].to = n; });
   }
   dry() { this.seen.to = 0; }
   settle() { for (const s of [...this.e, this.seen]) Object.assign(s, spring(s.to)); }
   step(dt) {
-    const along = this.upright ? 2 : 0, first = along + this.onward;
-    this.e.forEach((s, i) => (i === first ? pull(s, dt, 27, 0.74) : (i >> 1) === (along >> 1) ? pull(s, dt, 16.5, 0.82) : pull(s, dt, 24, 0.9)));
-    pull(this.seen, dt, 26, 0.999);
+    for (const s of this.e) pull(s, dt, 25, 0.78);
+    pull(this.seen, dt, this.seen.to ? 26 : 60, 0.999);
     const done = this.e.every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);
     if (done) this.settle();
     return !done;
   }
+  /* All of it goes together, a little longer the faster it goes. It never has a waist. */
   path(r) {
-    const [l, rt, t, b] = this.e.map((s) => s.at), [l1, r1, t1, b1] = this.e.map((s) => s.to);
-    const [x0, x1, mid, high, right] = this.upright ? [t, b, (l + rt) / 2, rt - l, b1 - t1] : [l, rt, (t + b) / 2, b - t, r1 - l1];
-    const over = (x1 - x0 - right) / Math.max(right, 48), s = over > 0 ? 1 - Math.exp(-2.4 * over) : Math.max(over, -0.3);
-    const give = Math.min(high / 2, 18), half = (thin) => Math.max(high / 2 - give * thin, 0.5), out = Math.max(s, 0), in1 = 0.1 * Math.min(s, 0);
-    const front = half(0.1 * out + in1), back = half(0.56 * out + in1), neck = give * 0.5 * out;
-    const [a, c] = this.onward ? [back, front] : [front, back], long = Math.max(x1 - x0, 1);
-    const round = (h) => Math.max(0, Math.min(r + (Math.min(h, Math.max(give, r)) - r) * out ** 0.6, h, long / 2));
-    const ra = round(a), rb = round(c), i = x0 + ra, j = x1 - rb, k = 1 - ROUND, d = (j - i) / 3;
-    const p = [[i, mid - a], [i + d, mid - a + neck], [j - d, mid - c + neck], [j, mid - c], [j + rb * ROUND, mid - c], [x1, mid - c + rb * k], [x1, mid - c + rb],
-      [x1, mid - c + rb], [x1, mid + c - rb], [x1, mid + c - rb], [x1, mid + c - rb * k], [j + rb * ROUND, mid + c], [j, mid + c],
-      [j - d, mid + c - neck], [i + d, mid + a - neck], [i, mid + a], [i - ra * ROUND, mid + a], [x0, mid + a - ra * k], [x0, mid + a - ra],
-      [x0, mid + a - ra], [x0, mid - a + ra], [x0, mid - a + ra], [x0, mid - a + ra * k], [i - ra * ROUND, mid - a], [i, mid - a]];
-    return curves(this.upright ? p.map(([x, y]) => [y, x]) : p);
+    const [cx, cy, w0, h0] = this.e.map((s) => s.at), fast = [Math.abs(this.e[0].v) / Math.max(w0, 8), Math.abs(this.e[1].v) / Math.max(h0, 8)];
+    const all = Math.hypot(...fast), [sx, sy] = fast.map((f) => (all < 1e-6 ? 0 : (1 - Math.exp(-all / 12)) * f / all));
+    const longer = (n) => Math.min(n * 0.3, 20), thin = (n) => Math.min(n * 0.12, 5);
+    const w = Math.max(w0 + longer(w0) * sx - thin(w0) * sy, 1), h = Math.max(h0 + longer(h0) * sy - thin(h0) * sx, 1), upright = sy > sx;
+    const [mid, across, long, high, v] = upright ? [cy, cx, h, w, this.e[1].v] : [cx, cy, w, h, this.e[0].v], x0 = mid - long / 2, x1 = mid + long / 2;
+    const s = Math.abs(sx - sy), front = high / 2, back = front - Math.min(high * 0.09, 3) * s * Math.min(1, long / high), [a, c] = v > 0 ? [back, front] : [front, back];
+    const round = (n) => Math.max(0, Math.min(r * (1 + 0.7 * s), n, long / 2));
+    const ra = round(a), rb = round(c), i = x0 + ra, j = x1 - rb, k = 1 - ROUND, d = (j - i) / 3, m = (a - c) / 3;
+    const p = [[i, -a], [i + d, -a + m], [j - d, -c - m], [j, -c], [j + rb * ROUND, -c], [x1, -c + rb * k], [x1, -c + rb],
+      [x1, -c + rb], [x1, c - rb], [x1, c - rb], [x1, c - rb * k], [j + rb * ROUND, c], [j, c],
+      [j - d, c + m], [i + d, a - m], [i, a], [i - ra * ROUND, a], [x0, a - ra * k], [x0, a - ra],
+      [x0, a - ra], [x0, -a + ra], [x0, -a + ra], [x0, -a + ra * k], [i - ra * ROUND, -a], [i, -a]].map(([x, y]) => [x, y + across]);
+    return curves(upright ? p.map(([x, y]) => [y, x]) : p);
   }
 }
 

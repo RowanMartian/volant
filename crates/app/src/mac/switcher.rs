@@ -255,15 +255,14 @@ pub fn stretch(b: &Browser) -> f64 {
 
 // ---------------------------------------------------------------- swipes
 
-/// Fingers have gone that far to the side: the plate's drawn out the way it would go.
+/// Fingers have gone that far to the side: the plate goes along, the way it would go.
 fn pull(b: &Browser, x: f64) {
     let s = &b.ui.switcher;
     let parts = s.parts.borrow();
     let Some(at) = parts.iter().find(|p| p.id == b.tabs.space()).map(|p| p.hit.frame()) else { return };
-    let (l, r) = (at.origin.x, at.origin.x + at.size.width);
-    let by = -x * 0.6;
-    let (l, r) = ((l + by.min(0.0)).max(IN), (r + by.max(0.0)).min(s.track.frame().size.width - IN));
-    s.pool.plate.flow(rect(l, at.origin.y, r - l, at.size.height));
+    // As far as there's room.
+    let x = (at.origin.x - x * 0.6).min(s.track.frame().size.width - IN - at.size.width).max(IN);
+    s.pool.plate.flow(rect(x, at.origin.y, at.size.width, at.size.height));
 }
 
 /// How far fingers go before it's a swipe, and which way it is before that.

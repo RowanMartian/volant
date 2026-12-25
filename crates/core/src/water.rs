@@ -1,9 +1,10 @@
 //! How things flow in Volant's window. What's behind the thing in front (a tab,
-//! a menu's line, a switch's knob) is a drop of water: sent somewhere else, its
-//! near edge sets out first and the rest is pulled after it, so it's long and
-//! thin on the way, with a neck, and round again as it gets there, a little
-//! further than it should be and back. Sent elsewhere before that, it goes from
-//! where it is, as fast as it was going.
+//! a menu's line, a switch's knob) is a drop of water: sent somewhere else, all
+//! of it goes there together, a little longer and rounder the faster it goes, and
+//! it's itself again as it gets there, a touch further than it should be and
+//! back. It's always one thing with no waist: drawn out over both places it
+//! would look like two running into each other. Sent elsewhere before it's
+//! there, it goes from where it is, as fast as it was going.
 //!
 //! A menu's sheet is a pond: it's poured out, and flows to the size of what's in it.
 //!
@@ -22,12 +23,13 @@ pub struct Spring {
 #[derive(Clone, Copy, Debug)]
 pub struct Pull(pub f64, pub f64);
 
-/// The edge that goes first, and the one that's pulled along.
-const LEAD: Pull = Pull(27.0, 0.74);
-const TAIL: Pull = Pull(16.5, 0.82);
-/// The edges it doesn't move along.
-const SIDE: Pull = Pull(24.0, 0.9);
+/// How a drop goes.
+const MOVE: Pull = Pull(25.0, 0.78);
+/// How it comes up, and how it goes: that's quicker, so it's out of the way of one that comes.
 const SEEN: Pull = Pull(26.0, 1.0);
+const GONE: Pull = Pull(60.0, 1.0);
+/// How a side panel comes and goes, and the page with it. (Never too far: there's nothing behind it.)
+pub const PANEL: Pull = Pull(22.0, 1.0);
 
 impl Spring {
     pub fn new(at: f64) -> Self {
@@ -80,6 +82,11 @@ impl Place {
     fn edges(&self) -> [f64; 4] {
         [self.x, self.x + self.w, self.y, self.y + self.h]
     }
+
+    /// Its middle, across and down, and its size.
+    fn body(&self) -> [f64; 4] {
+        [self.x + self.w / 2.0, self.y + self.h / 2.0, self.w, self.h]
+    }
 }
 
 /// A closed line: where it starts, then eight curves of two bends and an end each.
@@ -91,46 +98,44 @@ const ROUND: f64 = 0.5523;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Drop {
-    /// Left, right, top and bottom.
-    edges: [Spring; 4],
+    /// Its middle, across and down, and how wide and high it is when it's still.
+    body: [Spring; 4],
     /// 1 if it's there to be seen, 0 if not.
     seen: Spring,
-    /// It moves up and down, not to the sides.
-    upright: bool,
-    /// Towards the right, or down.
-    onward: bool,
 }
 
 impl Drop {
     /// It's there, at once.
     pub fn put(&mut self, to: Place) {
-        for (e, at) in self.edges.iter_mut().zip(to.edges()) {
-            e.put(at);
+        for (s, at) in self.body.iter_mut().zip(to.body()) {
+            s.put(at);
         }
         self.seen.put(1.0);
+    }
+
+    /// It comes up there, from that far to the right: what was there before has gone.
+    pub fn come(&mut self, to: Place, from: f64) {
+        self.put(to);
+        self.seen.at = 0.0;
+        self.body[0].at += from;
+    }
+
+    /// It's there, at once, but comes up as it was going to.
+    pub fn carry(&mut self, to: Place) {
+        for (s, at) in self.body.iter_mut().zip(to.body()) {
+            s.put(at);
+        }
+        self.seen.to = 1.0;
     }
 
     /// It flows there from where it is; if it can't be seen yet it comes up there.
     pub fn flow(&mut self, to: Place) {
         if self.seen.to == 0.0 && self.seen.at < 0.05 {
-            self.put(to);
-            self.seen.at = 0.0;
-            return;
+            return self.come(to, 0.0);
         }
         self.seen.to = 1.0;
-        let to = to.edges();
-        if self.edges.iter().zip(to).all(|(e, to)| (e.to - to).abs() < 0.01) {
-            return;
-        }
-        let by = |a: usize, b: usize| (to[a] + to[b] - self.edges[a].at - self.edges[b].at) / 2.0;
-        let (across, down) = (by(0, 1), by(2, 3));
-        // (One that hardly moves keeps to the way it went.)
-        if across.abs().max(down.abs()) > 1.0 {
-            self.upright = down.abs() > across.abs();
-            self.onward = if self.upright { down > 0.0 } else { across > 0.0 };
-        }
-        for (e, to) in self.edges.iter_mut().zip(to) {
-            e.to = to;
+        for (s, to) in self.body.iter_mut().zip(to.body()) {
+            s.to = to;
         }
     }
 
@@ -145,20 +150,16 @@ impl Drop {
 
     /// Everything's where it belongs, at once.
     pub fn settle(&mut self) {
-        self.edges.iter_mut().chain([&mut self.seen]).for_each(|s| s.put(s.to));
+        self.body.iter_mut().chain([&mut self.seen]).for_each(|s| s.put(s.to));
     }
 
     /// Lets `dt` seconds go by. False once it's still.
     pub fn step(&mut self, dt: f64) -> bool {
         // (A frame that was very late isn't made up for.)
         let dt = dt.clamp(0.0, 0.05);
-        let along = if self.upright { 2 } else { 0 };
-        let first = along + self.onward as usize;
-        for (i, e) in self.edges.iter_mut().enumerate() {
-            e.step(dt, if i == first { LEAD } else if i / 2 == along / 2 { TAIL } else { SIDE });
-        }
-        self.seen.step(dt, SEEN);
-        let still = self.edges.iter().all(|e| e.is_still(0.12)) && self.seen.is_still(0.01);
+        self.body.iter_mut().for_each(|s| s.step(dt, MOVE));
+        self.seen.step(dt, if self.is_dry() { GONE } else { SEEN });
+        let still = self.body.iter().all(|s| s.is_still(0.12)) && self.seen.is_still(0.01);
         if still {
             self.settle();
         }
@@ -170,76 +171,89 @@ impl Drop {
         self.seen.at.clamp(0.0, 1.0)
     }
 
-    /// The room it takes now, not counting how thin it is.
+    fn place(&self, of: impl Fn(&Spring) -> f64) -> Place {
+        let [x, y, w, h] = [0, 1, 2, 3].map(|i| of(&self.body[i]));
+        let (w, h) = (w.max(0.0), h.max(0.0));
+        Place::new(x - w / 2.0, y - h / 2.0, w, h)
+    }
+
+    /// The room it takes now, not counting how far it's drawn out.
     pub fn at(&self) -> Place {
-        let [l, r, t, b] = self.edges.map(|e| e.at);
-        Place::new(l, t, (r - l).max(0.0), (b - t).max(0.0))
+        self.place(|s| s.at)
     }
 
     /// Where it's going, or is.
     pub fn to(&self) -> Place {
-        let [l, r, t, b] = self.edges.map(|e| e.to);
-        Place::new(l, t, r - l, b - t)
+        self.place(|s| s.to)
     }
 
-    /// How far it's drawn out: 0 as it should be, 1 as far as it goes; under 0 it's pressed together.
-    pub fn stretch(&self) -> f64 {
-        let (now, to) = (self.at(), self.to());
-        let (long, right) = if self.upright { (now.h, to.h) } else { (now.w, to.w) };
-        if right <= 0.0 {
-            return 0.0;
+    /// How far it's drawn out, across and down: 0 when it's still, and never quite 1.
+    /// (How fast that is depends on how long it is that way.)
+    fn lean(&self) -> [f64; 2] {
+        let fast = [0, 1].map(|i| self.body[i].speed.abs() / self.body[i + 2].at.max(8.0));
+        let all = fast[0].hypot(fast[1]);
+        if all < 1e-6 {
+            return [0.0; 2];
         }
-        let over = (long - right) / right.max(48.0);
-        if over > 0.0 { 1.0 - (-2.4 * over).exp() } else { over.max(-0.3) }
+        let s = 1.0 - (-all / 12.0).exp();
+        fast.map(|f| s * f / all)
+    }
+
+    pub fn stretch(&self) -> f64 {
+        let [x, y] = self.lean();
+        x.hypot(y)
     }
 
     /// Its outline, with corners of `r` when it's still.
     pub fn outline(&self, r: f64) -> Outline {
-        let (at, s) = (self.at(), self.stretch());
-        // As if it were lying down: a is the end it leaves or goes to on the left.
-        let (x0, x1, mid, high) = if self.upright { (at.y, at.y + at.h, at.x + at.w / 2.0, at.w) } else { (at.x, at.x + at.w, at.y + at.h / 2.0, at.h) };
-        // It isn't wider than it's there for by much, however wide that is: that wouldn't look like water.
-        let give = (high / 2.0).min(18.0);
-        let half = |thin: f64| (high / 2.0 - give * thin).max(0.5);
-        let out = s.max(0.0);
-        let (front, back, neck) = (half(0.1 * out + 0.1 * s.min(0.0)), half(0.56 * out + 0.1 * s.min(0.0)), give * 0.5 * out);
-        let (a, b) = if self.onward { (back, front) } else { (front, back) };
-        let long = (x1 - x0).max(1.0);
-        let round = |h: f64| (r + (h.min(give.max(r)) - r) * out.powf(0.6)).min(h).min(long / 2.0).max(0.0);
+        let (p, [sx, sy]) = (self.at(), self.lean());
+        // Longer the way it goes and thinner across, by a little: it's the same water.
+        let (long, thin) = (|n: f64| (n * 0.3).min(20.0), |n: f64| (n * 0.12).min(5.0));
+        let (w, h) = ((p.w + long(p.w) * sx - thin(p.w) * sy).max(1.0), (p.h + long(p.h) * sy - thin(p.h) * sx).max(1.0));
+        let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+        // As if it were lying down, and going to the right or left.
+        let upright = sy > sx;
+        let (mid, across, long, high, speed) = if upright { (cy, cx, h, w, self.body[1].speed) } else { (cx, cy, w, h, self.body[0].speed) };
+        let (x0, x1) = (mid - long / 2.0, mid + long / 2.0);
+        // The end that comes after is a little narrower. (Not to be seen on something that goes along its short side.)
+        let s = (sx - sy).abs();
+        let (front, back) = (high / 2.0, high / 2.0 - (high * 0.09).min(3.0) * s * (long / high.max(1.0)).min(1.0));
+        let (a, b) = if speed > 0.0 { (back, front) } else { (front, back) };
+        let round = |h: f64| (r * (1.0 + 0.7 * s)).min(h).min(long / 2.0).max(0.0);
         let (ra, rb) = (round(a), round(b));
         let (i, j) = (x0 + ra, x1 - rb);
-        let k = 1.0 - ROUND;
-        let third = (j - i) / 3.0;
+        let (k, third, slope) = (1.0 - ROUND, (j - i) / 3.0, (a - b) / 3.0);
         let mut p: Outline = [
-            [i, mid - a],
-            // Along the top, with the neck in it.
-            [i + third, mid - a + neck],
-            [j - third, mid - b + neck],
-            [j, mid - b],
-            [j + rb * ROUND, mid - b],
-            [x1, mid - b + rb * k],
-            [x1, mid - b + rb],
-            [x1, mid - b + rb],
-            [x1, mid + b - rb],
-            [x1, mid + b - rb],
-            [x1, mid + b - rb * k],
-            [j + rb * ROUND, mid + b],
-            [j, mid + b],
+            [i, -a],
+            // Along the top, straight.
+            [i + third, -a + slope],
+            [j - third, -b - slope],
+            [j, -b],
+            [j + rb * ROUND, -b],
+            [x1, -b + rb * k],
+            [x1, -b + rb],
+            [x1, -b + rb],
+            [x1, b - rb],
+            [x1, b - rb],
+            [x1, b - rb * k],
+            [j + rb * ROUND, b],
+            [j, b],
             // And back along the bottom.
-            [j - third, mid + b - neck],
-            [i + third, mid + a - neck],
-            [i, mid + a],
-            [i - ra * ROUND, mid + a],
-            [x0, mid + a - ra * k],
-            [x0, mid + a - ra],
-            [x0, mid + a - ra],
-            [x0, mid - a + ra],
-            [x0, mid - a + ra],
-            [x0, mid - a + ra * k],
-            [i - ra * ROUND, mid - a],
-            [i, mid - a],
+            [j - third, b + slope],
+            [i + third, a - slope],
+            [i, a],
+            [i - ra * ROUND, a],
+            [x0, a - ra * k],
+            [x0, a - ra],
+            [x0, a - ra],
+            [x0, -a + ra],
+            [x0, -a + ra],
+            [x0, -a + ra * k],
+            [i - ra * ROUND, -a],
+            [i, -a],
         ];
-        if self.upright {
+        p.iter_mut().for_each(|p| p[1] += across);
+        if upright {
             p.iter_mut().for_each(|p| p.swap(0, 1));
         }
         p
@@ -247,7 +261,7 @@ impl Drop {
 
     /// Whether it looks like any rounded box: it isn't moving, or hardly.
     pub fn is_plain(&self) -> bool {
-        self.stretch().abs() < 0.004
+        self.stretch() < 0.004
     }
 
     /// What it looks like at each frame from now until it's still, and how much of it there is to see.
@@ -437,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_spring_is_the_same_however_often_it_is_asked() {
-        for pull in [LEAD, TAIL, SEEN, BACK] {
+        for pull in [MOVE, SEEN, PANEL, BACK] {
             let (mut a, mut b) = (Spring { at: 0.0, to: 80.0, speed: 300.0 }, Spring { at: 0.0, to: 80.0, speed: 300.0 });
             a.step(0.1, pull);
             (0..100).for_each(|_| b.step(0.001, pull));
@@ -458,30 +472,62 @@ mod tests {
             most = most.max(d.stretch());
             past = past.max(d.at().x + d.at().w - 202.0);
             n += 1;
-            // Its edges are never the wrong way round.
-            assert!(d.at().w > 20.0, "{:?}", d.at());
+            assert_eq!((d.at().w, d.at().y), (100.0, 2.0));
         }
         assert_eq!(d.at(), B);
         assert!(d.is_plain());
         assert!((12..60).contains(&n), "{n} frames");
         assert!(most > 0.25 && most <= 1.0, "{most}");
-        assert!(past > 0.5 && past < 8.0, "{past}");
+        assert!(past > 0.5 && past < 4.0, "{past}");
     }
 
     #[test]
-    fn the_front_goes_first() {
-        for (from, to, right) in [(A, B, true), (B, A, false)] {
+    fn it_is_always_one_thing() {
+        // Beside each other, under each other, and far away: a tab, a switch's knob, a menu's line.
+        let tab = |i: f64| Place::new(8.0, i * 38.0, 240.0, 36.0);
+        let knob = |x: f64| Place::new(x, 2.0, 17.0, 17.0);
+        for (from, to) in [(A, B), (B, A), (tab(0.0), tab(1.0)), (tab(9.0), tab(0.0)), (knob(2.0), knob(17.0))] {
             let mut d = Drop::default();
             d.put(from);
             d.flow(to);
-            (0..4).for_each(|_| { d.step(1.0 / 60.0); });
-            let p = d.outline(7.0);
-            // How high it is on the left, and on the right.
-            let (left, end) = (p[15][1] - p[0][1], p[12][1] - p[3][1]);
-            assert_eq!(end > left, right, "{left} {end}");
-            // And between them it's thinner than either.
-            assert!(p[14][1] - p[1][1] < left.min(end));
+            while d.step(1.0 / 120.0) {
+                let (o, at) = (d.outline(8.0), d.at());
+                let upright = from.x == to.x;
+                let (along, across) = if upright { (1, 0) } else { (0, 1) };
+                let (a, m, b) = (o[15][across] - o[0][across], (o[14][across] - o[1][across] + o[13][across] - o[2][across]) / 2.0, o[12][across] - o[3][across]);
+                // It has no waist, and hardly gets longer, however far it goes.
+                assert!(m >= a.min(b) - 1e-9 && m <= a.max(b) + 1e-9, "{a} {m} {b}");
+                let long = o.iter().map(|p| p[along]).fold(f64::MIN, f64::max) - o.iter().map(|p| p[along]).fold(f64::MAX, f64::min);
+                let still = if upright { at.h } else { at.w };
+                assert!(long >= still - 1e-9 && long <= still * 1.3 + 1e-9, "{long} for {still}");
+                // The end it goes to is the wider one.
+                let onward = d.body[along].speed > 0.0;
+                assert!(if onward { b >= a } else { a >= b });
+            }
+            assert_eq!(d.at(), to);
         }
+    }
+
+    #[test]
+    fn it_is_gone_before_another_comes() {
+        let mut d = Drop::default();
+        d.put(A);
+        d.dry();
+        (0..4).for_each(|_| { d.step(1.0 / 60.0); });
+        assert!(d.seen() < 0.1, "{}", d.seen());
+        d.come(B, 36.0);
+        assert_eq!((d.at().x, d.to(), d.seen()), (B.x + 36.0, B, 0.0));
+    }
+
+    #[test]
+    fn a_panel_is_there_soon_and_never_too_far() {
+        let mut s = Spring { at: 0.0, to: 1.0, speed: 0.0 };
+        (0..18).for_each(|_| s.step(1.0 / 60.0, PANEL));
+        assert!(s.at > 0.97 && s.at <= 1.0, "{}", s.at);
+        (0..60).for_each(|_| {
+            s.step(1.0 / 60.0, PANEL);
+            assert!(s.at <= 1.0);
+        });
     }
 
     #[test]
@@ -490,11 +536,11 @@ mod tests {
         d.put(A);
         d.flow(B);
         (0..5).for_each(|_| { d.step(1.0 / 60.0); });
-        let (at, speed) = (d.at(), d.edges[1].speed);
+        let (at, speed) = (d.at(), d.body[0].speed);
         d.flow(A);
-        assert_eq!((d.at(), d.edges[1].speed), (at, speed));
+        assert_eq!((d.at(), d.body[0].speed), (at, speed));
         d.step(1.0 / 240.0);
-        assert!((d.at().w - at.w).abs() < 8.0);
+        assert!((d.at().x - at.x).abs() < 8.0);
         while d.step(1.0 / 60.0) {}
         assert_eq!(d.at(), A);
     }
@@ -511,20 +557,6 @@ mod tests {
         assert_eq!(p[24], p[0]);
         // More round than it can be: it's as round as it can.
         assert_eq!(d.outline(99.0)[0], [15.0, 2.0]);
-    }
-
-    #[test]
-    fn up_and_down_too() {
-        let mut d = Drop::default();
-        d.put(Place::new(8.0, 0.0, 240.0, 36.0));
-        d.flow(Place::new(8.0, 76.0, 240.0, 36.0));
-        (0..4).for_each(|_| { d.step(1.0 / 60.0); });
-        assert!(d.upright && d.stretch() > 0.2);
-        let p = d.outline(9.0);
-        // Wide things give a little, not half their width.
-        let left = p.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
-        assert!((8.0..18.0).contains(&left), "{left}");
-        assert!(p.iter().flatten().all(|n| n.is_finite()));
     }
 
     #[test]

@@ -68,6 +68,22 @@ fn flow(v: &NSView, pull: Pull, wait: f64, how: impl Fn(f64) -> Off) {
 
 /// Shows `v` off its place by each of these for a sixtieth of a second, after a wait.
 fn show(v: &NSView, wait: f64, all: impl Iterator<Item = Off>) {
+    put(v, wait, all, false);
+}
+
+/// Shows `v` moved right and down by each of these, and has it stay at the last until it's [`release`]d.
+pub fn carry(v: &NSView, all: impl Iterator<Item = (f64, f64)>) {
+    put(v, 0.0, all.map(|(x, y)| Off { x, y, ..RIGHT_THERE }), true);
+}
+
+/// `v` is where it is again.
+pub fn release(v: &NSView) {
+    if let Some(l) = v.layer() {
+        l.removeAnimationForKey(&ns("volant.move"));
+    }
+}
+
+fn put(v: &NSView, wait: f64, all: impl Iterator<Item = Off>, stays: bool) {
     let Some(layer) = v.layer().filter(|_| on()) else { return };
     // Which way is down, where it is.
     let down = if unsafe { v.superview() }.is_some_and(|s| s.isFlipped()) { 1.0 } else { -1.0 };
@@ -106,6 +122,10 @@ fn show(v: &NSView, wait: f64, all: impl Iterator<Item = Off>) {
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("transform")));
     unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
     a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
+    if stays {
+        a.setRemovedOnCompletion(false);
+        a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+    }
     layer.addAnimation_forKey(&a, Some(&ns("volant.move")));
 }
 
@@ -198,10 +218,15 @@ pub fn widen(v: &NSView, to: NSRect) {
 
 /// How far down `root` the top of `v` looks to be this moment, on the way or there (for the smoke test).
 pub fn seen_at(v: &NSView, root: &NSView) -> f64 {
-    let (Some(l), Some(r)) = (v.layer(), root.layer()) else { return -1.0 };
-    let (Some(l), Some(r)) = (unsafe { l.presentationLayer() }, unsafe { r.presentationLayer() }) else { return -1.0 };
-    let y = r.convertPoint_fromLayer(l.bounds().origin, Some(&l)).y;
-    if root.isFlipped() && !r.isGeometryFlipped() && !r.contentsAreFlipped() { r.bounds().size.height - y } else { y }
+    seen_from(v, root).1
+}
+
+/// How far to the right and down.
+pub fn seen_from(v: &NSView, root: &NSView) -> (f64, f64) {
+    let (Some(l), Some(r)) = (v.layer(), root.layer()) else { return (-1.0, -1.0) };
+    let (Some(l), Some(r)) = (unsafe { l.presentationLayer() }, unsafe { r.presentationLayer() }) else { return (-1.0, -1.0) };
+    let at = r.convertPoint_fromLayer(l.bounds().origin, Some(&l));
+    (at.x, if root.isFlipped() && !r.isGeometryFlipped() && !r.contentsAreFlipped() { r.bounds().size.height - at.y } else { at.y })
 }
 
 /// What a pressed button's picture does.

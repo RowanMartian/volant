@@ -228,6 +228,14 @@ impl Pool {
         }
     }
 
+    /// The plate comes up behind `v`, which slides in from that far to the right: what was there before has gone.
+    pub fn come(&self, v: &NSView, from: f64) {
+        self.chosen.set(who(v));
+        let to = place(self.place_of(v));
+        self.plate.change(|d| d.come(to, from));
+        self.over.dry();
+    }
+
     /// The pointer came over `v`, or it's no longer there.
     pub fn point(&self, v: &NSView, on: bool) {
         let me = who(v);
