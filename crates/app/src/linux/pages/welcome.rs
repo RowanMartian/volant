@@ -15,6 +15,7 @@ struct Welcome {
     root: P,
     first: P,
     imported: P,
+    looks: super::looks::Looks,
     set_default: P,
     is_default: P,
     after_default: P,
@@ -27,8 +28,9 @@ impl Page for Welcome {
     fn focus(&self) {
         unsafe { gtk_widget_grab_focus(self.first) };
     }
-    fn hear(&self, _: &Browser, news: &News) {
+    fn hear(&self, b: &Browser, news: &News) {
         match news {
+            News::Tabs => self.looks.tell(b),
             News::Imported(what) => set_text(self.imported, what),
             News::DefaultBrowser(yes) => self.show_default(*yes),
             _ => {}
@@ -159,6 +161,11 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         let (head, _) = heading("Choose a Search Engine", "Used when what you type isn’t an address. You can change it in Settings at any time.");
         step(&[head, choices(&engines, &b.settings.engine, "engine"), ends(onward())]);
 
+        // ---- tabs
+        let (head, _) = heading("Where Do You Want Your Tabs?", "Pick one and watch the window change. You can switch any time with Ctrl+Alt+S.");
+        let looks = super::looks::Looks::new(b);
+        step(&[head, looks.root, ends(onward())]);
+
         // ---- blocking
         let (head, _) = heading("Block Ads and Trackers", "Powered by uBlock. Change lists, add your own filters or trust a site any time in Settings.");
         let levels = [("1", "On (Recommended)", "uBlock Origin’s filter lists, compiled into WebKit itself. Pages load faster, not slower."), ("0", "Off", "Load everything pages ask for.")];
@@ -200,7 +207,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         for (what, key) in [
             ("New tab: search or type an address", "Ctrl T"),
             ("Edit the address", "Ctrl L"),
-            ("Show or hide the sidebar", "Ctrl S"),
+            ("Show or hide the tabs", "Ctrl S"),
             ("Pin the current tab", "Ctrl D"),
             ("Reopen a closed tab", "Ctrl Shift T"),
             ("Find on the page", "Ctrl F"),
@@ -219,7 +226,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         for p in &pages {
             adw_carousel_append(steps, *p);
         }
-        let page = Welcome { root, first, imported, set_default, is_default, after_default };
+        let page = Welcome { root, first, imported, looks, set_default, is_default, after_default };
         page.show_default(system::is_default());
         Rc::new(page)
     }

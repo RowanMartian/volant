@@ -127,12 +127,7 @@ extern "C" {
     pub fn gtk_window_controls_new(side: c_int) -> P;
 
     pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> P;
-    pub fn gtk_center_box_new() -> P;
-    pub fn gtk_center_box_set_start_widget(b: P, w: P);
-    pub fn gtk_center_box_set_center_widget(b: P, w: P);
-    pub fn gtk_center_box_set_end_widget(b: P, w: P);
     pub fn gtk_box_append(b: P, child: P);
-    pub fn gtk_box_prepend(b: P, child: P);
     pub fn gtk_box_remove(b: P, child: P);
     pub fn gtk_overlay_new() -> P;
     pub fn gtk_overlay_set_child(o: P, child: P);
@@ -223,7 +218,6 @@ extern "C" {
     pub fn gtk_list_box_get_row_at_y(l: P, y: c_int) -> P;
     pub fn gtk_list_box_get_selected_row(l: P) -> P;
     pub fn gtk_list_box_select_row(l: P, row: P);
-    pub fn gtk_list_box_set_selection_mode(l: P, mode: c_int);
     pub fn gtk_list_box_row_new() -> P;
     pub fn gtk_list_box_row_set_child(r: P, child: P);
     pub fn gtk_string_list_new(strings: *const Str) -> P;
@@ -263,6 +257,17 @@ extern "C" {
 
     pub fn gtk_widget_set_parent(w: P, parent: P);
     pub fn gtk_widget_unparent(w: P);
+    pub fn gtk_widget_get_type() -> usize;
+    pub fn gtk_widget_get_last_child(w: P) -> P;
+    pub fn gtk_widget_insert_before(w: P, parent: P, after: P);
+    pub fn gtk_widget_insert_after(w: P, parent: P, before: P);
+    pub fn gtk_widget_get_prev_sibling(w: P) -> P;
+    pub fn gtk_widget_queue_allocate(w: P);
+    pub fn gtk_widget_queue_resize(w: P);
+    pub fn gtk_widget_should_layout(w: P) -> c_int;
+    pub fn gtk_widget_allocate(w: P, wide: c_int, high: c_int, baseline: c_int, there: P);
+    pub fn gsk_transform_translate(next: P, by: *const [f32; 2]) -> P;
+    pub fn gtk_window_handle_new() -> P;
     pub fn gtk_widget_add_css_class(w: P, class: Str);
     pub fn gtk_widget_has_css_class(w: P, name: *const c_char) -> c_int;
     pub fn gtk_widget_remove_css_class(w: P, class: Str);
@@ -313,10 +318,6 @@ extern "C" {
     pub fn gtk_settings_reset_property(s: P, name: Str);
     pub fn gtk_widget_get_parent(w: P) -> P;
     pub fn gtk_widget_add_tick_callback(w: P, f: unsafe extern "C" fn(P, P, P) -> c_int, data: P, destroy: Option<unsafe extern "C" fn(P)>) -> c_uint;
-    pub fn gtk_revealer_new() -> P;
-    pub fn gtk_revealer_set_child(r: P, w: P);
-    pub fn gtk_revealer_set_reveal_child(r: P, on: c_int);
-    pub fn gtk_revealer_set_transition_duration(r: P, ms: c_uint);
     pub fn gtk_event_controller_key_new() -> P;
     pub fn gtk_event_controller_set_propagation_phase(c: P, phase: c_int);
     pub fn gtk_event_controller_get_current_event_state(c: P) -> c_uint;
@@ -446,14 +447,6 @@ extern "C" {
     pub fn adw_style_manager_set_color_scheme(m: P, scheme: c_int);
     pub fn adw_header_bar_new() -> P;
     pub fn adw_header_bar_pack_start(h: P, w: P);
-    pub fn adw_header_bar_pack_end(h: P, w: P);
-    pub fn adw_header_bar_set_show_title(h: P, on: c_int);
-    pub fn adw_header_bar_set_show_start_title_buttons(h: P, on: c_int);
-    pub fn adw_header_bar_set_show_end_title_buttons(h: P, on: c_int);
-    pub fn adw_toolbar_view_new() -> P;
-    pub fn adw_toolbar_view_add_top_bar(t: P, w: P);
-    pub fn adw_toolbar_view_add_bottom_bar(t: P, w: P);
-    pub fn adw_toolbar_view_set_content(t: P, w: P);
     pub fn adw_overlay_split_view_new() -> P;
     pub fn adw_overlay_split_view_set_sidebar(s: P, w: P);
     pub fn adw_overlay_split_view_set_content(s: P, w: P);

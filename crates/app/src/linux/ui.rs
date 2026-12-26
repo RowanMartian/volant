@@ -4,10 +4,12 @@
 use super::command::{self, Mode};
 use super::ffi::*;
 use super::gtk::{self, add, class, icon, icon_button, label, on_press, row, set_class, set_icon, show, tip, when, when_clicked, CENTER, START};
+use super::chrome::{Chrome, Parts};
 use super::panel::{self, Panel};
 use super::switcher::{self, Switcher};
-use super::water::{self, Ink, Pool, Slide};
-use super::{actions, blocking, later, menu, theme, web, with, Browser};
+use super::tabs::Strip;
+use super::water::{self, Ink};
+use super::{actions, blocking, menu, theme, web, with, Browser};
 use crate::shared::suggest::{self, tab_title, Mark};
 use crate::shared::places::{self, PLACES};
 use crate::shared::{logins, menus, palette::tile, sleep, spaces};
@@ -22,11 +24,10 @@ pub const SIDEBAR_W: c_double = 260.0;
 struct Row {
     id: TabId,
     root: P,
-    /// It opens to make room, and closes to give it back.
-    fold: P,
     icon: SiteIcon,
     title: P,
     pin: P,
+    close: P,
 }
 
 pub struct Ui {
@@ -37,12 +38,16 @@ pub struct Ui {
     pub root: P,
     /// The sidebar beside the page, or over it in a narrow window.
     split: P,
-    /// That, coming and going.
-    pub panel: Panel,
+    /// What's in it: the page, and what's round it, coming and going.
+    pub panel: std::rc::Rc<Panel>,
+    /// The address, the tabs and the buttons, at the side or along the top.
+    pub chrome: std::rc::Rc<Chrome>,
     /// Its button that brings the sidebar back.
     unhide: P,
-    /// The window's buttons in the sidebar. (In a narrow window the strip has them.)
+    /// The window's buttons there. (In a narrow window the strip has them, if the rest is at the side.)
     controls: [P; 2],
+    /// It's a narrow window.
+    narrow: Cell<bool>,
     /// The page's place, with the find bar and questions over it.
     pub stage: P,
     pub stack: P,
@@ -71,8 +76,6 @@ pub struct Ui {
     listed: Cell<SpaceId>,
     new_tab_text: P,
     close_private: P,
-    scroll: P,
-    list: P,
     rows: Vec<Row>,
     new_tab: P,
     settings: P,
@@ -90,8 +93,6 @@ pub struct Ui {
     page_full: bool,
     /// Or there was no room for the sidebar beside it, till just now.
     was_other: Cell<bool>,
-    /// The plate behind the tab in front.
-    tabs: std::rc::Rc<Pool>,
 }
 
 /// The loading line, which gets to where it's going a little later than it's told.
@@ -210,17 +211,8 @@ impl Ui {
             adw_application_window_add_breakpoint(window, narrow);
 
             // ---- the sidebar
-            let side = adw_toolbar_view_new();
-            let side_slides = Slide::round(side);
-            let head = adw_header_bar_new();
-            adw_header_bar_set_show_title(head, 0);
-            // The window's own buttons, whichever side the desktop likes them on.
-            adw_header_bar_set_show_start_title_buttons(head, 0);
-            adw_header_bar_set_show_end_title_buttons(head, 0);
+            let handle = gtk_window_handle_new();
             let controls = [0, 1].map(|side| gtk_window_controls_new(side));
-            for w in controls {
-                adw_header_bar_pack_start(head, w);
-            }
             let back = hook(icon_button(icon("go-previous", 16), "Back (Alt+Left)"), actions::back);
             let forward = hook(icon_button(icon("go-next", 16), "Forward (Alt+Right)"), actions::forward);
             let reload_icon = icon("view-refresh", 16);
@@ -228,8 +220,8 @@ impl Ui {
             class(back, "back");
             class(forward, "forward");
             class(reload, "reload");
-            adw_header_bar_pack_end(head, water::buttons(2, 9.0, &[back, forward, reload]));
-            adw_toolbar_view_add_top_bar(side, head);
+            let nav = water::buttons(2, 9.0, &[back, forward, reload]);
+            class(nav, "nav");
 
             let pill = row(0);
             class(pill, "address");
@@ -257,39 +249,17 @@ impl Ui {
             add(pill, &[address, water::buttons(0, 6.0, &[key, shield, reader])]);
 
             let switcher = Switcher::new();
-            switcher::listen(side);
             let inner = row(9);
             let new_tab_text = label("New Tab");
             add(inner, &[icon("list-add", 16), new_tab_text]);
             let new_tab = hook(gtk::button(inner, "New Tab (Ctrl+T)"), actions::new_tab);
-            class(new_tab, "flat plus");
+            class(new_tab, "flat new-tab");
             on_press(new_tab, 3, |b, _, _| new_tab_menu(b));
             gtk_widget_set_hexpand(new_tab, 1);
             let close_private = gtk::word_button("Close All", "flat named", spaces::close_private);
             tip(close_private, "Close every private tab");
             show(close_private, false);
-            let line = row(4);
-            class(line, "newtabline");
-            add(line, &[new_tab, close_private]);
 
-            let scroll = gtk_scrolled_window_new();
-            gtk_scrolled_window_set_policy(scroll, 2, 1);
-            gtk_widget_set_vexpand(scroll, 1);
-            let view = gtk_viewport_new(NULL, NULL);
-            let list = gtk_list_box_new();
-            class(list, "navigation-sidebar tabs");
-            gtk_list_box_set_selection_mode(list, 1);
-            on(list, "row-activated", row_activated as *const (), 0);
-            let tabs = water::under_list(list, 9.0);
-            gtk_viewport_set_child(view, tabs.root);
-            gtk_viewport_set_scroll_to_focus(view, 0);
-            gtk_scrolled_window_set_child(scroll, view);
-            let col = gtk::column(0);
-            add(col, &[pill, switcher.root, line, scroll]);
-            adw_toolbar_view_set_content(side, col);
-
-            let footer = gtk_center_box_new();
-            class(footer, "footer");
             let downloads_text = label("");
             let downloads = hook(gtk::button(downloads_text, "Show in folder"), actions::reveal_download);
             class(downloads, "flat downloads");
@@ -307,32 +277,23 @@ impl Ui {
             water::follow(&pool, &places);
             let settings = hook(icon_button(icon("applications-system", 16), "Settings (Ctrl+,)\nRight-click for bookmarks, history and more"), |b| actions::open_or_switch(b, "volant://settings"));
             class(settings, "gear");
-            let hide = hook(icon_button(icon("sidebar-show", 16), "Hide Sidebar (Ctrl+S)"), actions::toggle_sidebar);
+            let hide = hook(icon_button(icon("sidebar-show", 16), "Hide the Tabs (Ctrl+S)"), actions::toggle_sidebar);
             on_press(settings, 3, |b, _, _| settings_menu(b));
-            gtk_center_box_set_start_widget(footer, settings);
-            gtk_center_box_set_center_widget(footer, holder);
-            gtk_center_box_set_end_widget(footer, hide);
-            let foot = gtk::column(0);
-            add(foot, &[downloads, footer]);
-            adw_toolbar_view_add_bottom_bar(side, foot);
+            let chrome = Chrome::new(Parts { handle, controls, nav, pill, switcher: switcher.root, new_tab, new_tab_text, close_private, downloads, settings, holder, hide });
+            switcher::listen(chrome.board.root);
 
             // ---- the page
-            let main = adw_toolbar_view_new();
-            let main_slides = Slide::round(main);
             let strip = adw_header_bar_new();
-            let unhide = hook(icon_button(icon("sidebar-show", 16), "Show Sidebar (Ctrl+S)"), actions::toggle_sidebar);
+            let unhide = hook(icon_button(icon("sidebar-show", 16), "Show the Tabs (Ctrl+S)"), actions::toggle_sidebar);
             on_press(unhide, 3, |b, _, _| settings_menu(b));
             adw_header_bar_pack_start(strip, unhide);
             show(strip, false);
-            adw_toolbar_view_add_top_bar(main, strip);
 
             let stage = gtk_overlay_new();
             class(stage, "stage");
             gtk_widget_set_overflow(stage, 1);
             gtk_widget_set_vexpand(stage, 1);
             gtk_widget_set_hexpand(stage, 1);
-            let stage_slides = Slide::round(stage);
-            adw_toolbar_view_set_content(main, stage_slides.root);
             let stack = gtk_stack_new();
             // A tab in the back has no say in how narrow the window can be.
             gtk_stack_set_hhomogeneous(stack, 0);
@@ -370,9 +331,11 @@ impl Ui {
                 toasts,
                 root,
                 split,
-                panel: Panel::new(split, strip, stage, [side_slides, main_slides, stage_slides]),
+                panel: Panel::new(split, strip, stage, chrome.clone()),
+                chrome,
                 unhide,
                 controls,
+                narrow: Cell::new(false),
                 stage,
                 stack,
                 cover,
@@ -395,8 +358,6 @@ impl Ui {
                 listed: Cell::new(0),
                 new_tab_text,
                 close_private,
-                scroll,
-                list,
                 rows: Vec::new(),
                 new_tab,
                 settings,
@@ -409,7 +370,6 @@ impl Ui {
                 answers: Vec::new(),
                 asked: Vec::new(),
                 page_full: false,
-                tabs,
                 was_other: Cell::new(true),
             }
         }
@@ -419,32 +379,47 @@ impl Ui {
 // ---------------------------------------------------------------- the sidebar
 
 pub fn is_narrow(b: &Browser) -> bool {
-    unsafe { adw_overlay_split_view_get_collapsed(b.ui.split) != 0 }
+    b.ui.narrow.get()
 }
 
-/// Shows what should be showing: the sidebar, or the strip in its place, or just the page.
+/// Shows what should be showing: what's round the page, or the strip in its place, or just the page.
 pub fn layout(b: &mut Browser) {
-    let (full, side, narrow) = (b.ui.page_full, b.settings.sidebar, is_narrow(b));
-    // (A page that fills the screen, and a window that's narrow now, are just there.)
-    let glides = !full && !narrow && !b.ui.was_other.replace(full || narrow);
-    panel::set(b, side && !full && !narrow, (narrow || !side) && !full, glides);
-    b.ui.controls.iter().for_each(|w| show(*w, !narrow));
+    let (full, shows, top, narrow) = (b.ui.page_full, b.settings.sidebar, b.settings.top, is_narrow(b));
+    let over = narrow && !top;
+    unsafe {
+        if over != (adw_overlay_split_view_get_collapsed(b.ui.split) != 0) {
+            adw_overlay_split_view_set_show_sidebar(b.ui.split, 0);
+            adw_overlay_split_view_set_collapsed(b.ui.split, over as c_int);
+        }
+    }
+    b.ui.panel.lay(over);
+    // (A page that fills the screen, and what's in a window that's narrow now, are just there.)
+    let glides = !full && !over && !b.ui.was_other.replace(full || over);
+    panel::set(b, shows && !full && !over, top, (over || !shows) && !full, full, glides);
+    b.ui.controls.iter().for_each(|w| show(*w, !over));
     set_class(b.ui.stage, "full", full);
+    switcher::update(b);
+}
+
+/// Has the tabs along the top, or at the side. They're there to see, then.
+pub fn turn(b: &mut Browser, top: bool) {
+    b.settings.top = top;
+    b.settings.sidebar = true;
+    b.settings.save(&b.paths.settings);
+    layout(b);
+    sync_tabs(b);
+    crate::shared::pages::tell(b, crate::shared::pages::News::Tabs);
 }
 
 fn narrowed(b: &mut Browser, narrow: bool) {
-    unsafe {
-        adw_overlay_split_view_set_show_sidebar(b.ui.split, 0);
-        adw_overlay_split_view_set_collapsed(b.ui.split, narrow as c_int);
-    }
-    b.ui.panel.lay(narrow);
+    b.ui.narrow.set(narrow);
     b.webs.values().filter_map(|w| w.page.as_ref()).for_each(|p| p.narrow(narrow));
     layout(b);
 }
 
 /// Shows or hides the sidebar. In a narrow window that's for now, not for good.
 pub fn toggle_sidebar(b: &mut Browser) {
-    if is_narrow(b) {
+    if is_narrow(b) && !b.settings.top {
         unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, (adw_overlay_split_view_get_show_sidebar(b.ui.split) == 0) as c_int) };
         return;
     }
@@ -495,38 +470,36 @@ pub fn say(b: &Browser, what: &str) {
 
 fn make_row(id: TabId) -> Row {
     unsafe {
-        let root = gtk_list_box_row_new();
-        let line = row(9);
-        let fold = gtk_revealer_new();
-        gtk_revealer_set_transition_duration(fold, 160);
-        gtk_revealer_set_child(fold, line);
-        gtk_list_box_row_set_child(root, fold);
+        const TAB: c_int = 64;
+        let root = g_object_new(gtk_box_get_type(), c"accessible-role".as_ptr(), TAB, c"spacing".as_ptr(), 9 as c_int, NONE);
+        class(root, "tab");
+        gtk_widget_set_focusable(root, 1);
+        gtk_widget_set_overflow(root, 1);
         let icon = SiteIcon::new(16);
         let title = label("");
         class(title, "title");
+        // (It takes the room there is, and asks for none.)
+        gtk_label_set_max_width_chars(title, 1);
         let pin = gtk::icon("view-pin", 14);
         class(pin, "pin");
         let close = icon_button(gtk::icon("window-close", 16), "Close Tab (Ctrl+W)");
         class(close, "circular");
         when_clicked(close, move |b| actions::close_tab(b, id));
-        add(line, &[icon.root, title, pin, close]);
+        add(root, &[icon.root, title, pin, close]);
+        gtk::on_place(root, move |b, x, y| {
+            let on_close = b.ui.rows.iter().any(|r| r.id == id && Strip::is_close(r.root, r.close, x, y));
+            if !on_close && b.tabs.active != Some(id) {
+                actions::select(b, id);
+                if is_narrow(b) && !b.settings.top {
+                    adw_overlay_split_view_set_show_sidebar(b.ui.split, 0);
+                }
+            }
+        });
+        gtk::on_enter(root, move |b| actions::select(b, id));
         on_press(root, 2, move |b, _, _| actions::close_tab(b, id));
         on_press(root, 3, move |b, _, _| tab_menu(b, id));
-        Row { id, root, fold, icon, title, pin }
+        Row { id, root, icon, title, pin, close }
     }
-}
-
-unsafe extern "C" fn row_activated(_: P, row: P, _: P) {
-    let row = row as usize;
-    later(move || {
-        with(move |b| {
-            let Some(id) = b.ui.rows.iter().find(|r| r.root as usize == row).map(|r| r.id) else { return };
-            actions::select(b, id);
-            if is_narrow(b) {
-                unsafe { adw_overlay_split_view_set_show_sidebar(b.ui.split, 0) };
-            }
-        })
-    });
 }
 
 fn fill_row(b: &Browser, r: &Row) {
@@ -540,83 +513,78 @@ fn fill_row(b: &Browser, r: &Row) {
         tip(r.root, &format!("{title}\n{}", omnibox::display(&tab.url)));
     }
     r.icon.set(b, &tab.url);
-    show(r.pin, tab.pinned);
+    // (A pinned one along the top is only its icon.)
+    let small = tab.pinned && b.settings.top;
+    show(r.title, !small);
+    show(r.pin, tab.pinned && !small);
     set_class(r.root, "pinned", tab.pinned);
     set_class(r.root, "asleep", tab.asleep);
-    if b.tabs.active == Some(r.id) {
-        unsafe { gtk_list_box_select_row(b.ui.list, r.root) };
-    }
+    set_class(r.root, "on", b.tabs.active == Some(r.id));
 }
 
-/// Brings the tab list up to date. Rows of tabs that stay, stay: new ones make
-/// room for themselves, and those of closed tabs give it back.
+/// Brings the tabs up to date. Those that stay, stay: a new one opens between
+/// them, and where one's closed they close up.
 pub fn sync_tabs(b: &mut Browser) {
-    let same = b.ui.rows.len() == b.tabs.here().count() && b.ui.rows.iter().zip(b.tabs.here()).all(|(r, t)| r.id == t.id);
-    if !same {
-        let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
-        let kept: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).filter(|id| ids.contains(id)).collect();
-        // Moved around, or another space's tabs: they're all put in again.
-        let again = kept.is_empty() || !ids.iter().filter(|id| kept.contains(id)).eq(kept.iter());
-        // To the right of the last one, or to the left: that's where they come from.
+    let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
+    let strip = b.ui.chrome.strip.clone();
+    if !b.ui.rows.iter().map(|r| r.id).eq(ids.iter().copied()) {
+        // Another space's tabs? To the right of the last one, or to the left: that's where they come from.
         let space = b.tabs.space();
         let before = b.ui.listed.replace(space);
-        let come = if before == space { "new" } else if spaces::is_after(b, space, before) { "from-right" } else { "from-left" };
+        let others = before != space;
+        let aside = if spaces::is_after(b, space, before) { 36.0 } else { -36.0 };
+        let first = b.ui.rows.is_empty();
         let (mut old, mut rows) = (std::mem::take(&mut b.ui.rows), Vec::<Row>::with_capacity(ids.len()));
-        for r in if again { std::mem::take(&mut old) } else { Vec::new() } {
-            unsafe { gtk_list_box_remove(b.ui.list, r.root) };
-        }
         for &id in &ids {
-            let r = match old.iter().position(|r| r.id == id) {
+            rows.push(match old.iter().position(|r| r.id == id) {
                 Some(i) => old.remove(i),
                 None => {
                     let r = make_row(id);
-                    unsafe {
-                        // (Rows that are closing are still among them.)
-                        let at = rows.last().map_or(0, |last| gtk_list_box_row_get_index(last.root) + 1);
-                        if again {
-                            gtk_revealer_set_reveal_child(r.fold, 1);
-                        }
-                        gtk_list_box_insert(b.ui.list, r.root, at);
-                        gtk_revealer_set_reveal_child(r.fold, 1);
+                    strip.board.add(r.root);
+                    match (others, b.settings.top) {
+                        _ if first => {}
+                        (true, _) => strip.board.enter(r.root, aside, 0.0, 0.0),
+                        // It opens out of the edge of the one before it.
+                        (_, true) => strip.board.enter(r.root, 0.0, 0.0, -160.0),
+                        (_, false) => strip.board.enter(r.root, -14.0, 0.0, 0.0),
                     }
-                    set_class(r.root, come, !kept.contains(&id));
                     r
                 }
-            };
-            rows.push(r);
+            });
         }
-        b.ui.rows = rows;
-        if come != "new" {
-            b.ui.tabs.come();
+        if others {
+            strip.pool.come();
+        } else if !old.is_empty() {
+            strip.closing();
         }
         for r in old {
-            let root = r.root;
-            unsafe {
-                gtk_widget_set_can_target(root, 0);
-                gtk_revealer_set_reveal_child(r.fold, 0);
-            }
-            set_class(root, "goes", true);
-            if theme::lively(b) {
-                super::after(0.18, move || with(move |b| unsafe { gtk_list_box_remove(b.ui.list, root) }));
-            } else {
-                unsafe { gtk_list_box_remove(b.ui.list, root) };
-            }
+            if others { strip.board.take(r.root) } else { strip.board.dismiss(r.root) }
         }
+        b.ui.rows = rows;
     }
-    let pinned = b.tabs.here().filter(|t| t.pinned).count();
-    for (i, r) in b.ui.rows.iter().enumerate() {
-        set_class(r.root, "last-pin", i + 1 == pinned && pinned < b.ui.rows.len());
+    for r in &b.ui.rows {
         fill_row(b, r);
     }
+    let front = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active).map_or(NULL, |r| r.root);
+    strip.tell(b.ui.rows.iter().map(|r| (r.root, b.tabs.get(r.id).is_some_and(|t| t.pinned))).collect(), front);
+    b.ui.chrome.change();
     update_chrome(b);
     super::mark_dirty(b);
 }
 
-/// Whether the list shows each tab once, in order, and nothing else (for the smoke test).
+/// A tab that's being dragged takes that place.
+pub fn put_tab(b: &mut Browser, w: P, to: usize) {
+    if let Some(id) = b.ui.rows.iter().find(|r| r.root == w).map(|r| r.id) {
+        b.tabs.shift(id, to);
+        sync_tabs(b);
+    }
+}
+
+/// Whether there's each tab once, in order, and nothing else (for the smoke test).
 pub fn rows_match(b: &Browser) -> bool {
     let mut shown = Vec::new();
     unsafe {
-        let mut row = gtk_widget_get_first_child(b.ui.list);
+        let mut row = gtk_widget_get_first_child(b.ui.chrome.strip.board.root);
         while !row.is_null() {
             shown.push(row);
             row = gtk_widget_get_next_sibling(row);
@@ -632,27 +600,9 @@ pub fn update_row(b: &Browser, id: TabId) {
     }
 }
 
-/// Scrolls the tab list so the one in front shows, once it has been laid out.
+/// Scrolls the tabs so the one in front shows, once it has its place.
 pub fn scroll_to_active(_: &Browser) {
-    super::after(0.05, || {
-        with(|b| {
-            let Some(r) = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active) else { return };
-            unsafe {
-                let a = gtk_scrolled_window_get_vadjustment(b.ui.scroll);
-                let (top, page) = (gtk_adjustment_get_value(a), gtk_adjustment_get_page_size(a));
-                let mut at = [0f32; 4];
-                if gtk_widget_compute_bounds(r.root, b.ui.list, &mut at) == 0 {
-                    return;
-                }
-                let (y, h) = (at[1] as f64, at[3] as f64);
-                if y < top {
-                    gtk_adjustment_set_value(a, y);
-                } else if y + h > top + page {
-                    gtk_adjustment_set_value(a, y + h - page);
-                }
-            }
-        })
-    });
+    super::after(0.05, || with(|b| b.ui.chrome.strip.reveal()));
 }
 
 // ---------------------------------------------------------------- menus

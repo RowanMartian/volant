@@ -101,6 +101,7 @@ pub fn act(b: &mut Browser, key: u32, mods: u32) -> bool {
         (CTRL, 'g') => find::step(b, false),
         (CS, 'g') => find::step(b, true),
         (CTRL, 's') => actions::toggle_sidebar(b),
+        (CA, 's') => ui::turn(b, !b.settings.top),
         (CTRL, 'd') => {
             if let Some(id) = b.tabs.active {
                 actions::toggle_pin(b, id);

@@ -32,6 +32,7 @@ struct Settings {
     pass_words: [P; 4],
     lock_after: P,
     bar: [P; 3],
+    looks: super::looks::Looks,
     default: P,
     make_default: P,
     /// Rows are being set to what's so, not by the person.
@@ -60,6 +61,7 @@ impl Page for Rc<Settings> {
                 self.setting.set(false);
             }
             News::Locker(_) => self.show_pass(b),
+            News::Tabs => self.looks.tell(b),
             News::Bar => {
                 for (r, on) in self.bar.into_iter().zip(places::shown(b)) {
                     gtk::set_switch(r, on);
@@ -185,6 +187,13 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         toggle("Reopen Tabs at Launch", "Pick up where you left off", "restore_session", s.restore_session),
     ]);
 
+    let tabs = group("Tabs");
+    let looks = super::looks::Looks::new(b);
+    unsafe {
+        adw_preferences_group_set_description(tabs, c"Ctrl+Alt+S changes it anywhere. Ctrl+S hides them, for a page and nothing else.".as_ptr());
+        adw_preferences_group_add(tabs, looks.root);
+    }
+
     let speed = group("");
     add_rows(speed, &[
         pick(
@@ -272,7 +281,7 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
         if !name.is_empty() {
             gtk::set_entry(new_space, "");
             handle(b, None, "spaceAdd", &name);
-            toast(b, "Space added. It’s in the row above your tabs.");
+            toast(b, "Space added. It’s next to your others.");
         }
     });
     add_rows(spaces, &[new_space]);
@@ -300,10 +309,10 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
 
     let panes = Panes::new(&PARTS.map(|p| p.1));
     add(page.column, &[panes.bar, panes.stack]);
-    for (part, groups) in panes.parts.iter().zip([vec![general, motion, system], vec![speed], vec![privacy, kept], vec![private, around], vec![spaces], vec![about]]) {
+    for (part, groups) in panes.parts.iter().zip([vec![general, tabs, motion, system], vec![speed], vec![privacy, kept], vec![private, around], vec![spaces], vec![about]]) {
         add(*part, &groups);
     }
-    let settings = Rc::new(Settings { root: page.root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
+    let settings = Rc::new(Settings { root: page.root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), looks, pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
     *me.borrow_mut() = Some(settings.clone());
     settings.show_spaces(b);
     crate::shared::locker::enter(b);

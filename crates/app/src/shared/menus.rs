@@ -196,7 +196,8 @@ pub fn tab(b: &Browser, id: TabId) -> Option<Menu> {
     let below: Vec<TabId> = b.tabs.here().skip_while(|t| t.id != id).skip(1).filter(|t| !t.pinned).map(|t| t.id).collect();
     let mut close = vec![Line::Do(Item::new("Close Tab", Icon("window-close", "xmark"), move |b| actions::close_tab(b, id)).key("Ctrl+W", "⌘W"))];
     if !below.is_empty() && below.len() < others.len() {
-        close.push(closes("Close Tabs Below", Icon("go-bottom", "arrow.down.to.line"), below));
+        let (words, icon) = if b.settings.top { ("Close Tabs to the Right", Icon("go-last", "arrow.right.to.line")) } else { ("Close Tabs Below", Icon("go-bottom", "arrow.down.to.line")) };
+        close.push(closes(words, icon, below));
     }
     if !others.is_empty() {
         close.push(closes("Close Other Tabs", Icon("edit-clear-all", "rectangle.stack.badge.minus"), others));
@@ -253,13 +254,20 @@ pub fn settings(b: &Browser) -> Menu {
         now: looks.iter().position(|a| *a == b.settings.appearance).unwrap_or(0),
         set: Rc::new(move |b, i| handle(b, None, "set", &format!("appearance={}", looks[i].as_str()))),
     };
+    let tabs = Line::Pick {
+        words: "Tabs".into(),
+        icon: Icon("view-dual", "macwindow"),
+        all: vec!["Side", "Top"],
+        now: b.settings.top as usize,
+        set: Rc::new(|b, i| handle(b, None, "set", ["tabs=side", "tabs=top"][i])),
+    };
     let block = Line::Switch { words: "Block Ads and Trackers".into(), icon: SHIELD, on: b.settings.ublock, set: Rc::new(|b, on| handle(b, None, "set", &format!("ublock={}", on as u8))) };
     let rest = vec![
         Line::Do(page("All Settings", Icon("applications-system", "gearshape"), "volant://settings").key("Ctrl+,", "⌘,")),
         Line::Do(Item::new("Keyboard Shortcuts", Icon("input-keyboard", "keyboard"), help::shortcuts).key("Ctrl+?", "")),
         Line::Do(Item::new("About Volant", Icon("help-about", "info.circle"), help::about)),
     ];
-    Menu { head: None, parts: vec![vec![Line::Row(row)], own, vec![look, block], rest] }
+    Menu { head: None, parts: vec![vec![Line::Row(row)], own, vec![tabs, look, block], rest] }
 }
 
 /// One of the switcher's.
@@ -284,6 +292,10 @@ pub fn space(b: &Browser, id: SpaceId) -> Option<Menu> {
         if id != 0 {
             parts.push(vec![Line::Do(Item::new("Delete…", Icon("user-trash", "trash"), move |b| spaces::ask_remove(b, id)).danger())]);
         }
+    }
+    // (Along the top the switcher has no plus.)
+    if b.settings.top && spaces::can_add(b) {
+        parts.push(vec![Line::Do(Item::new("New Space…", Icon("list-add", "plus.square.on.square"), |b| switcher::name(b, None)).key("", "⌥⌘N"))]);
     }
     Some(Menu { head: Some(head), parts })
 }

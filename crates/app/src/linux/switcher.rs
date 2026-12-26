@@ -14,8 +14,11 @@ use std::rc::Rc;
 use std::time::Instant;
 use volant_core::tabs::{SpaceId, PRIVATE};
 
-/// The room for the places, and between the edge and them.
+/// The room for the places at the side, the most and the least there is along
+/// the top, and between the edge and them.
 const ROOM: f64 = super::ui::SIDEBAR_W - 16.0;
+const MOST: f64 = 210.0;
+const NAMING: c_int = 190;
 const PLUS: f64 = 34.0;
 const IN: f64 = 2.0;
 
@@ -105,7 +108,9 @@ pub fn update(b: &Browser) {
             unsafe { gtk_box_append(s.places.root, p.root) };
         }
     }
-    let more = spaces::can_add(b);
+    // (Along the top the tabs want that room: New Tab's menu has it, and each space's.)
+    let top = b.ui.chrome.is_top();
+    let more = spaces::can_add(b) && !top;
     show(s.plus, more && s.whose.get().is_none());
     let front = all.iter().position(|p| p.id == b.tabs.space()).unwrap_or(0);
     let wide: Vec<f64> = parts
@@ -119,7 +124,11 @@ pub fn update(b: &Browser) {
             natural as f64 + if p.open { 26.0 } else { 16.0 }
         })
         .collect();
-    let room = ROOM - if more { PLUS } else { 0.0 };
+    let room = if top { (wide.iter().sum::<f64>() + 8.0 + IN * 2.0).min(MOST) } else { ROOM - if more { PLUS } else { 0.0 } };
+    unsafe {
+        gtk_widget_set_hexpand(s.places.root, !top as c_int);
+        gtk_widget_set_size_request(s.field, if top { NAMING } else { -1 }, -1);
+    }
     let mut x = IN;
     for (i, ((part, p), (w, whole))) in parts.iter().zip(&all).zip(spaces::fit(&wide, front, room - IN * 2.0, 22.0)).enumerate() {
         // (Whole pixels, that add up.)
@@ -271,7 +280,13 @@ unsafe extern "C" fn scrolled(wheel: P, dx: c_double, dy: c_double, _: P) -> c_i
         s = Swipe { done: s.done, ..Swipe::default() };
     }
     // A wheel's step counts for as much as a good bit of a touchpad.
-    let step = if gtk_event_controller_scroll_get_unit(wheel) == 0 { 50.0 } else { 1.0 };
+    let steps = gtk_event_controller_scroll_get_unit(wheel) == 0;
+    let step = if steps { 50.0 } else { 1.0 };
+    // Tabs along the top that don't all show go to the side with it.
+    let by = if dx.abs() > dy.abs() { dx } else { dy } * step;
+    if super::try_with(|b| b.ui.chrome.strip.wheel(by, steps)) == Some(true) {
+        return 1;
+    }
     s.x += dx * step;
     s.y += dy * step;
     s.last = Some(now);

@@ -247,6 +247,42 @@ pub fn on_press(w: P, button: c_uint, f: impl Fn(&mut Browser, u32, u32) + 'stat
     }
 }
 
+/// Calls `f` with where on `w` the first button is pressed.
+pub fn on_place(w: P, f: impl Fn(&mut Browser, f64, f64) + 'static) {
+    type Press = Rc<dyn Fn(&mut Browser, f64, f64)>;
+    unsafe extern "C" fn pressed(_: P, _: c_int, x: f64, y: f64, data: P) {
+        let f = (*(data as *const Press)).clone();
+        later(move || with(move |b| f(b, x, y)));
+    }
+    unsafe extern "C" fn gone(data: P, _: P) {
+        drop(Box::from_raw(data as *mut Press));
+    }
+    let f: Press = Rc::new(f);
+    unsafe {
+        let click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(click, 1);
+        g_signal_connect_data(click, c"pressed".as_ptr(), pressed as *const (), Box::into_raw(Box::new(f)) as P, gone as *const () as P, 0);
+        gtk_widget_add_controller(w, click);
+    }
+}
+
+/// Calls `f` when Enter or the space bar is pressed on `w` itself.
+pub fn on_enter(w: P, f: impl Fn(&mut Browser) + 'static) {
+    unsafe extern "C" fn pressed(keys: P, key: c_uint, _: c_uint, held: c_uint, act: P) -> c_int {
+        let ours = matches!(key, 0xff0d | 0xff8d | 0x20) && held & 0xc == 0 && gtk_widget_has_focus(gtk_event_controller_get_widget(keys)) != 0;
+        if ours {
+            let act = (*(act as *const Act)).clone();
+            later(move || with(move |b| act(b)));
+        }
+        ours as c_int
+    }
+    unsafe {
+        let keys = gtk_event_controller_key_new();
+        connect(keys, "key-pressed", pressed as *const (), Rc::new(f));
+        gtk_widget_add_controller(w, keys);
+    }
+}
+
 pub fn entry_text(e: P) -> String {
     unsafe { text(gtk_editable_get_text(e)) }
 }

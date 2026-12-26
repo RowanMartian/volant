@@ -155,19 +155,19 @@ const PRIVATE_COLORS: &str = "
 /// (GTK gives an overlay's children classes like "top" and "left": not names for ours.)
 const CSS: &str = "
 .volant { background-color: @sidebar_bg_color; }
-.volant .sidebar-pane { background-color: @sidebar_bg_color; border: none; box-shadow: none; }
+.volant .sidebar-pane { background: none; border: none; box-shadow: none; }
+.volant .sidebar-pane.over { background-color: @sidebar_bg_color; }
 .volant overlay-split-view > .content-pane { background: none; }
 .volant overlay-split-view > shadow, .volant overlay-split-view > border { background: none; min-width: 0; }
 .volant toolbarview, .volant headerbar { background: none; box-shadow: none; border: none; }
 .volant toolbarview > .top-bar, .volant toolbarview > .bottom-bar { background: none; box-shadow: none; }
 .volant undershoot, .volant overshoot { background: none; box-shadow: none; }
 
-.volant .address { background-color: alpha(currentColor, .08); border-radius: 9px; margin: 2px 8px 6px 8px; padding-right: 3px; }
+.volant .address { background-color: alpha(currentColor, .08); border-radius: 9px; padding-right: 3px; }
 .volant .address button { min-height: 28px; min-width: 28px; padding: 0; border-radius: 6px; }
 .volant .address button.go { min-height: 36px; padding: 0 4px 0 10px; border-radius: 9px; font-weight: normal; background: none; }
 .volant .address button.go.dim label, .volant .address button.off { opacity: .55; }
 .volant .address button.on { color: @accent_color; }
-.volant .switcher { margin: 0 8px 6px 8px; }
 .volant .switcher .track { background-color: alpha(currentColor, .08); border-radius: 9px; min-height: 30px; padding: 2px; }
 .volant .switcher button.place { font-weight: 500; font-size: .92em; min-height: 26px; min-width: 0; padding: 0; margin: 2px 0; border-radius: 7px; background: none; }
 .volant .switcher button.place label, .volant .switcher button.place image { opacity: .65; }
@@ -175,20 +175,20 @@ const CSS: &str = "
 .volant .switcher .dot { background-color: @accent_color; border-radius: 3px; min-width: 6px; min-height: 6px; }
 .volant .switcher button.plus { min-width: 30px; min-height: 30px; padding: 0; }
 .volant .switcher entry { min-height: 34px; padding: 0 10px; border-radius: 9px; }
-.volant .newtabline { margin: 0 8px 4px 8px; }
-.volant .newtabline button { font-weight: normal; padding: 0 10px; min-height: 34px; }
-.volant .newtabline button.named { background-color: alpha(currentColor, .08); font-size: .9em; min-height: 26px; }
-.volant .tabs { background: none; padding: 0; }
+.volant button.new-tab { font-weight: normal; padding: 0 10px; min-height: 34px; min-width: 0; }
+.volant button.named { background-color: alpha(currentColor, .08); font-weight: normal; font-size: .9em; padding: 0 10px; min-height: 26px; }
 .volant .wet > row:hover, .volant .wet > row:active { background: none; }
-.volant .tabs > row { padding: 0 4px 0 10px; margin: 0 8px 2px 8px; min-height: 0; border-radius: 9px; }
-.volant .tabs > row > revealer > box { min-height: 36px; }
-.volant .tabs > row.last-pin { margin-bottom: 14px; }
-.volant .tabs > row.asleep .title { opacity: .55; }
-.volant .tabs > row button { min-width: 24px; min-height: 24px; padding: 0; opacity: 0; }
-.volant .tabs > row:hover button, .volant .tabs > row:selected button, .volant .tabs > row button:focus-visible { opacity: 1; }
-.volant .tabs > row.pinned button { opacity: 0; }
-.volant .tabs > row .pin { opacity: .55; }
-.volant .footer { padding: 4px 8px 8px 8px; }
+.volant .tab { padding: 0 4px 0 10px; border-radius: 9px; }
+.volant .tab.small { padding: 0 12px; }
+.volant .along .tab button { margin-left: -5px; }
+.volant .tab.tight .title { opacity: 0; }
+.volant .tab.held { background-color: mix(@sidebar_bg_color, currentColor, .1); }
+.volant .tab:focus-visible { outline: 2px solid alpha(@accent_color, .6); outline-offset: -2px; }
+.volant .tab.asleep .title { opacity: .55; }
+.volant .tab button { min-width: 24px; min-height: 24px; padding: 0; opacity: 0; }
+.volant .tab:hover button, .volant .tab.on button, .volant .tab button:focus-visible { opacity: 1; }
+.volant .tab.pinned button { opacity: 0; }
+.volant .tab .pin { opacity: .55; }
 .volant button.downloads { font-weight: normal; font-size: .9em; padding: 0 8px; }
 
 .volant .holder { background-color: alpha(currentColor, .08); border-radius: 9px; padding: 2px; margin: 0 2px; }
@@ -200,12 +200,8 @@ const CSS: &str = "
 .volant .tile { background-color: alpha(currentColor, .08); border-radius: 12px; min-width: 48px; min-height: 48px; }
 .volant .tile .letter { border-radius: 12px; font-size: 20px; min-width: 48px; min-height: 48px; }
 
-.volant .stage { background-color: @view_bg_color; border-radius: 12px; margin: 8px 8px 8px 0; }
-.volant .stage.alone { margin: 0 8px 8px 8px; }
-/* While the sidebar comes or goes, the page has the size it has without it (but for the strip's share). */
-.volant .held > * { margin-right: -260px; min-width: 260px; }
-.volant .held .stage { margin-bottom: -30px; min-height: 30px; }
-.volant .stage.full { margin: 0; border-radius: 0; }
+.volant .stage { background-color: @view_bg_color; border-radius: 12px; }
+.volant .stage.full { border-radius: 0; }
 .volant .loadbar { background-color: @accent_bg_color; border-radius: 0 2px 2px 0; }
 .volant .scrim { background-color: alpha(black, .25); }
 
@@ -350,9 +346,6 @@ popover.fluid .back label { font-weight: bold; }
 @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
 @keyframes appear { from { opacity: 0; } }
 @keyframes appear-too { from { opacity: 0; } }
-@keyframes slide-in { from { opacity: 0; transform: translateX(-14px); } }
-@keyframes from-right { from { opacity: 0; transform: translateX(36px); } }
-@keyframes from-left { from { opacity: 0; transform: translateX(-36px); } }
 @keyframes go { to { opacity: 0; } }
 @keyframes turn { from { transform: rotate(-90deg); } }
 @keyframes turn-too { from { transform: rotate(-90deg); } }
@@ -360,19 +353,15 @@ popover.fluid .back label { font-weight: bold; }
 .lively .opens { animation: appear 90ms ease-out; }
 .lively .opens.scrim { animation: appear 160ms ease-out; }
 .lively .goes { animation: go 120ms ease-in forwards; }
-.lively .tabs > row.new { animation: slide-in 180ms ease-out; }
-.lively .tabs > row.from-right { animation: from-right 220ms ease-out; }
-.lively .tabs > row.from-left { animation: from-left 220ms ease-out; }
 .lively .switcher .place label, .lively .switcher .place image { transition: opacity 130ms ease-out; }
-.lively .tabs > row { transition: background-color 130ms ease-out; }
-.lively .tabs > row button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
+.lively .tab button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
 .lively .address button.go.one label { animation: appear 180ms ease-out; }
 .lively .address button.go.two label { animation: appear-too 180ms ease-out; }
 .lively button image { transition: transform 320ms cubic-bezier(.2, 2, .4, 1), opacity 130ms ease-out; }
 /* Pressed, it gives; let go, it comes back a little further than it was. */
 .lively button { transition: transform 340ms cubic-bezier(.2, 2.4, .4, 1), background-color 150ms ease-out, color 150ms ease-out, opacity 130ms ease-out; }
 .lively button:active { transform: scale(.94); transition: transform 70ms ease-out, background-color 70ms ease-out; }
-.lively .address button.go:active, .lively .newtabline button:active { transform: scale(.985); }
+.lively .address button.go:active, .lively button.new-tab:active { transform: scale(.985); }
 .lively windowcontrols button:active { transform: scale(.86); }
 .lively list.boxed-list > row.activatable:active > box { transform: scale(.99); }
 .lively list.boxed-list > row > box { transition: transform 300ms cubic-bezier(.2, 2, .4, 1); }
@@ -419,5 +408,11 @@ popover.fluid .back label { font-weight: bold; }
 .lively popover.fluid button.line:active, .lively popover.fluid button.tile-of:active { transform: scale(.97); }
 .lively popover.fluid button.line, .lively popover.fluid button.tile-of { transition: transform 260ms cubic-bezier(.2, 2, .4, 1); }
 .lively .sheet, .lively .listhead, .lively .things { animation: arrive 260ms ease-out backwards; }
+.volant .looks { margin: 4px 0; }
+.volant button.look { padding: 8px; border-radius: 14px; background: none; font-weight: normal; }
+.volant .small-window { background-color: mix(@sidebar_bg_color, currentColor, .06); border-radius: 9px; }
+.volant .small-window .leaf { background-color: @view_bg_color; border-radius: 5px; }
+.volant .small-window .bit { background-color: alpha(currentColor, .22); border-radius: 4px; }
+.volant .small-window .bit.lit { background-color: @accent_bg_color; }
 .volant .key { background-color: alpha(currentColor, .1); border-radius: 6px; padding: 2px 8px; font-size: .9em; }
 ";

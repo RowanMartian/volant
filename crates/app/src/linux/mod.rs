@@ -7,6 +7,8 @@
 
 pub mod actions;
 pub mod blocking;
+pub mod board;
+pub mod chrome;
 pub mod command;
 pub mod crypto;
 mod ffi;
@@ -23,6 +25,7 @@ pub mod pages;
 pub mod panel;
 mod smoke;
 pub mod system;
+pub mod tabs;
 pub mod theme;
 pub mod ui;
 pub mod vault;

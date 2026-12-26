@@ -78,6 +78,8 @@ enum Behind {
     Selected(P),
     /// The one it was last sent to, or none.
     Told(P),
+    /// The same, for tabs: once it's there it's one with the tab, wherever that goes.
+    Tab(P),
 }
 
 /// What the pointer's on.
@@ -87,6 +89,8 @@ enum Near {
     This(P),
     /// The row that's this far down in this list. (It may be another by the time it's drawn.)
     Row(P, f64),
+    /// What's at this point of this board. (It may be another by the time it's drawn.)
+    On(P, f64, f64),
 }
 
 /// A box with a plate in it, under one of the things there.
@@ -107,6 +111,8 @@ pub struct Pool {
     pulled: Cell<f64>,
     /// What's in it is all new, and slides in: the plate comes with it, till then.
     tied: Cell<Option<Instant>>,
+    /// The tab it has got to.
+    rides: Cell<P>,
     last: Beat,
     /// Frames since anything changed.
     quiet: Cell<u8>,
@@ -121,7 +127,7 @@ impl Pool {
             drop(Rc::from_raw(p as *const Pool));
         }
         let root = unsafe { g_object_new(pool_type(), c"orientation".as_ptr(), way, c"spacing".as_ptr(), spacing, NONE) };
-        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::new(Water::light()), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), tied: Cell::new(None), last: Beat::default(), quiet: Cell::new(0) });
+        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::new(Water::light()), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), tied: Cell::new(None), rides: Cell::new(NULL), last: Beat::default(), quiet: Cell::new(0) });
         unsafe {
             g_object_set_data_full(root, KEY.as_ptr(), Rc::into_raw(pool.clone()) as P, Some(gone));
             on(root, "map", mapped as *const (), 0);
@@ -152,6 +158,11 @@ impl Pool {
                 w
             }
             Behind::Selected(list) => unsafe { gtk_list_box_get_selected_row(list) },
+            // It goes to where its tab will be, and once they're both there, where that goes.
+            Behind::Tab(w) => {
+                let board = super::board::Board::of(unsafe { gtk_widget_get_parent(w) })?;
+                return if self.rides.get() == w { board.at(w) } else { board.to(w).filter(|p| p.w > 1.0) };
+            }
             Behind::Told(w) => w,
         };
         self.bounds(w)
@@ -163,6 +174,10 @@ impl Pool {
             Near::Nothing => return None,
             Near::This(w) => w,
             Near::Row(list, y) => unsafe { gtk_list_box_get_row_at_y(list, y as c_int) },
+            Near::On(board, x, y) => {
+                let board = super::board::Board::of(board)?;
+                return board.to(board.over_soon(x, y)?);
+            }
         })
     }
 
@@ -208,6 +223,19 @@ impl Pool {
         }
     }
 
+    /// It goes behind that tab.
+    pub fn send_to_tab(&self, w: P) {
+        if self.behind.replace(Behind::Tab(w)) != Behind::Tab(w) {
+            self.rides.set(NULL);
+            self.stir();
+        }
+    }
+
+    /// The pointer's there on that board, or nowhere on it.
+    pub fn point_on(&self, board: P, at: Option<(f64, f64)>) {
+        self.point(at.map_or(Near::Nothing, |(x, y)| Near::On(board, x, y)));
+    }
+
     /// A finger has it, this far to the side of where it belongs.
     pub fn pull(&self, by: f64) {
         if self.pulled.replace(by) != by {
@@ -230,9 +258,11 @@ impl Pool {
     fn flow(&self, clock: P) -> bool {
         let dt = self.last.tick(clock);
         let mut d = self.drop.borrow_mut();
+        let tab = if let Behind::Tab(w) = self.behind.get() { w } else { NULL };
         let tied = self.tied.get().is_some_and(|t| t.elapsed().as_secs_f64() < 0.26);
+        let rides = !tab.is_null() && self.rides.get() == tab;
         match self.target() {
-            Some(to) if tied => d.carry(to),
+            Some(to) if tied || rides => d.carry(to),
             Some(to) => d.flow(to),
             None => d.dry(),
         }
@@ -247,7 +277,13 @@ impl Pool {
         if !LIVELY.with(|l| l.get()) {
             h.settle();
         }
-        if d.step(dt) | h.step(dt) | tied {
+        let moves = d.step(dt);
+        // (The place it's in is where its tab is, too?)
+        let there = || super::board::Board::of(unsafe { gtk_widget_get_parent(tab) }).and_then(|b| b.at(tab)).is_some_and(|p| p == d.at());
+        if !moves && !d.is_dry() && !tab.is_null() && there() {
+            self.rides.set(tab);
+        }
+        if moves | h.step(dt) | tied {
             self.quiet.set(0);
         } else {
             // (Where things are is only known a frame after they were changed.)
@@ -282,6 +318,12 @@ impl Pool {
                 Some(to) if to != d.at() || d.is_dry() => d.put(to),
                 None if !d.is_dry() => *d = Water::default(),
                 _ => {}
+            }
+        }
+        // One with its tab: that has its place for this frame only now.
+        if let Behind::Tab(w) = self.behind.get() {
+            if !w.is_null() && self.rides.get() == w {
+                self.target().into_iter().for_each(|to| d.carry(to));
             }
         }
         let h = self.hover.borrow();
@@ -361,43 +403,6 @@ fn pill(snapshot: P, at: Place, round: f64, color: Color) {
         gtk_snapshot_push_rounded_clip(snapshot, &shape);
         gtk_snapshot_append_color(snapshot, &color, &bounds);
         gtk_snapshot_pop(snapshot);
-    }
-}
-
-/// Something that's drawn off its place for a while, with all that's in it.
-pub struct Slide {
-    pub root: P,
-    by: Cell<[f32; 2]>,
-}
-
-const SLIDE: &std::ffi::CStr = c"volant-slide";
-
-impl Slide {
-    pub fn round(w: P) -> Rc<Self> {
-        unsafe extern "C" fn gone(p: P) {
-            drop(Rc::from_raw(p as *const Slide));
-        }
-        unsafe {
-            let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
-            gtk_widget_set_vexpand(w, 1);
-            gtk_widget_set_hexpand(w, 1);
-            gtk_box_append(root, w);
-            let me = Rc::new(Self { root, by: Cell::default() });
-            g_object_set_data_full(root, SLIDE.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
-            me
-        }
-    }
-
-    /// It's drawn that far to the right and down of where it is.
-    pub fn to(&self, x: f64, y: f64) {
-        let by = [x as f32, y as f32];
-        if self.by.replace(by) != by {
-            unsafe { gtk_widget_queue_draw(self.root) };
-        }
-    }
-
-    fn of<'a>(w: P) -> Option<&'a Self> {
-        unsafe { (g_object_get_data(w, SLIDE.as_ptr()) as *const Self).as_ref() }
     }
 }
 
@@ -723,6 +728,11 @@ pub fn marked_column(spacing: c_int, ink: Ink, round: f64) -> Rc<Pool> {
     Pool::new(1, spacing, ink, round, Behind::Marked)
 }
 
+/// A column that tabs are on, with a plate that goes behind the one it's sent to.
+pub fn told_column(spacing: c_int, ink: Ink, round: f64) -> Rc<Pool> {
+    Pool::new(1, spacing, ink, round, |_| Behind::Tab(NULL))
+}
+
 /// A column with a plate that goes where it's sent.
 pub fn column(spacing: c_int, ink: Ink, round: f64) -> Rc<Pool> {
     Pool::new(1, spacing, ink, round, |_| Behind::Told(NULL))
@@ -1031,17 +1041,17 @@ pub fn press(b: &Browser, word: &str) {
 
 /// What `GtkWidgetClass` starts with, as far as what draws a widget. (GTK 4 keeps it so.)
 #[repr(C)]
-struct WidgetClass {
+pub(super) struct WidgetClass {
     object: [usize; 17],
     /// `show` to `system_setting_changed`.
-    before: [usize; 23],
+    pub(super) before: [usize; 23],
     snapshot: Option<unsafe extern "C" fn(P, P)>,
 }
 
 thread_local!(static BOX_DRAWS: Cell<Option<unsafe extern "C" fn(P, P)>> = const { Cell::new(None) });
 
 /// A widget like `parent`, that draws itself with `init`'s help.
-fn kind(parent: usize, name: &std::ffi::CStr, init: unsafe extern "C" fn(P, P)) -> usize {
+pub(super) fn kind(parent: usize, name: &std::ffi::CStr, init: unsafe extern "C" fn(P, P)) -> usize {
     unsafe {
         let mut q = TypeQuery { ty: 0, name: NONE, class_size: 0, instance_size: 0 };
         g_type_query(parent, &mut q);
@@ -1058,9 +1068,6 @@ fn pool_type() -> usize {
     unsafe extern "C" fn draw(w: P, snapshot: P) {
         if let Some(p) = Pool::of(w) {
             p.draw(snapshot);
-        }
-        if let Some(s) = Slide::of(w) {
-            gtk_snapshot_translate(snapshot, &s.by.get());
         }
         if let Some(s) = Sinking::of(w) {
             s.draw(snapshot);

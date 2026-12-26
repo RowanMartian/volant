@@ -39,8 +39,10 @@ pub enum News<'a> {
     Blocker,
     /// The jet, whether things move, or light and dark.
     Motion,
-    /// What's in the holder at the bottom.
+    /// What's in the holder with Mail, Notes and the Vault.
     Bar,
+    /// The tabs went to the side, or to the top.
+    Tabs,
     /// The private folder was opened or locked, or this is what there is to say about it.
     Locker(&'a str),
     /// A folder of mail changed; or (none) the accounts, how they are, or what was found.
@@ -129,6 +131,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 "canard" => blocking::apply_switches(b),
                 "memory_limit" => super::sleep::look(b),
                 "sidebar" => ui::layout(b),
+                "tabs" => ui::turn(b, b.settings.top),
                 "bar_mail" | "bar_notes" | "bar_vault" => ui::update_bar(b),
                 "jet" | "flyby" | "motion" => {
                     theme::apply_motion(b);

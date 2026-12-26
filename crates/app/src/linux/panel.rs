@@ -1,165 +1,179 @@
-//! The sidebar, coming and going. It and the page beside it are one sheet that's
-//! pushed along: the page gets the width it will have once, at the end that's out
-//! of sight, and not a new one for every step of the way (each would have the
-//! website laid out again). The strip for when there's no sidebar comes with it.
-//! Sent back on the way, it turns round where it is.
+//! The page, and what's beside it or above it, coming and going. They're pushed
+//! along together: the page gets the size it will have once, at the end that's
+//! out of sight, and not a new one for every step of the way (each would have
+//! the website laid out again). The strip for when there's nothing but the page
+//! comes with it. Sent back on the way, it turns round where it is.
 //!
-//! In a narrow window the sidebar lies over the page, and libadwaita moves it.
+//! In a narrow window what's at the side lies over the page, and libadwaita moves it.
 
+use super::board::{natural, Board};
+use super::chrome::{Chrome, TOP_H};
 use super::ffi::*;
-use super::gtk::{self, class, set_class, show};
+use super::gtk::{class, set_class, show};
 use super::ui::SIDEBAR_W;
-use super::water::Slide;
 use super::{theme, Browser};
 use std::cell::Cell;
-use std::ffi::c_int;
+
 use std::rc::Rc;
-use volant_core::water::{Spring, PANEL};
+use volant_core::water::Place;
 
 pub struct Panel {
     split: P,
-    /// The sidebar and the page beside each other. In a narrow window there's only the page here.
-    both: P,
+    pub board: Rc<Board>,
+    chrome: Rc<Chrome>,
     strip: P,
     stage: P,
-    /// Round the sidebar, round the page with its strip, and round the page.
-    side: Rc<Slide>,
-    main: Rc<Slide>,
-    page: Rc<Slide>,
-    /// 1 while the sidebar's there, 0 while it isn't.
-    there: Cell<Spring>,
-    last: super::water::Beat,
-    /// How much higher the page is beside the sidebar than under the strip.
-    rise: Cell<f64>,
+    /// It's there, or on its way; there's the strip; and the page has the whole window.
+    there: Cell<bool>,
+    alone: Cell<bool>,
+    full: Cell<bool>,
+    /// How big the page is on the way: as big as it was or will be, whichever's more.
+    grand: Cell<Option<(f64, f64)>>,
 }
 
-/// The edge round the page.
 const EDGE: f64 = 8.0;
 
 impl Panel {
-    pub fn new(split: P, strip: P, stage: P, [side, main, page]: [Rc<Slide>; 3]) -> Self {
-        let both = gtk::row(0);
+    pub fn new(split: P, strip: P, stage: P, chrome: Rc<Chrome>) -> Rc<Self> {
+        let (board, side) = (Board::new(), chrome.board.root);
         unsafe {
             // (It goes from one place to the other: it has to be somebody's all the while.)
-            g_object_ref(side.root);
-            gtk_widget_set_size_request(side.root, SIDEBAR_W as c_int, -1);
-            gtk_widget_set_hexpand(side.root, 0);
-            gtk_widget_set_hexpand(main.root, 1);
+            g_object_ref_sink(side);
+            gtk_widget_set_hexpand(board.root, 1);
+            gtk_widget_set_vexpand(board.root, 1);
+            adw_overlay_split_view_set_content(split, board.root);
         }
-        class(side.root, "sidebar-pane");
-        gtk::add(both, &[side.root, main.root]);
-        unsafe { adw_overlay_split_view_set_content(split, both) };
-        Self { both, split, strip, stage, side, main, page, there: Cell::new(Spring::new(1.0)), last: Default::default(), rise: Cell::new(0.0) }
+        class(side, "sidebar-pane");
+        for w in [strip, stage, side] {
+            board.add(w);
+        }
+        let me = Rc::new(Self { split, board, chrome, strip, stage, there: Cell::new(true), alone: Cell::new(false), full: Cell::new(false), grand: Cell::new(None) });
+        let it = Rc::downgrade(&me);
+        me.board.plan(move |b, w, h| if let Some(me) = it.upgrade() { me.place(b, w, h) });
+        let it = Rc::downgrade(&me);
+        me.board.when_still(move || if let Some(me) = it.upgrade() { me.rest() });
+        me
     }
 
     fn is_beside(&self) -> bool {
-        unsafe { gtk_widget_get_parent(self.side.root) == self.both }
+        self.board.has(self.chrome.board.root)
     }
 
-    fn is_moving(&self) -> bool {
-        self.last.on()
-    }
-
-    /// Puts the sidebar over the page, for libadwaita to move, or beside it.
+    /// Puts what's at the side over the page, for libadwaita to move, or beside it.
     pub fn lay(&self, over: bool) {
-        let side = self.side.root;
+        let side = self.chrome.board.root;
+        set_class(side, "over", over);
+        if over != self.is_beside() {
+            return;
+        }
         unsafe {
-            if over == (gtk_widget_get_parent(side) != self.both) {
-                return;
-            }
             if over {
-                gtk_box_remove(self.both, side);
+                self.board.take(side);
+                self.chrome.within(None);
                 show(side, true);
                 adw_overlay_split_view_set_sidebar(self.split, side);
             } else {
                 adw_overlay_split_view_set_sidebar(self.split, NULL);
-                gtk_box_prepend(self.both, side);
+                self.board.add(side);
             }
         }
     }
 
-    /// Everything's where it belongs, with the strip or without.
-    fn rest(&self, there: bool, strip: bool) {
-        self.last.stop();
-        self.there.set(Spring::new(there as u8 as f64));
-        for s in [&self.side, &self.main, &self.page] {
-            s.to(0.0, 0.0);
+    /// Where the page belongs.
+    fn page(&self, w: f64, h: f64) -> Place {
+        let strip = natural(self.strip).1;
+        let (x, y, r) = match (self.full.get(), self.there.get(), self.chrome.is_top()) {
+            (true, ..) => (0.0, 0.0, 0.0),
+            (_, true, false) if self.is_beside() => (SIDEBAR_W, EDGE, EDGE),
+            (_, true, true) => (EDGE, TOP_H, EDGE),
+            _ => (EDGE, if self.alone.get() { strip.max(EDGE) } else { EDGE }, EDGE),
+        };
+        Place::new(x, y, w - x - r, h - y - r)
+    }
+
+    fn place(&self, b: &Board, w: f64, h: f64) {
+        let mut page = self.page(w, h);
+        if let Some((gw, gh)) = self.grand.get() {
+            (page.w, page.h) = (gw.max(page.w), gh.max(page.h));
         }
+        b.move_to(self.stage, page);
+        b.set(self.strip, Place::new(0.0, 0.0, w, natural(self.strip).1));
+        b.show(self.strip, self.alone.get());
         if self.is_beside() {
-            show(self.side.root, there);
+            let (side, top, there) = (self.chrome.board.root, self.chrome.is_top(), self.there.get());
+            self.chrome.within(Some((w, h)));
+            if self.chrome.flies() {
+                b.put(side, Place::new(0.0, 0.0, w, h));
+            } else if top {
+                b.move_to(side, Place::new(0.0, if there { 0.0 } else { -TOP_H }, w, TOP_H));
+            } else {
+                b.move_to(side, Place::new(if there { 0.0 } else { -SIDEBAR_W }, 0.0, SIDEBAR_W, h));
+            }
         }
-        show(self.strip, strip);
-        unsafe { gtk_widget_set_opacity(self.strip, 1.0) };
-        set_class(self.stage, "alone", strip);
-        set_class(self.main.root, "held", false);
     }
 
-    /// Where everything is this moment, on the way.
-    fn place(&self) {
-        let p = self.there.get().at;
-        self.side.to(-SIDEBAR_W * (1.0 - p), 0.0);
-        self.main.to(-SIDEBAR_W * (1.0 - p), 0.0);
-        self.page.to(-EDGE * p, -self.rise.get() * p);
-        // (It's under the page for most of the way.)
-        unsafe { gtk_widget_set_opacity(self.strip, (1.0 - p).powi(2)) };
+    /// The page keeps the bigger of the sizes it has and will have, till it's there.
+    fn set_off(&self) {
+        let (now, (w, h)) = (self.board.at(self.stage).unwrap_or_default(), self.board.room());
+        let to = self.page(w, h);
+        self.grand.set(Some((now.w.max(to.w), now.h.max(to.h))));
+        if self.is_beside() {
+            show(self.chrome.board.root, true);
+        }
+        show(self.strip, true);
+        self.board.change();
     }
 
-    /// One frame. False once it's there.
-    fn step(&self, clock: P) -> bool {
-        if !self.last.on() {
-            return false;
+    /// Everything's there: what can't be seen is away.
+    pub fn rest(&self) {
+        if self.chrome.flies() || self.board.is_moving() {
+            return;
         }
-        let mut s = self.there.get();
-        s.step(self.last.tick(clock), PANEL);
-        self.there.set(s);
-        if s.is_still(0.003) {
-            self.rest(s.to == 1.0, s.to == 0.0);
-            return false;
+        self.grand.set(None);
+        if self.is_beside() {
+            show(self.chrome.board.root, self.there.get());
         }
-        self.place();
-        true
+        show(self.strip, self.alone.get());
+        self.board.change();
     }
 }
 
-unsafe extern "C" fn stepped(_: P, clock: P, _: P) -> c_int {
-    super::try_with(move |b| b.ui.panel.step(clock)).unwrap_or(true) as c_int
-}
-
-/// Whether the sidebar's there, or on its way.
+/// Whether what's round the page is there, or on its way.
 pub fn is_shown(b: &Browser) -> bool {
     let p = &b.ui.panel;
-    if p.is_beside() { p.there.get().to == 1.0 } else { unsafe { adw_overlay_split_view_get_show_sidebar(p.split) != 0 } }
+    if p.is_beside() { p.there.get() } else { unsafe { adw_overlay_split_view_get_show_sidebar(p.split) != 0 } }
 }
 
-/// Has the sidebar there or not, and the strip. `glides`: it's seen getting there.
-pub fn set(b: &Browser, there: bool, strip: bool, glides: bool) {
+/// Has it there or not, at the side or along the top, and the strip. `glides`: it's seen getting there.
+pub fn set(b: &Browser, there: bool, top: bool, strip: bool, full: bool, glides: bool) {
     let p = &b.ui.panel;
-    if !glides || !theme::lively(b) || unsafe { gtk_widget_get_mapped(p.split) } == 0 {
-        return p.rest(there, strip);
-    }
-    let mut s = p.there.get();
-    if s.to == there as u8 as f64 {
-        // It's there, or on its way.
-        return if p.is_moving() { () } else { p.rest(there, strip) };
-    }
-    s.to = there as u8 as f64;
-    p.there.set(s);
-    if p.is_moving() {
+    let glides = glides && theme::lively(b) && unsafe { gtk_widget_get_mapped(p.split) } != 0;
+    let turns = p.chrome.is_top() != top;
+    if (p.there.get(), p.alone.get(), p.full.get()) == (there, strip, full) && !turns {
         return;
     }
-    show(p.side.root, true);
-    show(p.strip, true);
-    set_class(p.stage, "alone", true);
-    set_class(p.main.root, "held", true);
-    let mut high = 0;
-    unsafe { gtk_widget_measure(p.strip, 1, -1, &mut high, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
-    p.rise.set(high as f64 - EDGE);
-    p.last.start();
-    p.place();
-    unsafe { gtk_widget_add_tick_callback(p.split, stepped, NULL, None) };
+    // (Out of sight, it's turned at once.)
+    let seen = p.there.get() && there;
+    p.there.set(there);
+    p.alone.set(strip);
+    p.full.set(full);
+    p.chrome.turn(b, top, glides && seen);
+    if turns && !seen {
+        let away = if top { Place::new(0.0, -TOP_H, p.board.room().0, TOP_H) } else { Place::new(-SIDEBAR_W, 0.0, SIDEBAR_W, p.board.room().1) };
+        p.board.put(p.chrome.board.root, away);
+    }
+    if glides {
+        p.set_off();
+    } else {
+        p.board.jump();
+        p.rest();
+    }
 }
 
-/// How far the sidebar is there this moment, from 0 to 1 (for the smoke test).
+/// How much of it is there this moment, from 0 to 1 (for the smoke test).
 pub fn seen(b: &Browser) -> f64 {
-    b.ui.panel.there.get().at
+    let p = &b.ui.panel;
+    let at = p.board.at(p.chrome.board.root).unwrap_or_default();
+    1.0 + if p.chrome.is_top() { at.y / TOP_H } else { at.x / SIDEBAR_W }
 }
+

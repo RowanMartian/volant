@@ -33,7 +33,8 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         ("Web inspector", "F12"),
     ]),
     ("Volant", &[
-        ("Show or hide the sidebar", "&lt;Control&gt;s"),
+        ("Show or hide the tabs", "&lt;Control&gt;s"),
+        ("Tabs at the side or along the top", "&lt;Control&gt;&lt;Alt&gt;s"),
         ("Bookmark the page", "&lt;Control&gt;&lt;Shift&gt;d"),
         ("Bookmarks", "&lt;Control&gt;&lt;Shift&gt;o"),
         ("History", "&lt;Control&gt;h"),

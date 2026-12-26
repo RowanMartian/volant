@@ -8,6 +8,7 @@ mod blocker;
 mod home;
 mod import;
 mod lists;
+mod looks;
 mod mail;
 mod missing;
 mod notes;

@@ -8,10 +8,14 @@ use crate::shared::spaces;
 use std::cell::{Cell, RefCell};
 use volant_core::bookmarks::Bookmark;
 use volant_core::store::Appearance;
+use volant_core::water::Place;
 
 type Step = (f64, Option<&'static str>, Box<dyn FnOnce(&mut Browser)>);
 
 thread_local! {
+    /// Where the address and the first tab were, and the tabs' order.
+    static AT: Cell<(Place, Place)> = Cell::default();
+    static ORDER: RefCell<Vec<volant_core::tabs::TabId>> = const { RefCell::new(Vec::new()) };
     /// Pages GTK didn't have there.
     static MISSING: Cell<Vec<&'static str>> = const { Cell::new(Vec::new()) };
     /// What didn't go as it should, of the jet and the spaces.
@@ -584,6 +588,67 @@ pub fn run() {
         (0.5, None, Box::new(|b| {
             check("its menu comes from the strip, and the sidebar stays away", super::menu::close() && !b.settings.sidebar);
             actions::toggle_sidebar(b);
+        })),
+        // ---- the tabs along the top, and back
+        (0.8, None, Box::new(|b| {
+            check("everything has its place at the side", b.ui.chrome.is_right());
+            AT.with(|a| a.set(b.ui.chrome.seen()));
+            check("Ctrl+Alt+S is a key", super::keys::act(b, 's' as u32, 4 | 8) && b.settings.top && b.settings.sidebar);
+        })),
+        (0.14, None, Box::new(|b| {
+            let ((was, first), (now, tab)) = (AT.with(|a| a.get()), b.ui.chrome.seen());
+            println!("the address: {was:?} to {now:?}; the first tab: {first:?} to {tab:?}");
+            check("they fly to the top", !super::theme::lively(b) || b.ui.chrome.flies() && now.w > was.w && now.w < 900.0);
+        })),
+        (1.4, Some("8-top"), Box::new(|b| {
+            check("everything has its place along the top", b.ui.chrome.is_right());
+            let all = b.ui.chrome.strip.seen();
+            check("the tabs are side by side", all.len() > 1 && all.windows(2).all(|t| t[1].x >= t[0].x + t[0].w && t[1].y == t[0].y));
+            check("and there's each of them", super::ui::rows_match(b));
+        })),
+        (0.1, None, Box::new(|b| {
+            ORDER.with(|o| *o.borrow_mut() = b.tabs.here().map(|t| t.id).collect());
+            // (Once this step's over: it asks for the browser itself.)
+            let (n, pinned) = (b.tabs.here().count(), b.tabs.here().filter(|t| t.pinned).count());
+            super::later(move || super::tabs::Strip::try_drag(n - 1, -(((n - 1 - pinned) * 230) as f64)));
+        })),
+        (0.9, Some("8-top-dragged"), Box::new(|b| {
+            let (was, now): (Vec<_>, Vec<_>) = (ORDER.with(|o| o.borrow().clone()), b.tabs.here().map(|t| t.id).collect());
+            let pinned = b.tabs.here().filter(|t| t.pinned).count();
+            println!("dragged: {was:?} to {now:?}, {pinned} pinned");
+            check("a tab goes where it's dragged, and not among the pinned ones", now.len() == was.len() && now.get(pinned) == was.last());
+            check("and all have their places again", b.ui.chrome.is_right() && super::ui::rows_match(b));
+        })),
+        (0.1, None, Box::new(|b| (0..9).for_each(|i| { actions::open_tab(b, ["volant://history", "volant://settings", "volant://bookmarks"][i % 3], false); }))),
+        (1.4, Some("8-top-many"), Box::new(|b| {
+            let all = b.ui.chrome.strip.seen();
+            check("many make room for each other", b.ui.chrome.is_right() && all.windows(2).all(|t| t[1].x >= t[0].x + t[0].w));
+        })),
+        (0.1, None, Box::new(|b| (0..9).for_each(|_| actions::close_current(b)))),
+        (0.9, None, Box::new(|b| check("closed, they close up", b.ui.chrome.is_right() && super::ui::rows_match(b)))),
+        (0.1, None, Box::new(actions::toggle_sidebar)),
+        (0.12, None, Box::new(|b| {
+            let at = super::panel::seen(b);
+            check("what's along the top is on its way out", !super::theme::lively(b) || at > 0.0 && at < 1.0);
+        })),
+        (0.8, Some("8-top-hidden"), Box::new(|b| check("and gone", super::panel::seen(b) == 0.0 && !super::panel::is_shown(b)))),
+        (0.1, None, Box::new(|b| super::ui::turn(b, false))),
+        (0.9, None, Box::new(|b| check("it comes back at the side when that's chosen", super::panel::seen(b) == 1.0 && b.settings.sidebar && b.ui.chrome.is_right()))),
+        // There and back before it's there.
+        (0.1, None, Box::new(|b| super::ui::turn(b, true))),
+        (0.15, None, Box::new(|b| super::ui::turn(b, false))),
+        (1.5, Some("8-side-again"), Box::new(|b| {
+            check("turned round on the way, everything's back", b.ui.chrome.is_right() && b.ui.chrome.seen() == AT.with(|a| a.get()));
+            super::ui::turn(b, true);
+        })),
+        (1.4, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
+        (1.2, Some("8-top-narrow"), Box::new(|b| {
+            check("it fits in a narrow window, too", b.ui.chrome.is_right());
+            super::ui::turn(b, false);
+        })),
+        (1.0, None, Box::new(|b| {
+            check("there the tabs at the side wait outside", !super::panel::is_shown(b));
+            unsafe { super::ffi::gtk_window_set_default_size(b.window, 1280, 820) };
         })),
         (1.0, None, Box::new(|b| unsafe { super::ffi::gtk_window_set_default_size(b.window, 480, 800) })),
         (1.2, Some("8-narrow"), Box::new(actions::toggle_sidebar)),
