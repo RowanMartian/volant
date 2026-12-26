@@ -573,7 +573,8 @@ fn fluid() -> Vec<Step> {
     })));
     all.extend(clicks());
     // The pointer goes over the tabs, past the one in front and the gaps, and back: the light never goes out.
-    let saw: Arc<Mutex<Vec<String>>> = Arc::default();
+    // When, how much of the light there was, and what the pointer went over then.
+    let saw: Arc<Mutex<Vec<(f64, f64, Option<usize>)>>> = Arc::default();
     all.push((0.3, Box::new(|b, _| super::ui::point_at_tab(b, Some(0)))));
     // (It comes up first.)
     all.push((0.6, Box::new(|_, _| {})));
@@ -581,16 +582,17 @@ fn fluid() -> Vec<Step> {
     for at in [Some(0), Some(1), None, Some(2), Some(1), None, Some(0), Some(2), None, Some(1), Some(0)] {
         let w = saw.clone();
         all.push((if at.is_some() { 0.05 } else { 0.02 }, Box::new(move |b, _| {
-            let l = super::ui::tabs_on_screen(b)[1];
-            w.lock().unwrap().push(format!("{:.3} {:.0}-{:.0} {:.2}, then over {at:?}", began.elapsed().as_secs_f64(), l[0], l[1], l[2]));
+            w.lock().unwrap().push((began.elapsed().as_secs_f64(), super::ui::tabs_on_screen(b)[1][2], at));
             super::ui::point_at_tab(b, at);
         })));
     }
     all.push((0.6, Box::new(move |b, t| {
         let saw = saw.lock().unwrap();
-        let (lit, there) = (saw.iter().all(|s| s.contains(" 1.00, ")), super::ui::is_tab_lit(b, 0));
-        if !lit || !there {
-            t.say(&saw.join("\n"));
+        // (A Mac that's busy can make more of a gap than a pointer does; it dims in one that long, and is back.)
+        let held = saw.windows(2).any(|w| w[0].2.is_none() && w[1].0 - w[0].0 > 0.08);
+        let (lit, there) = (saw.iter().all(|s| s.1 > if held { 0.5 } else { 0.99 }), super::ui::is_tab_lit(b, 0));
+        if held || !lit || !there {
+            t.say(&format!("(when, how much of the light, over what: {saw:.2?})"));
             t.say(&format!("and at the end {:?}, at tab 0: {there}", super::ui::tabs_on_screen(b)));
         }
         t.check("the light went along with the pointer, and never went out", lit && there);
