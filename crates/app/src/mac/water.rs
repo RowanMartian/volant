@@ -178,6 +178,15 @@ impl Plate {
         !d.is_dry() && near(d.to(), place(r))
     }
 
+    /// What's on the screen of it this moment: from where to where, down, and how much of it (for the smoke test).
+    fn on_screen(&self) -> [f64; 3] {
+        let l = &self.shape.layer;
+        // SAFETY: what's given is a copy, and it's a shape as this one is.
+        let l = unsafe { l.presentationLayer() }.and_then(|p| p.downcast::<CAShapeLayer>().ok()).unwrap_or_else(|| l.clone());
+        let r = CGPath::path_bounding_box(l.path().as_deref());
+        [r.origin.y, r.origin.y + r.size.height, l.opacity() as f64]
+    }
+
     /// How far it's drawn out this moment (for the smoke test).
     pub fn stretch(&self) -> f64 {
         self.now().stretch()
@@ -275,6 +284,11 @@ impl Pool {
 
     fn make_way(&self) {
         self.over.iter().for_each(|p| p.make_way());
+    }
+
+    /// Where the plate and what's lit are on the screen this moment (for the smoke test).
+    pub fn on_screen(&self) -> ([f64; 3], Vec<[f64; 3]>) {
+        (self.plate.on_screen(), self.over.iter().map(|p| p.on_screen()).filter(|p| p[2] > 0.01).collect())
     }
 
     /// How many are lit this moment, and whether each is right behind one of these (for the smoke test).

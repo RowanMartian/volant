@@ -317,6 +317,64 @@ fn slowly(b: &Browser, speed: f32) {
     }
 }
 
+/// Has the real pointer go there, and press.
+fn pointer(at: (f64, f64), press: bool) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
+    let p = objc2_foundation::NSPoint::new(at.0, at.1);
+    let kinds: &[CGEventType] = if press { &[CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] } else { &[CGEventType::MouseMoved] };
+    for k in kinds {
+        let e = CGEvent::new_mouse_event(None, *k, p, CGMouseButton::Left);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+    }
+}
+
+/// Real presses on tabs, with a film of the screen and what's where at each moment of it.
+fn clicks() -> Vec<Step> {
+    let dir = std::env::var("VOLANT_SMOKE_DIR").unwrap_or_default();
+    let mut all: Vec<Step> = Vec::new();
+    let film = format!("{dir}/70-clicks.mov");
+    all.push((0.5, Box::new(move |b, _| {
+        let (o, high) = (b.window.frame(), objc2_app_kit::NSScreen::mainScreen(b.mtm).map_or(0.0, |s| s.frame().size.height));
+        let at = format!("-R{},{},{},{}", o.origin.x, high - o.origin.y - o.size.height, 420, 460);
+        let _ = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-v", "-V", "12", &at, &film]).spawn();
+    })));
+    let on = Arc::new(Mutex::new((String::new(), true)));
+    let (o, from) = (on.clone(), Arc::new(Mutex::new(None::<Instant>)));
+    fn sample(o: Arc<Mutex<(String, bool)>>, from: Arc<Mutex<Option<Instant>>>) {
+        super::after(1.0 / 125.0, move || {
+            with(move |b| {
+                let t = from.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f64();
+                let (p, lit) = super::ui::tabs_on_screen(b);
+                let lit: String = lit.iter().map(|l| format!("  {:.1}-{:.1} {:.2}", l[0], l[1], l[2])).collect();
+                o.lock().unwrap().0.push_str(&format!("{t:.3} {:.1}-{:.1} {:.2} |{lit}\n", p[0], p[1], p[2]));
+                let more = o.lock().unwrap().1;
+                if more {
+                    sample(o, from);
+                }
+            });
+        });
+    }
+    all.push((2.0, Box::new(move |_, _| sample(o, from))));
+    for (i, press) in [(0, false), (0, true), (2, false), (2, true), (1, false), (1, true), (0, false), (1, false), (2, false), (0, false), (0, true)] {
+        let o = on.clone();
+        all.push((if press { 0.7 } else { 0.9 }, Box::new(move |b, t| {
+            let Some(at) = super::ui::tab_at(b, i) else { return t.check("there's a tab to press", false) };
+            o.lock().unwrap().0.push_str(&format!("-- {} {i}\n", if press { "press" } else { "over" }));
+            pointer(at, press);
+        })));
+        if press {
+            all.push((0.35, Box::new(move |b, t| t.check(&format!("tab {i} is in front once it's pressed"), b.tabs.here().position(|t| Some(t.id) == b.tabs.active) == Some(i)))));
+        }
+    }
+    all.push((0.9, Box::new(move |_, _| {
+        let mut o = on.lock().unwrap();
+        o.1 = false;
+        let _ = std::fs::write(format!("{dir}/70-clicks.txt"), &o.0);
+        pointer((700.0, 500.0), false);
+    })));
+    all
+}
+
 /// Every menu, with its lines of lines; what Volant asks; and how they move, slowed down.
 fn fluid() -> Vec<Step> {
     use super::views::Kind;
@@ -489,6 +547,7 @@ fn fluid() -> Vec<Step> {
         took.sort_by(f64::total_cmp);
         t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), all && took[4] < 60.0);
     })));
+    all.extend(clicks());
     // The pointer goes over the tabs, past the one in front and back: each is lit where it is, and nothing's between them.
     let well = Arc::new(Mutex::new(true));
     for at in [Some(0), Some(1), None, Some(2), Some(1), Some(0), Some(2), Some(0), Some(1), Some(0)] {

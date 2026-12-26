@@ -561,6 +561,19 @@ pub fn point_at_tab(b: &Browser, at: Option<usize>) {
     }
 }
 
+/// Where the plate and what's lit are on the screen, and where each tab is (for the smoke test).
+pub fn tabs_on_screen(b: &Browser) -> ([f64; 3], Vec<[f64; 3]>) {
+    b.ui.pools[2].on_screen()
+}
+
+/// The middle of that tab, on the screen from its top left (for the smoke test).
+pub fn tab_at(b: &Browser, i: usize) -> Option<(f64, f64)> {
+    let r = b.ui.rows.get(i)?;
+    let on = b.window.convertRectToScreen(r.hit.convertRect_toView(r.hit.bounds(), None));
+    let high = objc2_app_kit::NSScreen::screens(b.mtm).firstObject()?.frame().size.height;
+    Some((on.origin.x + 90.0, high - on.origin.y - on.size.height / 2.0))
+}
+
 /// How many tabs are lit, and whether nothing's lit but tabs (for the smoke test).
 pub fn lit_tabs(b: &Browser) -> (usize, bool) {
     b.ui.pools[2].lit(&b.ui.rows.iter().map(|r| &*r.hit as &NSView).collect::<Vec<_>>())
