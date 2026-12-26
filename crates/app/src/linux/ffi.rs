@@ -287,7 +287,6 @@ extern "C" {
     pub fn gtk_widget_get_height(w: P) -> c_int;
     pub fn gtk_widget_compute_bounds(w: P, of: P, out: *mut [f32; 4]) -> c_int;
     pub fn gtk_widget_set_can_focus(w: P, on: c_int);
-    pub fn gtk_widget_get_state_flags(w: P) -> u32;
     pub fn gtk_widget_activate(w: P) -> c_int;
     pub fn gtk_widget_grab_focus(w: P) -> c_int;
     pub fn gtk_widget_has_focus(w: P) -> c_int;
@@ -391,6 +390,8 @@ extern "C" {
     pub fn gtk_snapshot_append_color(s: P, color: *const Color, at: *const [f32; 4]);
     pub fn gtk_snapshot_push_rounded_clip(s: P, shape: *const RoundedRect);
     pub fn gtk_snapshot_pop(s: P);
+    pub fn gtk_snapshot_push_mask(s: P, how: c_int);
+    pub fn gdk_frame_clock_get_frame_time(clock: P) -> i64;
     pub fn gtk_snapshot_new() -> P;
     pub fn gtk_snapshot_free_to_node(s: P) -> P;
     pub fn gtk_snapshot_append_node(s: P, node: P);

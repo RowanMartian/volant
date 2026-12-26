@@ -306,7 +306,7 @@ impl Hit {
 }
 
 /// `over` drawn on top of `base`.
-fn blend(base: Rgba, over: Rgba) -> Rgba {
+pub fn blend(base: Rgba, over: Rgba) -> Rgba {
     let a = over.3;
     Rgba(base.0 * (1.0 - a) + over.0 * a, base.1 * (1.0 - a) + over.1 * a, base.2 * (1.0 - a) + over.2 * a, base.3.max(a))
 }

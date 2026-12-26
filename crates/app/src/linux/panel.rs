@@ -14,7 +14,6 @@ use super::{theme, Browser};
 use std::cell::Cell;
 use std::ffi::c_int;
 use std::rc::Rc;
-use std::time::Instant;
 use volant_core::water::{Spring, PANEL};
 
 pub struct Panel {
@@ -29,7 +28,7 @@ pub struct Panel {
     page: Rc<Slide>,
     /// 1 while the sidebar's there, 0 while it isn't.
     there: Cell<Spring>,
-    last: Cell<Option<Instant>>,
+    last: super::water::Beat,
     /// How much higher the page is beside the sidebar than under the strip.
     rise: Cell<f64>,
 }
@@ -50,7 +49,7 @@ impl Panel {
         class(side.root, "sidebar-pane");
         gtk::add(both, &[side.root, main.root]);
         unsafe { adw_overlay_split_view_set_content(split, both) };
-        Self { both, split, strip, stage, side, main, page, there: Cell::new(Spring::new(1.0)), last: Cell::new(None), rise: Cell::new(0.0) }
+        Self { both, split, strip, stage, side, main, page, there: Cell::new(Spring::new(1.0)), last: Default::default(), rise: Cell::new(0.0) }
     }
 
     fn is_beside(&self) -> bool {
@@ -58,7 +57,7 @@ impl Panel {
     }
 
     fn is_moving(&self) -> bool {
-        self.last.get().is_some()
+        self.last.on()
     }
 
     /// Puts the sidebar over the page, for libadwaita to move, or beside it.
@@ -81,7 +80,7 @@ impl Panel {
 
     /// Everything's where it belongs, with the strip or without.
     fn rest(&self, there: bool, strip: bool) {
-        self.last.set(None);
+        self.last.stop();
         self.there.set(Spring::new(there as u8 as f64));
         for s in [&self.side, &self.main, &self.page] {
             s.to(0.0, 0.0);
@@ -106,13 +105,12 @@ impl Panel {
     }
 
     /// One frame. False once it's there.
-    fn step(&self) -> bool {
-        let Some(last) = self.last.get() else { return false };
-        let now = Instant::now();
-        self.last.set(Some(now));
+    fn step(&self, clock: P) -> bool {
+        if !self.last.on() {
+            return false;
+        }
         let mut s = self.there.get();
-        // (Not all at once after a frame that took long.)
-        s.step(now.duration_since(last).as_secs_f64().min(0.05), PANEL);
+        s.step(self.last.tick(clock), PANEL);
         self.there.set(s);
         if s.is_still(0.003) {
             self.rest(s.to == 1.0, s.to == 0.0);
@@ -123,8 +121,8 @@ impl Panel {
     }
 }
 
-unsafe extern "C" fn stepped(_: P, _: P, _: P) -> c_int {
-    super::try_with(|b| b.ui.panel.step()).unwrap_or(true) as c_int
+unsafe extern "C" fn stepped(_: P, clock: P, _: P) -> c_int {
+    super::try_with(move |b| b.ui.panel.step(clock)).unwrap_or(true) as c_int
 }
 
 /// Whether the sidebar's there, or on its way.
@@ -156,7 +154,7 @@ pub fn set(b: &Browser, there: bool, strip: bool, glides: bool) {
     let mut high = 0;
     unsafe { gtk_widget_measure(p.strip, 1, -1, &mut high, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
     p.rise.set(high as f64 - EDGE);
-    p.last.set(Some(Instant::now()));
+    p.last.start();
     p.place();
     unsafe { gtk_widget_add_tick_callback(p.split, stepped, NULL, None) };
 }

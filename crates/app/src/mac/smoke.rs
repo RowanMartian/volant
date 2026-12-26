@@ -338,39 +338,63 @@ fn clicks() -> Vec<Step> {
         let at = format!("-R{},{},{},{}", o.origin.x, high - o.origin.y - o.size.height, 420, 460);
         let _ = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-v", "-V", "12", &at, &film]).spawn();
     })));
-    let on = Arc::new(Mutex::new((String::new(), true)));
-    let (o, from) = (on.clone(), Arc::new(Mutex::new(None::<Instant>)));
-    fn sample(o: Arc<Mutex<(String, bool)>>, from: Arc<Mutex<Option<Instant>>>) {
+    /// When, where the plate is and where the light is; how many pointer steps there were by then; and whether there's more.
+    #[derive(Default)]
+    struct Seen {
+        all: Vec<(f64, [[f64; 3]; 2], usize)>,
+        did: Vec<(usize, bool)>,
+        done: bool,
+    }
+    let on: Arc<Mutex<Seen>> = Arc::default();
+    let o = on.clone();
+    fn sample(o: Arc<Mutex<Seen>>, from: Instant) {
         super::after(1.0 / 125.0, move || {
             with(move |b| {
-                let t = from.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f64();
-                let (p, lit) = super::ui::tabs_on_screen(b);
-                let lit: String = lit.iter().map(|l| format!("  {:.1}-{:.1} {:.2}", l[0], l[1], l[2])).collect();
-                o.lock().unwrap().0.push_str(&format!("{t:.3} {:.1}-{:.1} {:.2} |{lit}\n", p[0], p[1], p[2]));
-                let more = o.lock().unwrap().1;
+                let mut s = o.lock().unwrap();
+                let n = s.did.len();
+                s.all.push((from.elapsed().as_secs_f64(), super::ui::tabs_on_screen(b), n));
+                let more = !s.done;
+                drop(s);
                 if more {
                     sample(o, from);
                 }
             });
         });
     }
-    all.push((2.0, Box::new(move |_, _| sample(o, from))));
+    all.push((2.0, Box::new(move |_, _| sample(o, Instant::now()))));
     for (i, press) in [(0, false), (0, true), (2, false), (2, true), (1, false), (1, true), (0, false), (1, false), (2, false), (0, false), (0, true)] {
         let o = on.clone();
         all.push((if press { 0.7 } else { 0.9 }, Box::new(move |b, t| {
             let Some(at) = super::ui::tab_at(b, i) else { return t.check("there's a tab to press", false) };
-            o.lock().unwrap().0.push_str(&format!("-- {} {i}\n", if press { "press" } else { "over" }));
+            o.lock().unwrap().did.push((i, press));
             pointer(at, press);
         })));
         if press {
             all.push((0.35, Box::new(move |b, t| t.check(&format!("tab {i} is in front once it's pressed"), b.tabs.here().position(|t| Some(t.id) == b.tabs.active) == Some(i)))));
         }
     }
-    all.push((0.9, Box::new(move |_, _| {
-        let mut o = on.lock().unwrap();
-        o.1 = false;
-        let _ = std::fs::write(format!("{dir}/70-clicks.txt"), &o.0);
+    all.push((0.9, Box::new(move |_, t| {
         pointer((700.0, 500.0), false);
+        let mut o = on.lock().unwrap();
+        o.done = true;
+        let mut text = String::new();
+        for (n, d) in o.did.iter().enumerate() {
+            text.push_str(&format!("-- {} {}\n", if d.1 { "press" } else { "over" }, d.0));
+            let these: Vec<_> = o.all.iter().filter(|s| s.2 == n + 1).collect();
+            for (at, [p, l], _) in &these {
+                text.push_str(&format!("{at:.3}  {:.1}-{:.1} {:.2}  {:.1}-{:.1} {:.2}\n", p[0], p[1], p[2], l[0], l[1], l[2]));
+            }
+            if !d.1 || these.len() < 8 {
+                continue;
+            }
+            // Neither edge ever goes back, and it's as it should be at the end.
+            let (a, z) = (these[0].1[0], these[these.len() - 1].1[0]);
+            let way = if z[0] > a[0] { 1.0 } else { -1.0 };
+            let back = these.windows(2).flat_map(|w| [0, 1].map(|e| (w[0].1[0][e] - w[1].1[0][e]) * way)).fold(0.0, f64::max);
+            let steps = these.windows(2).filter(|w| w[0].1[0] != w[1].1[0]).count();
+            t.check(&format!("pressed, the plate went from {:.0} to {:.0} in {steps} steps, and back by {back:.2} at most", a[0], z[0]), back < 0.3 && (z[1] - z[0] - 34.0).abs() < 1.0 && z[2] == 1.0);
+        }
+        let _ = std::fs::write(format!("{dir}/70-clicks.txt"), text);
     })));
     all
 }
@@ -548,17 +572,18 @@ fn fluid() -> Vec<Step> {
         t.check(&format!("a menu is made in {:.1} ms (the middle of nine)", took[4]), all && took[4] < 60.0);
     })));
     all.extend(clicks());
-    // The pointer goes over the tabs, past the one in front and back: each is lit where it is, and nothing's between them.
+    // The pointer goes over the tabs, past the one in front and the gaps, and back: the light never goes out.
     let well = Arc::new(Mutex::new(true));
-    for at in [Some(0), Some(1), None, Some(2), Some(1), Some(0), Some(2), Some(0), Some(1), Some(0)] {
+    all.push((0.3, Box::new(|b, _| super::ui::point_at_tab(b, Some(0)))));
+    for at in [Some(0), Some(1), None, Some(2), Some(1), None, Some(0), Some(2), None, Some(1), Some(0)] {
         let w = well.clone();
-        all.push((0.03, Box::new(move |b, _| super::ui::point_at_tab(b, at))));
-        all.push((0.02, Box::new(move |b, _| *w.lock().unwrap() &= super::ui::lit_tabs(b).1)));
+        all.push((if at.is_some() { 0.05 } else { 0.02 }, Box::new(move |b, _| {
+            *w.lock().unwrap() &= super::ui::tabs_on_screen(b)[1][2] > 0.99 || at == Some(0);
+            super::ui::point_at_tab(b, at);
+        })));
     }
     all.push((0.6, Box::new(move |b, t| {
-        let (n, right) = super::ui::lit_tabs(b);
-        let front = b.tabs.here().position(|t| Some(t.id) == b.tabs.active) == Some(0);
-        t.check(&format!("tabs are lit where they are ({n} at the end)"), *well.lock().unwrap() && right && n == !front as usize);
+        t.check("the light went along with the pointer, and never went out", *well.lock().unwrap() && super::ui::is_tab_lit(b, 0));
         super::ui::point_at_tab(b, None);
     })));
     // The sidebar on its way out, held there: the page is right beside it, and between where it was and will be.

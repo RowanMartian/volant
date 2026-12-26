@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_double, c_int, c_uint};
 use std::rc::Rc;
 use std::time::Instant;
-use volant_core::water::{Drop as Water, Glow, Outline, Place, Pond};
+use volant_core::water::{Drop as Water, Outline, Place, Pond};
 pub use volant_core::water::BANK;
 
 thread_local!(static LIVELY: Cell<bool> = const { Cell::new(true) });
@@ -23,6 +23,39 @@ pub fn set_lively(on: bool) {
 /// Whether they're just there (for the smoke test).
 pub fn is_calm() -> bool {
     !LIVELY.with(|l| l.get())
+}
+
+/// GTK's way to show something only where another thing isn't.
+const INVERTED: c_int = 1;
+
+/// How far something has got from one frame to the next, by when they're on the
+/// screen. (Not by when Volant comes to them, which is a little early or late
+/// each time: things would go in fits and starts.)
+#[derive(Default)]
+pub struct Beat(Cell<Option<i64>>);
+
+impl Beat {
+    /// The next frame is the first.
+    pub fn start(&self) {
+        self.0.set(Some(0));
+    }
+
+    pub fn stop(&self) {
+        self.0.set(None);
+    }
+
+    pub fn on(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// Seconds since the last frame. After one that took long, no more than two are made up for.
+    pub fn tick(&self, clock: P) -> f64 {
+        let now = unsafe { gdk_frame_clock_get_frame_time(clock) };
+        match self.0.replace(Some(now)) {
+            Some(last) if last > 0 => ((now - last) as f64 / 1e6).clamp(0.0, 1.0 / 30.0),
+            _ => 1.0 / 60.0,
+        }
+    }
 }
 
 /// What a plate is filled with.
@@ -65,8 +98,8 @@ pub struct Pool {
     /// Less than what it's behind by this much, on every side.
     inset: f64,
     drop: RefCell<Water>,
-    /// What the pointer's on is lit a little.
-    hover: RefCell<Glow>,
+    /// What the pointer's on is lit a little: this goes along, under the plate where they meet.
+    hover: RefCell<Water>,
     near: Cell<Near>,
     /// The colour it has now, on its way to the one it should.
     shade: Cell<Color>,
@@ -74,13 +107,11 @@ pub struct Pool {
     pulled: Cell<f64>,
     /// What's in it is all new, and slides in: the plate comes with it, till then.
     tied: Cell<Option<Instant>>,
-    last: Cell<Option<Instant>>,
+    last: Beat,
     /// Frames since anything changed.
     quiet: Cell<u8>,
 }
 
-/// GTK's word for what's selected.
-const SELECTED: u32 = 4;
 const KEY: &std::ffi::CStr = c"volant-water";
 const KNOB: &std::ffi::CStr = c"volant-knob";
 
@@ -90,7 +121,7 @@ impl Pool {
             drop(Rc::from_raw(p as *const Pool));
         }
         let root = unsafe { g_object_new(pool_type(), c"orientation".as_ptr(), way, c"spacing".as_ptr(), spacing, NONE) };
-        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::default(), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), tied: Cell::new(None), last: Cell::new(None), quiet: Cell::new(0) });
+        let pool = Rc::new(Self { root, behind: Cell::new(behind(root)), ink, round, inset: 0.0, drop: RefCell::default(), hover: RefCell::new(Water::light()), near: Cell::new(Near::Nothing), shade: Cell::default(), pulled: Cell::new(0.0), tied: Cell::new(None), last: Beat::default(), quiet: Cell::new(0) });
         unsafe {
             g_object_set_data_full(root, KEY.as_ptr(), Rc::into_raw(pool.clone()) as P, Some(gone));
             on(root, "map", mapped as *const (), 0);
@@ -126,15 +157,13 @@ impl Pool {
         self.bounds(w)
     }
 
-    /// What the pointer's on, and where that is, or whether that's what the plate's behind already.
-    fn hovered(&self) -> Result<(P, Place), bool> {
-        let w = match self.near.get() {
-            Near::Nothing => return Err(false),
+    /// Where what the pointer's on is.
+    fn hovered(&self) -> Option<Place> {
+        self.bounds(match self.near.get() {
+            Near::Nothing => return None,
             Near::This(w) => w,
             Near::Row(list, y) => unsafe { gtk_list_box_get_row_at_y(list, y as c_int) },
-        };
-        let taken = unsafe { !w.is_null() && (gtk_widget_has_css_class(w, c"on".as_ptr()) != 0 || gtk_widget_get_state_flags(w) & SELECTED != 0) };
-        if taken { Err(true) } else { self.bounds(w).map(|at| (w, at)).ok_or(false) }
+        })
     }
 
     fn point(&self, near: Near) {
@@ -158,8 +187,8 @@ impl Pool {
     /// Something may have changed: it flows to where it belongs now.
     pub fn stir(&self) {
         self.quiet.set(0);
-        if self.last.get().is_none() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
-            self.last.set(Some(Instant::now()));
+        if !self.last.on() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
+            self.last.start();
             unsafe { gtk_widget_add_tick_callback(self.root, flowed, NULL, None) };
         }
     }
@@ -190,7 +219,7 @@ impl Pool {
     pub fn is_right(&self) -> bool {
         let (d, to) = (self.drop.borrow(), self.target());
         let near = |a: f64, b: f64| (a - b).abs() < 1.5;
-        let good = self.last.get().is_none() && to.is_some_and(|t| near(t.x, d.at().x) && near(t.y, d.at().y) && near(t.w, d.at().w) && near(t.h, d.at().h)) && d.seen() == 1.0;
+        let good = !self.last.on() && to.is_some_and(|t| near(t.x, d.at().x) && near(t.y, d.at().y) && near(t.w, d.at().w) && near(t.h, d.at().h)) && d.seen() == 1.0;
         if !good {
             eprintln!("water: it's at {:?}, for {to:?}", d.at());
         }
@@ -198,13 +227,11 @@ impl Pool {
     }
 
     /// One frame. False if there's no need for another.
-    fn flow(&self) -> bool {
-        let now = Instant::now();
-        let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
+    fn flow(&self, clock: P) -> bool {
+        let dt = self.last.tick(clock);
         let mut d = self.drop.borrow_mut();
         let tied = self.tied.get().is_some_and(|t| t.elapsed().as_secs_f64() < 0.26);
-        let target = self.target();
-        match target {
+        match self.target() {
             Some(to) if tied => d.carry(to),
             Some(to) => d.flow(to),
             None => d.dry(),
@@ -214,8 +241,8 @@ impl Pool {
         }
         let mut h = self.hover.borrow_mut();
         match self.hovered() {
-            Ok((w, to)) => h.over(w as usize, to, target.is_none()),
-            Err(chosen) => h.none(chosen),
+            Some(to) => h.flow(to),
+            None => h.dry(),
         }
         if !LIVELY.with(|l| l.get()) {
             h.settle();
@@ -229,7 +256,7 @@ impl Pool {
         unsafe { gtk_widget_queue_draw(self.root) };
         let more = self.quiet.get() < 4 && unsafe { gtk_widget_get_mapped(self.root) } != 0;
         if !more {
-            self.last.set(None);
+            self.last.stop();
         }
         more
     }
@@ -237,7 +264,7 @@ impl Pool {
     /// The colour for this frame: private tabs have another look, and it goes over to that.
     fn blend(&self, to: Color) -> Color {
         let was = self.shade.get();
-        if self.last.get().is_none() || was.a == 0.0 || !LIVELY.with(|l| l.get()) {
+        if !self.last.on() || was.a == 0.0 || !LIVELY.with(|l| l.get()) {
             self.shade.set(to);
             return to;
         }
@@ -249,7 +276,7 @@ impl Pool {
 
     fn draw(&self, snapshot: P) {
         let mut d = self.drop.borrow_mut();
-        if self.last.get().is_none() {
+        if !self.last.on() {
             // Nothing's moving, but there may be another size to things.
             match self.target() {
                 Some(to) if to != d.at() || d.is_dry() => d.put(to),
@@ -257,11 +284,27 @@ impl Pool {
                 _ => {}
             }
         }
-        for h in self.hover.borrow().drops() {
+        let h = self.hover.borrow();
+        let (a, b, there) = (h.at(), d.at(), d.seen() > 0.5);
+        // (Right behind the plate there's nothing to see of it.)
+        if h.seen() > 0.01 && !(there && a == b && h.is_plain() && d.is_plain()) {
             let mut color = Color::default();
             unsafe { gtk_widget_get_color(self.root, &mut color) };
             color.a *= 0.06 * h.seen() as f32;
-            fill(snapshot, h, self.round, color);
+            // Where the plate is, it isn't: what's half clear would be darker there.
+            let far = 24.0;
+            let meet = there && a.x < b.x + b.w + far && b.x < a.x + a.w + far && a.y < b.y + b.h + far && b.y < a.y + a.h + far;
+            unsafe {
+                if meet {
+                    gtk_snapshot_push_mask(snapshot, INVERTED);
+                    fill(snapshot, &d, self.round, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+                    gtk_snapshot_pop(snapshot);
+                }
+                fill(snapshot, &h, self.round, color);
+                if meet {
+                    gtk_snapshot_pop(snapshot);
+                }
+            }
         }
         if d.seen() < 0.01 {
             return;
@@ -368,7 +411,7 @@ pub struct Paper {
     /// wide, and whether it's at the foot.
     from: Cell<Option<(f64, f64, bool)>>,
     pond: RefCell<Pond>,
-    last: Cell<Option<Instant>>,
+    last: Beat,
     quiet: Cell<u8>,
     /// Where it came out: how far to the right, and whether it's at the foot.
     out: Cell<(f64, bool)>,
@@ -454,7 +497,7 @@ impl Paper {
         unsafe {
             let root = g_object_new(pool_type(), c"orientation".as_ptr(), 1 as c_int, NONE);
             class(root, "bank");
-            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Cell::new(None), quiet: Cell::new(0), out: Cell::default(), kept: RefCell::default(), pop: Cell::new(NULL), was: Cell::default(), lies: Cell::new(NULL), stirred: Cell::new(None) });
+            let me = Rc::new(Self { root, under: Cell::new(NULL), from: Cell::new(None), pond: RefCell::default(), last: Beat::default(), quiet: Cell::new(0), out: Cell::default(), kept: RefCell::default(), pop: Cell::new(NULL), was: Cell::default(), lies: Cell::new(NULL), stirred: Cell::new(None) });
             g_object_set_data_full(root, PAPER.as_ptr(), Rc::into_raw(me.clone()) as P, Some(gone));
             me
         }
@@ -492,8 +535,8 @@ impl Paper {
         self.quiet.set(0);
         self.stirred.set(Some(Instant::now()));
         self.lift();
-        if self.last.get().is_none() {
-            self.last.set(Some(Instant::now()));
+        if !self.last.on() {
+            self.last.start();
             unsafe { gtk_widget_add_tick_callback(self.root, flowed, NULL, None) };
         }
     }
@@ -591,9 +634,8 @@ impl Paper {
         (p.x..p.x + p.w).contains(&x) && (p.y..p.y + p.h).contains(&y)
     }
 
-    fn flow(&self) -> bool {
-        let now = Instant::now();
-        let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
+    fn flow(&self, clock: P) -> bool {
+        let dt = self.last.tick(clock);
         let mut p = self.pond.borrow_mut();
         if let Some(to) = self.target().filter(|t| t.h > 24.0) {
             if let Some((side, w, up)) = self.from.take() {
@@ -611,7 +653,7 @@ impl Paper {
         unsafe { gtk_widget_queue_draw(self.root) };
         let more = self.quiet.get() < 4 && unsafe { gtk_widget_get_mapped(self.root) } != 0;
         if !more {
-            self.last.set(None);
+            self.last.stop();
         }
         // Its picture is there as soon as it's as good as still, and as it is once it is.
         let pop = self.pop.get();
@@ -632,7 +674,7 @@ impl Paper {
     fn draw(&self, snapshot: P) {
         let pond = self.pond.borrow();
         let at = pond.at();
-        if self.last.get().is_none() && self.target().is_some_and(|t| (t.w - at.w).abs() + (t.h - at.h).abs() + (t.x - at.x).abs() + (t.y - at.y).abs() > 0.5) {
+        if !self.last.on() && self.target().is_some_and(|t| (t.w - at.w).abs() + (t.h - at.h).abs() + (t.x - at.x).abs() + (t.y - at.y).abs() > 0.5) {
             // There's more in it, or less.
             self.stir();
         }
@@ -654,8 +696,8 @@ unsafe extern "C" fn mapped(root: P, _: P) {
     }
 }
 
-unsafe extern "C" fn flowed(root: P, _: P, _: P) -> c_int {
-    (Pool::of(root).is_some_and(|p| p.flow()) || Paper::of(root).is_some_and(|p| p.flow())) as c_int
+unsafe extern "C" fn flowed(root: P, clock: P, _: P) -> c_int {
+    (Pool::of(root).is_some_and(|p| p.flow(clock)) || Paper::of(root).is_some_and(|p| p.flow(clock))) as c_int
 }
 
 /// Something in `parent` was marked, or isn't any more: a pool there takes note.
@@ -813,7 +855,7 @@ struct Knob {
     root: P,
     drop: RefCell<Water>,
     pressed: Cell<bool>,
-    last: Cell<Option<Instant>>,
+    last: Beat,
     quiet: Cell<u8>,
 }
 
@@ -851,15 +893,14 @@ impl Knob {
 
     fn stir(&self) {
         self.quiet.set(0);
-        if self.last.get().is_none() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
-            self.last.set(Some(Instant::now()));
+        if !self.last.on() && unsafe { gtk_widget_get_mapped(self.root) } != 0 {
+            self.last.start();
             unsafe { gtk_widget_add_tick_callback(self.root, knob_moved, NULL, None) };
         }
     }
 
-    fn flow(&self) -> bool {
-        let now = Instant::now();
-        let dt = self.last.replace(Some(now)).map_or(0.0, |l| now.duration_since(l).as_secs_f64());
+    fn flow(&self, clock: P) -> bool {
+        let dt = self.last.tick(clock);
         let mut d = self.drop.borrow_mut();
         if let Some(to) = self.target() {
             d.flow(to);
@@ -871,7 +912,7 @@ impl Knob {
         unsafe { gtk_widget_queue_draw(self.root) };
         let more = self.quiet.get() < 12 && unsafe { gtk_widget_get_mapped(self.root) } != 0;
         if !more {
-            self.last.set(None);
+            self.last.stop();
         }
         more
     }
@@ -879,7 +920,7 @@ impl Knob {
     fn draw(&self, snapshot: P) {
         let mut d = self.drop.borrow_mut();
         let Some(to) = self.target() else { return };
-        if self.last.get().is_none() && (to != d.at() || d.is_dry()) {
+        if !self.last.on() && (to != d.at() || d.is_dry()) {
             d.put(to);
         }
         let (mut ink, mut accent) = (Color::default(), Color::default());
@@ -906,8 +947,8 @@ impl Knob {
 /// Between a switch's edge and its knob (the theme has it too).
 const RIM: f64 = 3.0;
 
-unsafe extern "C" fn knob_moved(root: P, _: P, _: P) -> c_int {
-    Knob::of(root).is_some_and(|k| k.flow()) as c_int
+unsafe extern "C" fn knob_moved(root: P, clock: P, _: P) -> c_int {
+    Knob::of(root).is_some_and(|k| k.flow(clock)) as c_int
 }
 
 /// A switch.
@@ -931,7 +972,7 @@ pub fn switch(on_now: bool) -> P {
     unsafe {
         let root = g_object_new(switch_type(), c"active".as_ptr(), on_now as c_int, c"valign".as_ptr(), gtk::CENTER, NONE);
         class(root, "water");
-        let k = Rc::new(Knob { root, drop: RefCell::default(), pressed: Cell::new(false), last: Cell::new(None), quiet: Cell::new(0) });
+        let k = Rc::new(Knob { root, drop: RefCell::default(), pressed: Cell::new(false), last: Beat::default(), quiet: Cell::new(0) });
         g_object_set_data_full(root, KNOB.as_ptr(), Rc::into_raw(k) as P, Some(gone));
         on(root, "notify::active", changed as *const (), 0);
         let drag = gtk_gesture_drag_new();

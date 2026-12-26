@@ -190,7 +190,7 @@ pub fn repaint(b: &Browser) {
     let c = &b.command;
     c.overlay.set_fill(Some(t.scrim));
     c.paper.paint(t.panel);
-    c.pool.paint(t.accent_soft, t.hover);
+    c.pool.paint(super::views::blend(t.panel, t.accent_soft), t.hover);
     c.field.setTextColor(Some(&theme::ns(t.text)));
     views::tint(&c.lens, t.text3);
     restyle_rows(b);

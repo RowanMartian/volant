@@ -561,8 +561,8 @@ pub fn point_at_tab(b: &Browser, at: Option<usize>) {
     }
 }
 
-/// Where the plate and what's lit are on the screen, and where each tab is (for the smoke test).
-pub fn tabs_on_screen(b: &Browser) -> ([f64; 3], Vec<[f64; 3]>) {
+/// Where the plate and the light are on the screen (for the smoke test).
+pub fn tabs_on_screen(b: &Browser) -> [[f64; 3]; 2] {
     b.ui.pools[2].on_screen()
 }
 
@@ -574,9 +574,9 @@ pub fn tab_at(b: &Browser, i: usize) -> Option<(f64, f64)> {
     Some((on.origin.x + 90.0, high - on.origin.y - on.size.height / 2.0))
 }
 
-/// How many tabs are lit, and whether nothing's lit but tabs (for the smoke test).
-pub fn lit_tabs(b: &Browser) -> (usize, bool) {
-    b.ui.pools[2].lit(&b.ui.rows.iter().map(|r| &*r.hit as &NSView).collect::<Vec<_>>())
+/// Whether that tab's lit, and the light's all there (for the smoke test).
+pub fn is_tab_lit(b: &Browser, i: usize) -> bool {
+    b.ui.rows.get(i).is_some_and(|r| b.ui.pools[2].is_lit(&r.hit))
 }
 
 /// The plate goes behind the tab in front.
@@ -626,7 +626,11 @@ fn fill_row(b: &Browser, r: &Row) {
     let t = theme::current();
     let title = tab_title(tab);
     set_text(&r.title, &title);
-    r.hit.setToolTip(Some(&ns(&format!("{}\n{}", title, omnibox::display(&tab.url)))));
+    // (The tab in front needs none; and one that's up goes when it's said again, and comes back.)
+    let tip = (b.tabs.active != Some(r.id)).then(|| format!("{}\n{}", title, omnibox::display(&tab.url)));
+    if r.hit.toolTip().map(|t| t.to_string()) != tip {
+        r.hit.setToolTip(tip.map(|t| ns(&t)).as_deref());
+    }
     r.icon.set(b, &tab.url);
     views::recolor(&r.title, if tab.asleep { t.text2 } else { t.text });
     r.pin.setHidden(!tab.pinned);
@@ -950,7 +954,7 @@ pub fn repaint(b: &mut Browser) {
     fill(&ui.progress, t.accent);
     ui.address.set_fill(Some(t.fill));
     for (p, plate) in ui.pools.iter().zip([t.active, t.active, t.active, t.raised]) {
-        p.paint(plate, t.hover);
+        p.paint(views::blend(t.side, plate), t.hover);
     }
     for btn in [&ui.back, &ui.forward, &ui.reload, &ui.settings, &ui.toggle, &ui.reader, &ui.show_sidebar, &ui.shield, &ui.key] {
         views::tint(&btn.img, t.text2);

@@ -533,7 +533,12 @@ fn fill_row(b: &Browser, r: &Row) {
     let Some(tab) = b.tabs.get(r.id) else { return };
     let title = tab_title(tab);
     gtk::set_text(r.title, &title);
-    tip(r.root, &format!("{title}\n{}", omnibox::display(&tab.url)));
+    // (The tab in front needs none, and one that's already up would come back over the list when it's pressed.)
+    if b.tabs.active == Some(r.id) {
+        unsafe { gtk_widget_set_tooltip_text(r.root, std::ptr::null()) };
+    } else {
+        tip(r.root, &format!("{title}\n{}", omnibox::display(&tab.url)));
+    }
     r.icon.set(b, &tab.url);
     show(r.pin, tab.pinned);
     set_class(r.root, "pinned", tab.pinned);

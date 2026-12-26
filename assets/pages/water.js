@@ -23,31 +23,37 @@ const curves = (p) => `M${p[0].map(n1)}` + Array.from({ length: 8 }, (_, i) => `
 class Drop {
   /* Its middle, across and down, and its size. */
   e = [0, 0, 0, 0].map(spring);
+  tail = [0, 0].map(spring);
   seen = spring(0);
+  stays = 0;
+  /* `light`: it goes along with the pointer, and stays a little when that's on nothing. */
+  constructor(light = false) { this.light = light; }
   static body = ([x, y, w, h]) => [x + w / 2, y + h / 2, w, h];
-  put(to) { this.e = Drop.body(to).map(spring); this.seen = spring(1); }
+  put(to) { this.e = Drop.body(to).map(spring); this.tail = Drop.body(to).slice(0, 2).map(spring); this.seen = spring(1); this.stays = 0; }
   flow(to) {
     if (!this.seen.to && this.seen.at < 0.05) { this.put(to); this.seen.at = 0; return; }
-    this.seen.to = 1;
-    Drop.body(to).forEach((n, i) => { this.e[i].to = n; });
+    this.seen.to = 1; this.stays = 0;
+    Drop.body(to).forEach((n, i) => { this.e[i].to = n; if (i < 2) this.tail[i].to = n; });
   }
-  dry(soon = false) { if (this.seen.to || soon) this.soon = soon; this.seen.to = 0; }
-  settle() { for (const s of [...this.e, this.seen]) Object.assign(s, spring(s.to)); }
+  dry() { if (this.light && this.seen.to) this.stays = 0.09; this.seen.to = 0; }
+  settle() { this.stays = 0; for (const s of [...this.e, ...this.tail, this.seen]) Object.assign(s, spring(s.to)); }
   step(dt) {
-    for (const s of this.e) pull(s, dt, 25, 0.78);
-    pull(this.seen, dt, !this.seen.to && this.soon ? 60 : 26, 0.999);
-    const done = this.e.every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);
+    for (const s of this.e) pull(s, dt, this.light ? 40 : 30, 0.999);
+    for (const s of this.tail) pull(s, dt, this.light ? 26 : 17, 0.999);
+    this.stays -= dt;
+    if (this.stays <= 0) pull(this.seen, dt, 26, 0.999);
+    const done = this.stays <= 0 && [...this.e, ...this.tail].every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);
     if (done) this.settle();
     return !done;
   }
-  /* All of it goes together, a little longer the faster it goes. It never has a waist. */
+  /* All of it goes together, drawn out by a tail that comes after. It never has a waist, and never goes too far. */
   path(r) {
-    const [cx, cy, w0, h0] = this.e.map((s) => s.at), fast = [Math.abs(this.e[0].v) / Math.max(w0, 8), Math.abs(this.e[1].v) / Math.max(h0, 8)];
-    const all = Math.hypot(...fast), [sx, sy] = fast.map((f) => (all < 1e-6 ? 0 : (1 - Math.exp(-all / 12)) * f / all));
-    const longer = (n) => Math.min(n * 0.3, 20), thin = (n) => Math.min(n * 0.12, 5);
-    const w = Math.max(w0 + longer(w0) * sx - thin(w0) * sy, 1), h = Math.max(h0 + longer(h0) * sy - thin(h0) * sx, 1), upright = sy > sx;
-    const [mid, across, long, high, v] = upright ? [cy, cx, h, w, this.e[1].v] : [cx, cy, w, h, this.e[0].v], x0 = mid - long / 2, x1 = mid + long / 2;
-    const s = Math.abs(sx - sy), front = high / 2, back = front - Math.min(high * 0.09, 3) * s * Math.min(1, long / high), [a, c] = v > 0 ? [back, front] : [front, back];
+    const [cx, cy, w0, h0] = this.e.map((s) => s.at), most = [w0, h0].map((n) => Math.min(Math.max(n, 1) * 0.5, 24));
+    const more = most.map((m, i) => Math.max(-m, Math.min(m, this.tail[i].at - this.e[i].at))), [sx, sy] = more.map((n, i) => Math.abs(n) / most[i]);
+    const thin = (n, on) => (n > on ? 0 : Math.min(n * 0.12, 5));
+    const w = Math.max(w0 + Math.abs(more[0]) - thin(w0, h0) * sy, 1), h = Math.max(h0 + Math.abs(more[1]) - thin(h0, w0) * sx, 1), upright = sy > sx;
+    const [on, across, long, high, tail] = upright ? [cy, cx, h, w, more[1]] : [cx, cy, w, h, more[0]], mid = on + tail / 2, x0 = mid - long / 2, x1 = mid + long / 2;
+    const s = Math.abs(sx - sy), front = high / 2, back = front - (long < high ? 0 : Math.min(high * 0.09, 3) * s), [a, c] = tail < 0 ? [back, front] : [front, back];
     const round = (n) => Math.max(0, Math.min(r * (1 + 0.7 * s), n, long / 2));
     const ra = round(a), rb = round(c), i = x0 + ra, j = x1 - rb, k = 1 - ROUND, d = (j - i) / 3, m = (a - c) / 3;
     const p = [[i, -a], [i + d, -a + m], [j - d, -c - m], [j, -c], [j + rb * ROUND, -c], [x1, -c + rb * k], [x1, -c + rb],
@@ -108,34 +114,29 @@ const sheetOf = (cls) => {
   s.setAttribute('class', cls); s.setAttribute('aria-hidden', 'true');
   return s;
 };
-const pathIn = (s, cls) => { const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', cls); s.append(p); return p; };
+let masks = 0;
+const svgEl = (name, box) => { const e = document.createElementNS('http://www.w3.org/2000/svg', name); box.append(e); return e; };
+const pathIn = (s, cls) => { const p = svgEl('path', s); p.setAttribute('class', cls); return p; };
 
 /* Puts `box` over water: a drop's behind the one of its things that's `on`, and what
-   matches `over` is lit a little when it's pointed at. Beside a drop that light stays
-   where it is, and comes up under the next one; with none there it goes along. */
+   matches `over` is lit a little when it's pointed at: that light goes along with the
+   pointer, under the drop where they meet. */
 function water(box, { round = 7, over = ':scope > button', on = ':scope > .on' } = {}) {
   if (box.pool) return box.pool;
   box.classList.add('wet');
-  const s = sheetOf('water'), lights = [0, 1, 2, 3].map(() => [new Drop(), pathIn(s, 'hover')]);
-  const drops = [[new Drop(), pathIn(s, 'plate')], ...lights];
-  let near = null, lit = 0, under = null;
-  const light = (x, to, goes) => {
-    if (!goes && (x !== under || !lights[lit][0].seen.to)) {
-      lights[lit][0].dry();
-      const want = Drop.body(to), there = lights.findIndex(([d]) => d.seen.at > 0 && d.e.every((s, i) => Math.abs(s.to - want[i]) < 1));
-      lit = there >= 0 ? there : lights.reduce((m, [d], i) => (d.seen.at < lights[m][0].seen.at ? i : m), 0);
-      if (there < 0) { lights[lit][0].put(to); lights[lit][0].seen.at = 0; }
-    }
-    under = x;
-    lights[lit][0].flow(to);
-  };
+  const s = sheetOf('water'), hover = pathIn(s, 'hover'), plate = pathIn(s, 'plate'), drops = [[new Drop(), plate], [new Drop(true), hover]];
+  /* (Where the drop is the light isn't: what's half clear would be darker there.) */
+  const mask = svgEl('mask', s), all = svgEl('rect', mask), hole = svgEl('path', mask);
+  mask.id = 'where' + ++masks;
+  for (const [k, v] of Object.entries({ x: -9999, y: -9999, width: 99999, height: 99999, fill: '#fff' })) all.setAttribute(k, v);
+  let near = null;
   const place = (x) => {
     if (!x || !x.isConnected || !x.offsetWidth) return null;
     let l = 0, t = 0;
     for (let e = x; e && e !== box; e = e.offsetParent) { l += e.offsetLeft; t += e.offsetTop; }
     return [l, t, x.offsetWidth, x.offsetHeight];
   };
-  const show = () => drops.forEach(([d, p]) => { p.setAttribute('d', d.seen.at > 0.01 ? d.path(round) : ''); p.style.opacity = Math.max(0, Math.min(1, d.seen.at)); });
+  const show = () => drops.forEach(([d, p]) => { p.setAttribute('d', d.seen.at > 0.01 ? d.path(round) : ''); p.style.opacity = Math.max(0, Math.min(1, d.seen.at)); if (p === plate) { const there = d.seen.at > 0.5; hole.setAttribute('d', there ? d.path(round) : ''); if (there) hover.setAttribute('mask', `url(#${mask.id})`); else hover.removeAttribute('mask'); } });
   const flow = (dt) => {
     let more = false;
     for (const [d] of drops) more = d.step(dt) || more;
@@ -145,9 +146,7 @@ function water(box, { round = 7, over = ':scope > button', on = ':scope > .on' }
   const stir = () => {
     if (!s.isConnected) box.prepend(s);
     const chosen = $(on, box);
-    const at = place(chosen), to = near && near !== chosen ? place(near) : null;
-    if (at) drops[0][0].flow(at); else drops[0][0].dry();
-    if (to) light(near, to, !at); else lights.forEach(([d]) => d.dry(!!near));
+    [chosen, near].map(place).forEach((to, i) => { if (to) drops[i][0].flow(to); else drops[i][0].dry(); });
     if (still()) { drops.forEach(([d]) => d.settle()); show(); } else move(flow);
   };
   if (over) {

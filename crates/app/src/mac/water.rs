@@ -17,7 +17,7 @@ use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect};
 use objc2_quartz_core::{CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming, CAShapeLayer, CATransaction};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use volant_core::water::{next_glow, Drop as Water, Outline, Place, Pond};
+use volant_core::water::{Drop as Water, Outline, Place, Pond};
 pub use volant_core::water::BANK;
 
 /// Outlines for each second. (Core Animation draws what's between them.)
@@ -121,6 +121,14 @@ impl Plate {
         Self { shape, drop: Cell::default(), since: Cell::new(0.0), round }
     }
 
+    /// One that goes along with the pointer, under any other there.
+    fn light(host: &NSView, round: f64) -> Self {
+        let p = Self::new(host, round);
+        p.shape.layer.setZPosition(-2.0);
+        p.drop.set(Water::light());
+        p
+    }
+
     pub fn paint(&self, c: Rgba) {
         let f = || self.shape.layer.setFillColor(Some(&theme::cg(c)));
         // (Another colour comes over it, where things move at all.)
@@ -166,12 +174,6 @@ impl Plate {
         }
     }
 
-    fn make_way(&self) {
-        if self.now().seen() > 0.0 {
-            self.change(|d| d.make_way());
-        }
-    }
-
     /// Whether that's where it is, or is going (for the smoke test).
     pub fn is_for(&self, r: NSRect) -> bool {
         let d = self.drop.get();
@@ -193,14 +195,13 @@ impl Plate {
     }
 }
 
-/// The plate behind the one that's chosen, and what's under the pointer lit a
-/// little: beside a plate that stays where it is, and else it goes along (`Glow`
-/// in `volant_core::water` has the reason; here each drop has a layer).
+/// The plate behind the one that's chosen, and a light that goes along with the
+/// pointer, under the plate where they meet. (So what a plate's painted with here
+/// should let nothing through.)
 pub struct Pool {
     host: Retained<NSView>,
     pub plate: Plate,
-    over: [Plate; 4],
-    lit: Cell<usize>,
+    over: Plate,
     /// What the pointer's over, and what's chosen, by where they are in memory.
     near: Cell<usize>,
     chosen: Cell<usize>,
@@ -212,7 +213,7 @@ fn who(v: &NSView) -> usize {
 
 impl Pool {
     pub fn new(host: &NSView, round: f64) -> Rc<Self> {
-        Rc::new(Self { host: host.retain(), over: [0; 4].map(|_| Plate::new(host, round)), lit: Cell::new(0), plate: Plate::new(host, round), near: Cell::new(0), chosen: Cell::new(0) })
+        Rc::new(Self { host: host.retain(), over: Plate::light(host, round), plate: Plate::new(host, round), near: Cell::new(0), chosen: Cell::new(0) })
     }
 
     /// A pool for these, which tell it when they're pointed at.
@@ -226,7 +227,7 @@ impl Pool {
 
     pub fn paint(&self, plate: Rgba, over: Rgba) {
         self.plate.paint(plate);
-        self.over.iter().for_each(|p| p.paint(over));
+        self.over.paint(over);
     }
 
     fn place_of(&self, v: &NSView) -> NSRect {
@@ -240,9 +241,6 @@ impl Pool {
             Some(v) => self.plate.flow(self.place_of(v)),
             None => self.plate.dry(),
         }
-        if self.near.get() == self.chosen.get() {
-            self.make_way();
-        }
     }
 
     /// The plate comes up behind `v`, which slides in from that far to the right: what was there before has gone.
@@ -250,28 +248,15 @@ impl Pool {
         self.chosen.set(who(v));
         let to = place(self.place_of(v));
         self.plate.change(|d| d.come(to, from));
-        self.make_way();
+        self.over.dry();
     }
 
     /// The pointer came over `v`, or it's no longer there.
     pub fn point(&self, v: &NSView, on: bool) {
         let me = who(v);
         if on {
-            let before = self.near.replace(me);
-            if self.chosen.get() == me {
-                return self.make_way();
-            }
-            let to = self.place_of(v);
-            let lit = &self.over[self.lit.get()];
-            if self.chosen.get() != 0 && (before != me || lit.drop.get().is_dry()) {
-                lit.dry();
-                let (next, there) = next_glow(&self.over.each_ref().map(|p| p.now()), place(to));
-                self.lit.set(next);
-                if !there {
-                    return self.over[next].change(|d| d.come(place(to), 0.0));
-                }
-            }
-            self.over[self.lit.get()].flow(to);
+            self.near.set(me);
+            self.over.flow(self.place_of(v));
         } else if self.near.get() == me {
             self.leave();
         }
@@ -279,22 +264,17 @@ impl Pool {
 
     pub fn leave(&self) {
         self.near.set(0);
-        self.over.iter().for_each(|p| p.dry());
+        self.over.dry();
     }
 
-    fn make_way(&self) {
-        self.over.iter().for_each(|p| p.make_way());
+    /// Where the plate and the light are on the screen this moment (for the smoke test).
+    pub fn on_screen(&self) -> [[f64; 3]; 2] {
+        [self.plate.on_screen(), self.over.on_screen()]
     }
 
-    /// Where the plate and what's lit are on the screen this moment (for the smoke test).
-    pub fn on_screen(&self) -> ([f64; 3], Vec<[f64; 3]>) {
-        (self.plate.on_screen(), self.over.iter().map(|p| p.on_screen()).filter(|p| p[2] > 0.01).collect())
-    }
-
-    /// How many are lit this moment, and whether each is right behind one of these (for the smoke test).
-    pub fn lit(&self, all: &[&NSView]) -> (usize, bool) {
-        let on: Vec<Water> = self.over.iter().map(|p| p.now()).filter(|d| d.seen() > 0.01).collect();
-        (on.len(), on.iter().all(|d| all.iter().any(|v| near(d.at(), place(self.place_of(v))))))
+    /// Whether the light's behind `v`, or on its way, and all there is of it (for the smoke test).
+    pub fn is_lit(&self, v: &NSView) -> bool {
+        self.over.is_for(self.place_of(v)) && self.over.now().seen() > 0.99
     }
 }
 
