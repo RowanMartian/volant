@@ -573,19 +573,27 @@ fn fluid() -> Vec<Step> {
     })));
     all.extend(clicks());
     // The pointer goes over the tabs, past the one in front and the gaps, and back: the light never goes out.
-    let well = Arc::new(Mutex::new(true));
+    let saw: Arc<Mutex<Vec<String>>> = Arc::default();
     all.push((0.3, Box::new(|b, _| super::ui::point_at_tab(b, Some(0)))));
     // (It comes up first.)
     all.push((0.6, Box::new(|_, _| {})));
+    let began = Instant::now();
     for at in [Some(0), Some(1), None, Some(2), Some(1), None, Some(0), Some(2), None, Some(1), Some(0)] {
-        let w = well.clone();
+        let w = saw.clone();
         all.push((if at.is_some() { 0.05 } else { 0.02 }, Box::new(move |b, _| {
-            *w.lock().unwrap() &= super::ui::tabs_on_screen(b)[1][2] > 0.99;
+            let l = super::ui::tabs_on_screen(b)[1];
+            w.lock().unwrap().push(format!("{:.3} {:.0}-{:.0} {:.2}, then over {at:?}", began.elapsed().as_secs_f64(), l[0], l[1], l[2]));
             super::ui::point_at_tab(b, at);
         })));
     }
     all.push((0.6, Box::new(move |b, t| {
-        t.check("the light went along with the pointer, and never went out", *well.lock().unwrap() && super::ui::is_tab_lit(b, 0));
+        let saw = saw.lock().unwrap();
+        let (lit, there) = (saw.iter().all(|s| s.contains(" 1.00, ")), super::ui::is_tab_lit(b, 0));
+        if !lit || !there {
+            t.say(&saw.join("\n"));
+            t.say(&format!("and at the end {:?}, at tab 0: {there}", super::ui::tabs_on_screen(b)));
+        }
+        t.check("the light went along with the pointer, and never went out", lit && there);
         super::ui::point_at_tab(b, None);
     })));
     // The sidebar on its way out, held there: the page is right beside it, and between where it was and will be.
