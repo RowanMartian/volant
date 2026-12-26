@@ -288,6 +288,22 @@ impl Tabs {
         self.list.insert(at, t);
     }
 
+    /// Puts a tab in the `to`th place of its space, as far as it stays among its kind, pinned or not.
+    pub fn shift(&mut self, id: TabId, to: usize) {
+        let Some(from) = self.index(id) else { return };
+        let (space, pinned) = (self.list[from].space, self.list[from].pinned);
+        let all: Vec<TabId> = self.list.iter().filter(|t| t.space == space).map(|t| t.id).collect();
+        let kin: Vec<usize> = (0..all.len()).filter(|&i| self.get(all[i]).is_some_and(|t| t.pinned == pinned)).collect();
+        let to = to.clamp(kin[0], kin[kin.len() - 1]);
+        let other = self.index(all[to]).unwrap_or(from);
+        if other != from {
+            // (Where the other one is now: before it, or after it.)
+            let t = self.list.remove(from);
+            self.list.insert(other, t);
+            self.run = None;
+        }
+    }
+
     /// The tab `delta` steps away from the current one, wrapping around (⌃Tab).
     pub fn neighbor(&self, delta: isize) -> Option<TabId> {
         let ids: Vec<TabId> = self.here().map(|t| t.id).collect();
@@ -339,6 +355,30 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_is_put_somewhere_else() {
+        let mut t = Tabs::new();
+        let p = t.open("p", "", true, false, 0);
+        let ids: Vec<TabId> = ["a", "b", "c"].iter().map(|u| t.open(u, "", false, false, 0)).collect();
+        // Another space's tabs are between them in the list, and stay where they are.
+        t.enter(5);
+        let other = t.open("x", "", false, false, 0);
+        t.enter(0);
+        let d = t.open("d", "", false, false, 0);
+        let here = |t: &Tabs| t.here().map(|t| t.url.clone()).collect::<String>();
+        t.shift(ids[0], 3);
+        assert_eq!(here(&t), "pbcad");
+        t.shift(d, 1);
+        assert_eq!(here(&t), "pdbca");
+        t.shift(d, 0);
+        assert_eq!(here(&t), "pdbca", "not among the pinned");
+        t.shift(p, 4);
+        assert_eq!(here(&t), "pdbca");
+        t.shift(d, 9);
+        assert_eq!(here(&t), "pbcad");
+        assert!(t.get(other).is_some() && t.len() == 6);
+    }
 
     #[test]
     fn open_close_reopen() {

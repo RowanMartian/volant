@@ -46,7 +46,10 @@ pub struct Settings {
     pub appearance: Appearance,
     pub onboarded: bool,
     pub restore_session: bool,
+    /// Whether the tabs (and what's with them) show at all.
     pub sidebar: bool,
+    /// They're along the top, and not at the side.
+    pub top: bool,
     /// Background tabs untouched for this long are put to sleep to free memory. 0 = never.
     pub suspend_minutes: u32,
     /// The most memory pages may take together, in MB, before Canard puts tabs
@@ -107,6 +110,7 @@ impl Default for Settings {
             onboarded: false,
             restore_session: true,
             sidebar: true,
+            top: false,
             suspend_minutes: 20,
             memory_limit: AUTO,
             instant: true,
@@ -165,6 +169,7 @@ impl Settings {
                 "onboarded" => s.onboarded = v == "1",
                 "restore_session" => s.restore_session = v == "1",
                 "sidebar" => s.sidebar = v == "1",
+                "tabs" => s.top = v == "top",
                 "suspend_minutes" => s.suspend_minutes = v.parse().unwrap_or(s.suspend_minutes),
                 "memory_limit" => s.memory_limit = if v == "auto" { AUTO } else { v.parse().unwrap_or(s.memory_limit) },
                 "instant" => s.instant = v == "1",
@@ -200,7 +205,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nbar_mail={}\nbar_notes={}\nbar_vault={}\nlock_minutes={}\npass_offered={}\nmail_pictures={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\ntabs={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nbar_mail={}\nbar_notes={}\nbar_vault={}\nlock_minutes={}\npass_offered={}\nmail_pictures={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -213,6 +218,7 @@ impl Settings {
             b(self.onboarded),
             b(self.restore_session),
             b(self.sidebar),
+            if self.top { "top" } else { "side" },
             self.suspend_minutes,
             if self.memory_limit == AUTO { "auto".into() } else { self.memory_limit.to_string() },
             b(self.instant),
@@ -254,7 +260,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "bar_mail" | "bar_notes" | "bar_vault" | "lock_minutes" | "pass_offered" | "mail_pictures" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "tabs" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "bar_mail" | "bar_notes" | "bar_vault" | "lock_minutes" | "pass_offered" | "mail_pictures" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

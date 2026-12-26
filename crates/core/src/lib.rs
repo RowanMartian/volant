@@ -48,6 +48,7 @@ pub mod seal;
 pub mod search;
 pub mod shelf;
 pub mod store;
+pub mod strip;
 pub mod tabs;
 pub mod zip;
 pub mod ublock;
