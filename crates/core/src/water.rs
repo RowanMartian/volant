@@ -28,7 +28,7 @@ pub struct Spring {
 pub struct Pull(pub f64, pub f64);
 
 /// How a drop goes and its tail after it, and how a light does. (Never too far.)
-const MOVE: [Pull; 2] = [Pull(30.0, 1.0), Pull(17.0, 1.0)];
+const MOVE: [Pull; 2] = [Pull(30.0, 1.0), Pull(19.0, 1.0)];
 const LIGHT: [Pull; 2] = [Pull(40.0, 1.0), Pull(26.0, 1.0)];
 /// How it comes up and goes.
 const SEEN: Pull = Pull(26.0, 1.0);
@@ -302,6 +302,15 @@ impl Drop {
             }
         }
         p
+    }
+
+    /// The rounded box it is, and how round, if it's one: always for something that goes along its
+    /// short side, as a tab does. (What draws boxes does so to a part of a pixel, and outlines it may not.)
+    pub fn as_box(&self, r: f64) -> Option<(Place, f64)> {
+        let o = self.outline(r);
+        let place = Place::new(o[18][0], o[0][1], o[6][0] - o[18][0], o[12][1] - o[0][1]);
+        let even = |a: f64, b: f64| (a - b).abs() < 0.01;
+        (even(o[0][1], o[3][1]) && even(o[12][1], o[15][1]) && even(o[6][0], o[9][0]) && even(o[18][0], o[21][0])).then(|| (place, o[0][0] - place.x))
     }
 
     /// Whether it looks like any rounded box: it isn't moving, or hardly.
@@ -594,6 +603,22 @@ mod tests {
             }
             assert_eq!(d.at(), tab(to));
         }
+    }
+
+    #[test]
+    fn a_tab_s_is_always_a_box() {
+        let mut d = Drop::default();
+        d.put(Place::new(8.0, 0.0, 240.0, 36.0));
+        d.flow(Place::new(8.0, 76.0, 240.0, 36.0));
+        while d.step(1.0 / 60.0) {
+            let (at, round) = d.as_box(9.0).unwrap();
+            assert!(at.h >= 36.0 - 1e-6 && at.h < 54.1 && (9.0..16.0).contains(&round), "{at:?} {round}");
+        }
+        // A plate that's wider than high has a narrower tail.
+        d.put(A);
+        d.flow(B);
+        (0..5).for_each(|_| { d.step(1.0 / 60.0); });
+        assert!(d.as_box(7.0).is_none());
     }
 
     #[test]

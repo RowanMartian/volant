@@ -39,7 +39,7 @@ class Drop {
   settle() { this.stays = 0; for (const s of [...this.e, ...this.tail, this.seen]) Object.assign(s, spring(s.to)); }
   step(dt) {
     for (const s of this.e) pull(s, dt, this.light ? 40 : 30, 0.999);
-    for (const s of this.tail) pull(s, dt, this.light ? 26 : 17, 0.999);
+    for (const s of this.tail) pull(s, dt, this.light ? 26 : 19, 0.999);
     this.stays -= dt;
     if (this.stays <= 0) pull(this.seen, dt, 26, 0.999);
     const done = this.stays <= 0 && [...this.e, ...this.tail].every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);

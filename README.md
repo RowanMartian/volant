@@ -66,8 +66,9 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   flat shapes with the system's own 2D graphics. While the new tab page is in front it flies past every 15 to 60 seconds
   (`shared/flights.rs`), from any side to any other, and it's across in under half a second when you search. Nothing waits
   for it, clicks go through it, and between flights there's nothing to draw.
-- **Motion** (`volant-core::water`): what's chosen is marked by a drop of water. All of it goes there together, a little
-  longer the faster it goes, and settles where it stops; it's always one shape. The same Rust works it out for the
+- **Motion** (`volant-core::water`): what's chosen is marked by a drop of water. All of it goes there as
+  one shape, a tail catches up with it, and it lands once: no edge ever goes back. A light goes along with the pointer, under
+  the drop where they meet. The same Rust works it out for the
   switcher, tabs, buttons, switches and menus of both systems: on the Mac every frame is worked out ahead and handed to Core Animation
   (`mac/water.rs`), on GNOME a widget draws it while it moves (`linux/water.rs`). Nothing runs once it's still. Volant's own pages
   on the Mac do the same in `assets/pages/water.js`. Settings has a switch, and with the system set to reduce motion everything keeps still.

@@ -332,8 +332,8 @@ impl Pool {
 
 /// Fills a drop.
 fn fill(snapshot: P, d: &Water, round: f64, color: Color) {
-    if d.is_plain() {
-        return pill(snapshot, d.at(), round, color);
+    if let Some((at, round)) = d.as_box(round) {
+        return pill(snapshot, at, round, color);
     }
     fill_line(snapshot, d.outline(round), color);
 }

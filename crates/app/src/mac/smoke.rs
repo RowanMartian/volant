@@ -575,10 +575,12 @@ fn fluid() -> Vec<Step> {
     // The pointer goes over the tabs, past the one in front and the gaps, and back: the light never goes out.
     let well = Arc::new(Mutex::new(true));
     all.push((0.3, Box::new(|b, _| super::ui::point_at_tab(b, Some(0)))));
+    // (It comes up first.)
+    all.push((0.6, Box::new(|_, _| {})));
     for at in [Some(0), Some(1), None, Some(2), Some(1), None, Some(0), Some(2), None, Some(1), Some(0)] {
         let w = well.clone();
         all.push((if at.is_some() { 0.05 } else { 0.02 }, Box::new(move |b, _| {
-            *w.lock().unwrap() &= super::ui::tabs_on_screen(b)[1][2] > 0.99 || at == Some(0);
+            *w.lock().unwrap() &= super::ui::tabs_on_screen(b)[1][2] > 0.99;
             super::ui::point_at_tab(b, at);
         })));
     }
