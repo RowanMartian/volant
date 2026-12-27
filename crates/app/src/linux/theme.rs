@@ -181,7 +181,7 @@ const CSS: &str = "
 .volant .tab { padding: 0 4px 0 10px; border-radius: 9px; }
 .volant .tab.small { padding: 0 12px; }
 .volant .along .tab button { margin-left: -5px; }
-.volant .tab.tight .title { opacity: 0; }
+.volant .tab.tight .title, .volant .tab.far .title { opacity: 0; }
 .volant .tab.held { background-color: mix(@sidebar_bg_color, currentColor, .1); }
 .volant .tab:focus-visible { outline: 2px solid alpha(@accent_color, .6); outline-offset: -2px; }
 .volant .tab.asleep .title { opacity: .55; }
@@ -354,6 +354,8 @@ popover.fluid .back label { font-weight: bold; }
 .lively .opens.scrim { animation: appear 160ms ease-out; }
 .lively .goes { animation: go 120ms ease-in forwards; }
 .lively .switcher .place label, .lively .switcher .place image { transition: opacity 130ms ease-out; }
+.lively .tab .title { transition: opacity 150ms ease-out; }
+.lively .tab.far .title { transition: opacity 70ms ease-out; }
 .lively .tab button, .lively .things .entry button { transition: opacity 130ms ease-out, background-color 130ms ease-out; }
 .lively .address button.go.one label { animation: appear 180ms ease-out; }
 .lively .address button.go.two label { animation: appear-too 180ms ease-out; }

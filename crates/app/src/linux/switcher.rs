@@ -53,6 +53,7 @@ impl Switcher {
             gtk_widget_set_hexpand(places.root, 1);
             let plus = icon_button(icon("list-add", 16), "New Space");
             class(plus, "plus");
+            class(plus, "opens");
             when_clicked(plus, |b| name(b, None));
             let field = gtk_entry_new();
             gtk_entry_set_placeholder_text(field, c"Name it, such as Work".as_ptr());
@@ -110,7 +111,9 @@ pub fn update(b: &Browser) {
     }
     // (Along the top the tabs want that room: New Tab's menu has it, and each space's.)
     let top = b.ui.chrome.is_top();
-    let more = spaces::can_add(b) && !top;
+    let grows = b.ui.chrome.grows();
+    let can = spaces::can_add(b) && !top;
+    let more = can && grows.is_none_or(|w| w > ROOM - 2.0);
     show(s.plus, more && s.whose.get().is_none());
     let front = all.iter().position(|p| p.id == b.tabs.space()).unwrap_or(0);
     let wide: Vec<f64> = parts
@@ -124,9 +127,11 @@ pub fn update(b: &Browser) {
             natural as f64 + if p.open { 26.0 } else { 16.0 }
         })
         .collect();
-    let room = if top { (wide.iter().sum::<f64>() + 8.0 + IN * 2.0).min(MOST) } else { ROOM - if more { PLUS } else { 0.0 } };
+    let least = (wide.iter().sum::<f64>() + 8.0 + IN * 2.0).min(MOST);
+    let most = ROOM - if can { PLUS } else { 0.0 };
+    let room = if top { least } else { grows.map_or(most, |w| w.max(least).min(most)) };
     unsafe {
-        gtk_widget_set_hexpand(s.places.root, !top as c_int);
+        gtk_widget_set_hexpand(s.places.root, (!top && grows.is_none()) as c_int);
         gtk_widget_set_size_request(s.field, if top { NAMING } else { -1 }, -1);
     }
     let mut x = IN;

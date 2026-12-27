@@ -73,6 +73,12 @@ impl Chrome {
             let it = Rc::downgrade(&me);
             b.when_still(move || if let Some(me) = it.upgrade() { me.look() });
         }
+        let it = Rc::downgrade(&me);
+        me.board.when_moved(move || {
+            if it.upgrade().is_some_and(|me| me.grows().is_some()) {
+                super::try_with(|b| super::switcher::update(b));
+            }
+        });
         me.dress(false);
         me
     }
@@ -83,6 +89,11 @@ impl Chrome {
 
     pub fn flies(&self) -> bool {
         self.flies.get()
+    }
+
+    /// How wide the switcher is this moment, on its way to the side: there's more room for it with every step.
+    pub fn grows(&self) -> Option<f64> {
+        (self.flies.get() && !self.top.get()).then(|| self.board.at(self.parts.switcher).map_or(0.0, |p| p.w))
     }
 
     /// The window's room, for as long as this is beside the page or above it.
@@ -160,6 +171,7 @@ impl Chrome {
                     me.board.expect();
                     me.board.change();
                     b.ui.panel.rest();
+                    super::switcher::update(b);
                     super::ui::scroll_to_active(b);
                 }
             })
@@ -168,7 +180,7 @@ impl Chrome {
 
     fn place(&self, b: &Board, w: f64, h: f64) {
         let (w, h) = self.window.get().unwrap_or((w, h));
-        if self.top.get() { self.along(b, w, h) } else { self.beside(b, h) }
+        if self.top.get() { self.along(b, w, h) } else { self.beside(b, w, h) }
     }
 
     /// The list of tabs goes there; in a flight it's all of the window, and that's where its corner will be.
@@ -183,7 +195,7 @@ impl Chrome {
         }
     }
 
-    fn beside(&self, b: &Board, h: f64) {
+    fn beside(&self, b: &Board, whole: f64, h: f64) {
         let (p, w) = (&self.parts, SIDEBAR_W);
         let mid = |x: f64, y: f64, (w, h): (f64, f64)| Place::new(x, (y - h / 2.0).round(), w, h);
         b.set(p.handle, Place::new(0.0, 0.0, w, FIRST * 2.0));
@@ -214,7 +226,7 @@ impl Chrome {
         let says = natural(p.downloads).1;
         b.set(p.downloads, Place::new(EDGE, h - 46.0 - says, wide, says));
         self.strip.fit(0.0);
-        self.list(b, Place::new(0.0, 168.0, w, (h - 46.0 - says - 168.0).max(40.0)), w, h);
+        self.list(b, Place::new(0.0, 168.0, w, (h - 46.0 - says - 168.0).max(40.0)), whole, h);
     }
 
     fn along(&self, b: &Board, w: f64, h: f64) {
@@ -270,6 +282,11 @@ impl Chrome {
     /// Everything's where it belongs, and still (for the smoke test).
     pub fn is_right(&self) -> bool {
         !self.flies.get() && !self.board.is_moving() && self.strip.is_right()
+    }
+
+    /// The list is as wide as the window, for tabs to fly anywhere in it (for the smoke test).
+    pub fn is_open(&self) -> bool {
+        self.window.get().is_some_and(|(w, _)| self.board.at(self.strip.scroll).is_some_and(|p| p.w >= w))
     }
 
     /// Where the address and the first tab are this moment (for the smoke test).

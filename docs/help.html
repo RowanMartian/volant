@@ -49,7 +49,8 @@
         <tr><td><kbd>⌘1</kbd> – <kbd>⌘9</kbd></td><td>Go to a tab (<kbd>⌘9</kbd> is always the last)</td></tr>
         <tr><td><kbd>⌃Tab</kbd> <kbd>⇧⌘]</kbd></td><td>Next tab</td></tr>
         <tr><td><kbd>⌃⇧Tab</kbd> <kbd>⇧⌘[</kbd></td><td>Previous tab</td></tr>
-        <tr><td><kbd>⌘S</kbd></td><td>Show or hide the sidebar</td></tr>
+        <tr><td><kbd>⌘S</kbd></td><td>Show or hide the tabs</td></tr>
+        <tr><td><kbd>⌥⌘S</kbd></td><td>Tabs at the side, or along the top</td></tr>
         <tr><td><kbd>⇧⌘H</kbd></td><td>Home page</td></tr>
       </tbody>
     </table></div>
@@ -71,7 +72,7 @@
     </table></div>
   </div>
   <p class="note"><kbd>⌘</kbd>-click or middle-click a link to open it in a background tab; add <kbd>⇧</kbd> to switch to it.</p>
-  <p class="note">On Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd>, except: Reader is <kbd>Ctrl+Alt+R</kbd>, hiding part of a page is <kbd>Ctrl+Alt+B</kbd>, reloading without the cache is <kbd>Ctrl+Shift+R</kbd>, history is <kbd>Ctrl+H</kbd>, the shortcuts are <kbd>Ctrl+?</kbd>, the next and previous spaces are <kbd>Ctrl+Shift+Page Down</kbd> and <kbd>Ctrl+Shift+Page Up</kbd>, a new space is the plus above the tabs, and home is <kbd>Alt+Home</kbd>.</p>
+  <p class="note">On Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd>, except: Reader is <kbd>Ctrl+Alt+R</kbd>, moving the tabs is <kbd>Ctrl+Alt+S</kbd>, hiding part of a page is <kbd>Ctrl+Alt+B</kbd>, reloading without the cache is <kbd>Ctrl+Shift+R</kbd>, history is <kbd>Ctrl+H</kbd>, the shortcuts are <kbd>Ctrl+?</kbd>, the next and previous spaces are <kbd>Ctrl+Shift+Page Down</kbd> and <kbd>Ctrl+Shift+Page Up</kbd>, a new space is the plus above the tabs, and home is <kbd>Alt+Home</kbd>.</p>
   <p class="note"><b>Right-click what you want to do something with.</b> The address: bookmark, copy, print, zoom, find, open the reader or turn blocking off here. A tab: pin, duplicate, move it to another space, copy its link, close the others. New Tab: a private tab, a new space or what you closed lately. A space: rename or delete it. Settings: bookmarks, history, passwords, light or dark. On Linux <kbd>F10</kbd> opens that last one. Or press <kbd>⌘L</kbd> and type it: "print", "history", "zoom".</p>
 </div></section>
 
@@ -79,7 +80,8 @@
   <h2 style="margin-top:0">Questions</h2>
 
   <h3>Tabs and pages</h3>
-  <details><summary>Where did my tabs go when I hid the sidebar?</summary><p>They're still open. Press <kbd>⌘S</kbd>, or click the sidebar button next to the window controls, to bring it back.</p></details>
+  <details><summary>Can I have my tabs along the top?</summary><p>Yes. Press <kbd>⌥⌘S</kbd>, or choose in Settings → Tabs. The same key brings them back to the side.</p></details>
+  <details><summary>Where did my tabs go when I hid them?</summary><p>They're still open. Press <kbd>⌘S</kbd>, or click the button next to the window controls, to bring them back.</p></details>
   <details><summary>Why does a tab reload when I go back to it?</summary><p>It was asleep. Tabs you haven't looked at in a while give their memory back and reload when you return. Change how long that takes, or turn it off, in Settings → Sleep background tabs.</p></details>
   <details><summary>How do I add sites to the home page?</summary><p>Click the pencil in the bottom-right corner of the home page. Add sites, drag them into order, and turn the weather widget on or off from the same panel.</p></details>
 
@@ -91,7 +93,7 @@
   <details><summary>What does "Powered by uBlock" mean?</summary><p>Volant's blocker uses uBlock Origin's filter lists and filter syntax, compiled into WebKit's built-in content blocker. <a href="blocking.html">More about blocking</a>.</p></details>
 
   <h3 id="mail">Mail, Notes and Vault</h3>
-  <details><summary>How do I add my Gmail, iCloud, Yahoo or Fastmail?</summary><p>Open Mail at the bottom of the sidebar, pick your service and type your address. These services want an <b>app password</b> for apps like Volant, not your usual one: <b>Make One</b> opens the page where you create it. Any other service works too, if it has an IMAP server.</p></details>
+  <details><summary>How do I add my Gmail, iCloud, Yahoo or Fastmail?</summary><p>Open Mail in the bar beside your tabs, pick your service and type your address. These services want an <b>app password</b> for apps like Volant, not your usual one: <b>Make One</b> opens the page where you create it. Any other service works too, if it has an IMAP server.</p></details>
   <details><summary>And Proton Mail?</summary><p>Proton encrypts mail in a way only its own apps can read, so it goes through Proton Mail Bridge, a small app of theirs that needs a paid plan. With Bridge running, use the address and the password it shows you.</p></details>
   <details><summary>Why can't I add Outlook or Hotmail?</summary><p>Microsoft no longer accepts app passwords for them, only a sign-in that Volant isn't registered for. They work in a tab at outlook.com.</p></details>
   <details><summary>Can I send mail?</summary><p>Not yet. Mail is for reading everything in one place: search it, star it, archive it, delete it, save what's attached. To write one, use your service's own site.</p></details>
@@ -99,7 +101,7 @@
   <details><summary>How do I take one of them off the bar?</summary><p>Settings → Mail, Notes and Vault has a switch for each. They stay at <code>volant://mail</code>, <code>volant://notes</code> and <code>volant://vault</code>.</p></details>
 
   <h3>Updates and data</h3>
-  <details><summary>How do I update Volant?</summary><p>When an update is ready, <b>Update available</b> shows at the bottom of the sidebar. Click it. If Volant can't write to the folder it's in, it opens the download page instead. On Linux, run <code>volant-update</code> in a terminal, and <code>volant-uninstall</code> to take Volant away. <a href="download.html#linux">More about both</a>.</p></details>
+  <details><summary>How do I update Volant?</summary><p>When an update is ready, <b>Update available</b> shows in the bar beside your tabs. Click it. If Volant can't write to the folder it's in, it opens the download page instead. On Linux, run <code>volant-update</code> in a terminal, and <code>volant-uninstall</code> to take Volant away. <a href="download.html#linux">More about both</a>.</p></details>
   <details><summary>Where are my settings and history?</summary><p>Mostly in plain text files, in <code>~/Library/Application Support/Volant</code>, or <code>~/.local/share/volant</code> on Linux. Downloads go to your Downloads folder.</p></details>
   <details><summary>How do I make Volant my default browser?</summary><p>Choose <b>Volant → Make Volant Your Default Browser</b>, or set it in Settings.</p></details>
 

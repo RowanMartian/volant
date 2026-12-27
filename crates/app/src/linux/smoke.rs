@@ -637,7 +637,8 @@ pub fn run() {
         // There and back before it's there.
         (0.1, None, Box::new(|b| super::ui::turn(b, true))),
         (0.15, None, Box::new(|b| super::ui::turn(b, false))),
-        (1.5, Some("8-side-again"), Box::new(|b| {
+        (0.08, None, Box::new(|b| check("nothing cuts the tabs off on their way", !super::theme::lively(b) || b.ui.chrome.flies() && b.ui.chrome.is_open()))),
+        (1.42, Some("8-side-again"), Box::new(|b| {
             check("turned round on the way, everything's back", b.ui.chrome.is_right() && b.ui.chrome.seen() == AT.with(|a| a.get()));
             super::ui::turn(b, true);
         })),

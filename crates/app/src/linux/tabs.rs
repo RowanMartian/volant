@@ -23,6 +23,9 @@ const ROLL: Pull = Pull(20.0, 1.0);
 /// Narrower than this the tab in front is its icon and its close button.
 const TIGHT: f64 = 92.0;
 
+/// That far from where it's flying to, a tab shows no name.
+const FAR: f64 = 64.0;
+
 struct Held {
     w: P,
     /// Where it was taken, along the way it goes, and whether it has moved.
@@ -77,7 +80,15 @@ impl Strip {
         let it = Rc::downgrade(&me);
         me.board.plan(move |board, _, _| if let Some(me) = it.upgrade() { me.place(board) });
         let pool = Rc::downgrade(&me.pool);
-        me.board.when_moved(move || if let Some(p) = pool.upgrade() { p.stir() });
+        let it = Rc::downgrade(&me);
+        me.board.when_moved(move || {
+            if let Some(p) = pool.upgrade() {
+                p.stir();
+            }
+            if let Some(me) = it.upgrade().filter(|me| me.lifted.get().is_some()) {
+                me.name();
+            }
+        });
         unsafe {
             let m = gtk_event_controller_motion_new();
             on(m, "enter", over as *const (), 0);
@@ -194,6 +205,14 @@ impl Strip {
         self.board.change();
     }
 
+    /// On their way they'd be over each other's names: those go, and are back as each gets there.
+    fn name(&self) {
+        for &(w, _) in self.tabs.borrow().iter() {
+            let (Some(at), Some(to)) = (self.board.at(w), self.board.to(w)) else { continue };
+            set_class(w, "far", self.lifted.get().is_some() && (at.x - to.x).hypot(at.y - to.y) > FAR);
+        }
+    }
+
     /// Where the list's corner will be.
     pub fn aim(&self, x: f64, y: f64) {
         if let Some(was) = self.lifted.get() {
@@ -212,12 +231,14 @@ impl Strip {
             self.board.expect();
             self.fit(self.room.get());
             self.board.change();
+            self.name();
         }
     }
 
     /// The same without a flight.
     pub fn turn(&self, top: bool) {
         self.lifted.set(None);
+        self.name();
         self.along(top);
         self.fit(self.room.get());
         self.board.jump();
