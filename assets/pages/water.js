@@ -198,6 +198,10 @@ const ICONS = {
   person: 'M8 8a2.7 2.7 0 1 0 0-5.4A2.7 2.7 0 0 0 8 8ZM3 13.4a5 5 0 0 1 10 0', people: 'M6 8a2.4 2.4 0 1 0 0-4.8A2.4 2.4 0 0 0 6 8ZM1.8 13a4.3 4.3 0 0 1 8.4 0M10.4 3.4a2.4 2.4 0 0 1 0 4.4M12 9.4a4.3 4.3 0 0 1 2.2 3.4',
   tray: 'M2.5 9l1.8-5.5h7.4L13.5 9v3.5h-11zM2.5 9H6l.8 1.6h2.4L10 9h3.5', send: 'M13.5 2.5L2.5 7l4.3 2.2L9 13.5zM13.5 2.5L6.8 9.2', junk: 'M8 2.5l5.5 5.5L8 13.5 2.5 8zM8 5.6v3M8 10.6h.01',
   save: 'M8 2.5v7M5 6.8L8 9.8l3-3M3 13h10', name: 'M3 12.5L6.3 4h.6l3.3 8.5M4.2 9.6h4.8M11.5 8.2c2.5-1.2 2.5 4.3 0 4.3-2.4 0-2-2.6.9-2.4', big: 'M3 3h6v6H3zM11.5 11.5h1.5v1.5h-1.5zM11 5h2M5 11v2', full: 'M9.5 3H13v3.5M13 3L9 7M6.5 13H3V9.5M3 13l4-4',
+  brush: 'M13.4 2.6L7.4 8.8M5.3 9.2a2 2 0 0 1 1.9 2.1c0 1.6-1.6 2.4-4.7 2.2 1-.6.8-1.3.9-2.2a2 2 0 0 1 1.9-2.1Z', sliders: 'M2.5 5h6M12.5 5h1M2.5 11h1M7.5 11h6M10.5 3.2v3.6M5.5 9.2v3.6',
+  layers: 'M3.5 2.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM13.5 6v6.5a1 1 0 0 1-1 1H6', shield: 'M8 2l5 1.8v4c0 3-2 5-5 6.2-3-1.2-5-3.2-5-6.2v-4z',
+  bolt: 'M9 2L3.5 9H8l-1 5 5.5-7H8z', info: 'M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11ZM8 7.5v3.3M8 5.2h.01', note: 'M7 3H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9M12.8 3.2a1.1 1.1 0 0 0-1.6 0L6.8 7.6 6.3 9.7l2.1-.5 4.4-4.4a1.1 1.1 0 0 0 0-1.6Z',
+  vault: 'M4 7.5h8a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1ZM5.3 7.5V5.2a2.7 2.7 0 0 1 5.4 0v2.3M8 9.8v1.4',
   clock: 'M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11ZM8 5v3.2l2.2 1.3',
 };
 const svg = (n) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS[n]}"/></svg>`;
@@ -285,16 +289,20 @@ function pickers(root = document) {
   });
 }
 
-/* A page of several parts: what's chosen in `bar` slides in, from the side it's on.
+/* A page of several parts: what's chosen in `bar` slides in, from the side it's on (or
+   from above or below, where they're one under another).
    `volant://…#part` opens one of them. */
 function panes(bar, parts) {
   const all = $$('button', bar);
+  const upright = () => getComputedStyle(bar).flexDirection === 'column';
   const go = (b, slide = true) => {
     const was = all.findIndex((x) => x.classList.contains('on')), n = all.indexOf(b);
     all.forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
     parts.forEach((p) => {
       p.classList.toggle('on', (p.dataset.part || p.id) === b.dataset.pane);
-      p.style.setProperty('--from', slide && was >= 0 && was !== n ? (n > was ? '46px' : '-46px') : '0px');
+      const from = slide && was >= 0 && was !== n ? (n > was ? 1 : -1) : 0;
+      p.style.setProperty('--from', upright() ? '0px' : from * 46 + 'px');
+      p.style.setProperty('--down', upright() ? from * 22 + 'px' : '0px');
     });
     b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
@@ -302,7 +310,7 @@ function panes(bar, parts) {
   all.forEach((b, i) => {
     b.setAttribute('role', 'tab');
     b.onclick = () => go(b);
-    b.onkeydown = (e) => { const to = all[i + (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0)]; if (to && to !== b) { e.preventDefault(); to.focus(); go(to); } };
+    b.onkeydown = (e) => { const to = all[i + (['ArrowRight', 'ArrowDown'].includes(e.key) ? 1 : ['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 0)]; if (to && to !== b) { e.preventDefault(); to.focus(); go(to); } };
   });
   const asked = () => { const b = all.find((x) => '#' + x.dataset.pane === location.hash); if (b) go(b); };
   go(all.find((b) => '#' + b.dataset.pane === location.hash) || all[0], false);

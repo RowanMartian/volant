@@ -330,7 +330,27 @@ pub fn steps() -> Vec<Step> {
         crate::shared::spaces::private(b);
     })));
     all.push(right(1.2, "private tabs", "92-private"));
-    all.push((0.1, Box::new(|b, _| crate::shared::spaces::close_private(b))));
+    // From one place to the other with the real pointer: the light under it stays just as big as what it's on.
+    for side in [false, true] {
+        all.push((0.1, Box::new(move |b, _| if side { ui::turn(b, false) })));
+        for (n, i) in [(0, 0), (1, 1), (2, 0)] {
+            all.push((if n == 0 && side { 1.2 } else { 0.3 }, Box::new(move |b, _| if let Some((x, y)) = switcher::spot(b, i) { hand(on_screen(b, x, y), Hand::Over) })));
+            all.push((0.3, Box::new(move |b, _| if let Some((x, y)) = switcher::spot(b, i) { hand(on_screen(b, x, y), Hand::Down) })));
+            all.push((0.1, Box::new(move |b, _| if let Some((x, y)) = switcher::spot(b, i) { hand(on_screen(b, x, y), Hand::Up) })));
+            all.push((0.7, Box::new(move |b, t| {
+                let here = b.tabs.is_private() == (i == 1);
+                t.check(&format!("{}: {} was pressed, and the light is as big as it ({})", if side { "at the side" } else { "along the top" }, if i == 1 { "Private" } else { "Personal" }, here), here && switcher::is_lit_right(b, i));
+                if side && n > 0 {
+                    (t.shot)(if i == 1 { "92-lit-private" } else { "92-lit-personal" });
+                }
+            })));
+        }
+    }
+    all.push((0.2, Box::new(|b, _| {
+        hand(on_screen(b, 700.0, 500.0), Hand::Over);
+        ui::turn(b, true);
+    })));
+    all.push((1.2, Box::new(|b, _| crate::shared::spaces::close_private(b))));
     all.push((0.6, Box::new(|b, _| switcher::name(b, None))));
     all.push((0.7, Box::new(|b, t| {
         t.check("the tabs make room for a name", b.ui.scroll.frame().origin.x > switcher::end(b) && switcher::is_naming(b));

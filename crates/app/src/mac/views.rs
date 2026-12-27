@@ -497,6 +497,14 @@ pub fn label(text: &str, size: f64, w: Weight, color: Rgba, mtm: MainThreadMarke
     l
 }
 
+/// How far down a label goes for its capitals to be in the middle of something this
+/// tall. (The room its letters have below the line is more than they have above.)
+pub fn middle(l: &NSTextField, high: f64) -> f64 {
+    let Some(f) = l.font() else { return 0.0 };
+    let dots = objc2_app_kit::NSScreen::mainScreen(l.mtm()).map_or(2.0, |s| s.backingScaleFactor());
+    ((high / 2.0 - f.ascender() + f.capHeight() / 2.0) * dots).round() / dots
+}
+
 pub fn set_text(l: &NSTextField, text: &str) {
     if l.stringValue().to_string() != text {
         l.setStringValue(&ns(text));

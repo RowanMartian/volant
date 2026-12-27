@@ -273,6 +273,7 @@ pub fn tell(b: &Browser, news: News) {
         News::Update(state) => format!("window.volantUpdate && volantUpdate({})", json::string(state)),
         News::DefaultBrowser(yes) => format!("window.volantDefaultChanged && volantDefaultChanged({yes})"),
         News::Tabs => format!("window.volantTabs && volantTabs({})", b.settings.top),
+        News::Look => format!("window.volantLook && volantLook({})", json::string(b.settings.appearance.as_str())),
         News::Motion => format!("window.volantMotion && volantMotion({})", b.settings.motion),
         News::Blocker => format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)),
     };

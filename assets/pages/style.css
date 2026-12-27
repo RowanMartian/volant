@@ -86,7 +86,7 @@ svg.water,svg.paper{position:absolute;left:0;top:0;width:100%;height:100%;overfl
 @media (max-width:560px){.tabs button{padding:0 9px}.top{flex-wrap:wrap}.top h1{flex:1}.top .search{order:9;width:100%;max-width:none;flex:none}}
 .pane{display:none}
 .pane.on{display:block;animation:pane .38s cubic-bezier(.2,1.15,.4,1)}
-@keyframes pane{from{opacity:0;transform:translateX(var(--from,0))}}
+@keyframes pane{from{opacity:0;transform:translate(var(--from,0),var(--down,0))}}
 
 .logo{width:72px;height:72px;display:grid;place-items:center}
 
@@ -202,7 +202,7 @@ svg.paper.up{top:100%}
 .bars ::-webkit-scrollbar-thumb:hover,.bars::-webkit-scrollbar-thumb:hover{background:var(--text3)}
 .bars ::-webkit-scrollbar-corner{background:none}
 
-/* Two small windows, to choose where the tabs go: see looks.js. */
+/* Small windows, to choose how Volant looks: see looks.js. */
 .looks{--plate:var(--accent-soft);--over:var(--fill-soft);display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .look{display:grid;justify-items:center;padding:12px 10px 13px;border-radius:14px;text-align:center;transition:transform .38s cubic-bezier(.2,2.4,.4,1)}
 .look:active{transform:scale(.975);transition-duration:.07s}
@@ -226,3 +226,11 @@ svg.paper.up{top:100%}
 .small-window.at-top .t{left:7px;top:7px}
 .small-window.at-top .t:nth-child(4){left:49px}
 .small-window.at-top .t:nth-child(5){left:91px}
+.looks.n3{grid-template-columns:1fr 1fr 1fr}
+.looks.n3 .look{padding:12px 6px 13px}
+.looks.n3 .small-window{zoom:.84}
+.small-window.light{background:#ededf0;color:#1d1d1f;--bg:#fff;--accent:#0078f0}
+.small-window.dark{background:#38383c;color:#f5f5f7;--bg:#1c1c1e;--accent:#1f95ff}
+.halves{position:relative;display:block}
+.halves .light{clip-path:inset(0 36% 0 0)}
+.halves .dark{position:absolute;left:0;top:0;clip-path:inset(0 0 0 64%)}

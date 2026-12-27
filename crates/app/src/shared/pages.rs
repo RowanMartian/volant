@@ -39,6 +39,8 @@ pub enum News<'a> {
     Blocker,
     /// The jet, whether things move, or light and dark.
     Motion,
+    /// Light, dark, or as the system is.
+    Look,
     /// What's in the holder with Mail, Notes and the Vault.
     Bar,
     /// The tabs went to the side, or to the top.
@@ -124,6 +126,7 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
             match k {
                 "appearance" => {
                     theme::apply(b, b.settings.appearance);
+                    tell(b, News::Look);
                 }
                 // Switches that change what's compiled.
                 "ublock" | "ublock_cosmetic" | "ublock_fonts" | "ublock_pings" => blocking::rebuild(b),

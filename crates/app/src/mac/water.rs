@@ -305,6 +305,13 @@ impl Pool {
         }
     }
 
+    /// `v` has another place, or size: if it's under the pointer, the light goes along.
+    pub fn moved(&self, v: &NSView) {
+        if self.near.get() == who(v) {
+            self.over.flow(self.place_of(v));
+        }
+    }
+
     pub fn leave(&self) {
         self.near.set(0);
         self.over.dry();

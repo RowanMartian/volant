@@ -243,7 +243,7 @@ impl Ui {
         }
         let close_private_label = label("Close All", 11.5, Weight::Medium, theme::current().text2, mtm);
         close_private_label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        close_private_label.setFrame(rect(0.0, 4.0, CLOSE_ALL, 16.0));
+        close_private_label.setFrame(rect(0.0, views::middle(&close_private_label, 24.0), CLOSE_ALL, 16.0));
         close_private.addSubview(&close_private_label);
         close_private.setToolTip(Some(&ns("Close every private tab")));
         close_private.setHidden(true);
@@ -522,7 +522,7 @@ pub fn notice(b: &Browser, what: &str) {
     let paper = Rc::new(Paper::new(19.0, b.mtm));
     paper.set_frame(rect(((area.width - w) / 2.0).round(), area.height - 62.0, w, 38.0));
     paper.paint(t.sheet);
-    words.setFrame(rect(8.0, 10.0, w - 16.0, 18.0));
+    words.setFrame(rect(8.0, views::middle(&words, 38.0), w - 16.0, 18.0));
     words.setAlignment(objc2_app_kit::NSTextAlignment::Center);
     paper.body.addSubview(&words);
     b.ui.content.addSubview(&paper.view);

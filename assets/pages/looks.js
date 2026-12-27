@@ -1,17 +1,26 @@
 'use strict';
-/* Where the tabs go, to choose from two small windows. With the pointer on one its
-   tabs go there from the other's places, as they do in the real one. */
-function looks(box, top) {
-  const small = '<span class="small-window" aria-hidden="true"><i class="leaf"></i><i class="ad"></i><i class="t lit"></i><i class="t"></i><i class="t"></i></span>';
-  box.className = 'looks';
-  box.innerHTML = [['side', 'At the side', 'Long titles, room for dozens'], ['top', 'Along the top', 'The whole width for the page']]
-    .map(([v, name, note]) => `<button class="look" data-v="${v}">${small}<b>${name}</b><small>${note}</small></button>`).join('');
-  const cards = $$('.look', box);
-  const mark = (top) => cards.forEach((c) => { const on = (c.dataset.v === 'top') === top; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); });
-  for (const c of cards) {
-    const w = $('.small-window', c), top = c.dataset.v === 'top', own = top ? 'at-top' : 'at-side', other = top ? 'at-side' : 'at-top';
-    w.classList.add(own);
-    c.onclick = () => { if (!c.classList.contains('on')) { mark(top); volant.send('set', 'tabs=' + c.dataset.v); } };
+/* How Volant looks, to choose from small windows. */
+const smallWindow = (cls = '') => `<span class="small-window ${cls}" aria-hidden="true"><i class="leaf"></i><i class="ad"></i><i class="t lit"></i><i class="t"></i><i class="t"></i></span>`;
+
+/* Cards beside each other, one of them chosen. Gives back what says which. */
+function cards(box, all, now, chosen) {
+  box.className = 'looks n' + all.length;
+  box.innerHTML = all.map(([v, name, note, picture]) => `<button class="look" data-v="${v}">${picture}<b>${name}</b><small>${note}</small></button>`).join('');
+  const each = $$('.look', box);
+  const mark = (v) => each.forEach((c) => { const on = c.dataset.v === v; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); });
+  for (const c of each) c.onclick = () => { if (!c.classList.contains('on')) { mark(c.dataset.v); chosen(c.dataset.v); } };
+  mark(now);
+  water(box, { round: 14, over: '.look', on: '.look.on' });
+  return mark;
+}
+
+/* Where the tabs go. With the pointer on one, its tabs go there from the other's places,
+   as they do in the real one. `then` hears about it whenever they're somewhere else. */
+function looks(box, top, then = () => {}) {
+  const mark = cards(box, [['side', 'At the side', 'Long titles, room for dozens', smallWindow('at-side')], ['top', 'Along the top', 'The whole width for the page', smallWindow('at-top')]],
+    top ? 'top' : 'side', (v) => { volant.send('set', 'tabs=' + v); then(v === 'top'); });
+  for (const c of $$('.look', box)) {
+    const w = $('.small-window', c), [own, other] = c.dataset.v === 'top' ? ['at-top', 'at-side'] : ['at-side', 'at-top'];
     c.onpointerenter = () => {
       if (w.getAnimations({ subtree: true }).length) return;
       // There at once, in the other's places; and then on its way.
@@ -22,7 +31,14 @@ function looks(box, top) {
       w.classList.replace(other, own);
     };
   }
-  mark(!!top);
-  water(box, { round: 14, over: '.look', on: '.look.on' });
-  window.volantTabs = mark;
+  window.volantTabs = (top) => { mark(top ? 'top' : 'side'); then(top); };
+}
+
+/* Light, dark, or as the system is: half of each. The small windows have their tabs where
+   the real one has. Gives back what puts them there. */
+function shades(box, now, top) {
+  const at = top ? 'at-top' : 'at-side';
+  window.volantLook = cards(box, [['system', 'Auto', 'As your system is', `<span class="halves">${smallWindow('light ' + at)}${smallWindow('dark ' + at)}</span>`],
+    ['light', 'Light', 'Always', smallWindow('light ' + at)], ['dark', 'Dark', 'Always', smallWindow('dark ' + at)]], now, (v) => volant.send('set', 'appearance=' + v));
+  return (top) => $$('.small-window', box).forEach((w) => { w.classList.toggle('at-top', top); w.classList.toggle('at-side', !top); });
 }

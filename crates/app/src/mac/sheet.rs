@@ -879,7 +879,7 @@ impl<'a> Writer<'a> {
             v.setFrame(rect(x, 0.0, w, 25.0));
             x += w;
             if i == 1 {
-                says.setFrame(rect(0.0, 4.5, w, 16.0));
+                says.setFrame(rect(0.0, views::middle(&says, 25.0), w, 16.0));
                 v.addSubview(&says);
             } else {
                 v.addSubview(&views::image_view(symbol(if i == 0 { "minus" } else { "plus" }, 11.0, Weight::Semibold).as_deref(), rect(0.0, 0.0, w, 25.0), Some(t.text), mtm));
@@ -909,7 +909,7 @@ impl<'a> Writer<'a> {
             let w = wide(&l) + 18.0;
             let v = Spot::line(&format!("{words}: {name}"), mtm);
             v.setFrame(rect(x, 2.0, w, 21.0));
-            l.setFrame(rect(0.0, 2.5, w, 16.0));
+            l.setFrame(rect(0.0, views::middle(&l, 21.0), w, 16.0));
             v.addSubview(&l);
             track.addSubview(&v);
             x += w;
@@ -1002,7 +1002,7 @@ impl<'a> Writer<'a> {
             let each = (w - 8.0 * (parts.len() as f64 - 1.0)) / parts.len() as f64;
             for (i, (v, l)) in parts.iter().enumerate() {
                 v.setFrame(rect(i as f64 * (each + 8.0), 0.0, each, 36.0));
-                l.setFrame(rect(2.0, 9.0, each - 4.0, 18.0));
+                l.setFrame(rect(2.0, views::middle(l, 36.0), each - 4.0, 18.0));
             }
         });
         m.over = 18.0;
@@ -1041,7 +1041,7 @@ impl<'a> Writer<'a> {
                     let k = label(key, 12.0, Weight::Medium, t.text, mtm);
                     k.setAlignment(NSTextAlignment::Center);
                     let w = wide(&k) + 14.0;
-                    k.setFrame(rect(0.0, 2.5, w, 16.0));
+                    k.setFrame(rect(0.0, views::middle(&k, 21.0), w, 16.0));
                     cap.addSubview(&k);
                     col.addSubview(&l);
                     col.addSubview(&cap);

@@ -132,12 +132,13 @@ pub fn update(b: &Browser) {
     for (i, ((part, p), (w, whole))) in parts.iter().zip(&all).zip(spaces::fit(&wide, front, room - IN * 2.0, 20.0)).enumerate() {
         let at = rect(x, IN, w, high);
         part.hit.setFrame(at);
+        s.pool.moved(&part.hit);
         part.hit.setToolTip(Some(&ns(&spaces::hint(p))));
         if !whole {
             set_text(&part.name, &spaces::initial(&p.name));
         }
         let (pad, beside) = (if whole { 6.0 } else { 0.0 }, if whole && p.open && i != front { DOT } else { 0.0 });
-        part.name.setFrame(rect(pad, 5.0, w - pad * 2.0 - beside, 16.0));
+        part.name.setFrame(rect(pad, views::middle(&part.name, high), w - pad * 2.0 - beside, 16.0));
         let color = if i == front { t.text } else { t.text2 };
         views::recolor(&part.name, color);
         if let Some((img, dot)) = &part.icon {
@@ -243,6 +244,19 @@ pub fn land(b: &Browser) {
 
 pub fn is_naming(b: &Browser) -> bool {
     b.ui.switcher.whose.get().is_some() && !b.ui.switcher.naming.isHidden()
+}
+
+/// Where the middle of that one is in the window, from its top left; and whether the light under
+/// the pointer is just as big as what it's under (for the smoke test).
+pub fn spot(b: &Browser, i: usize) -> Option<(f64, f64)> {
+    let parts = b.ui.switcher.parts.borrow();
+    let r = parts.get(i).map(|p| p.hit.convertRect_toView(p.hit.bounds(), Some(&b.ui.root)))?;
+    Some((r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0))
+}
+
+pub fn is_lit_right(b: &Browser, i: usize) -> bool {
+    let s = &b.ui.switcher;
+    s.parts.borrow().get(i).is_some_and(|p| s.pool.is_lit(&p.hit))
 }
 
 /// Opens the menu of the first one (for the smoke test).

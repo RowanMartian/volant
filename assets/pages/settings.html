@@ -6,13 +6,37 @@
 <title>Settings</title>
 <link rel="stylesheet" href="volant://app/style.css">
 <style>
-body{padding:56px 24px 64px}
-.wrap{width:min(620px,100%);margin:0 auto}
-.top{display:flex;align-items:center;gap:14px;margin-bottom:20px}
-.top .logo{width:48px;height:48px}
-h1{font-size:24px;font-weight:700;letter-spacing:-.02em}
+body{padding:52px 28px 72px}
+.wrap{display:grid;grid-template-columns:172px minmax(0,600px);gap:0 36px;justify-content:center;align-items:start}
+.top{display:flex;align-items:center;gap:10px;margin:0 0 18px 6px}
+.top .logo{width:34px;height:34px}
+h1{font-size:20px;font-weight:700;letter-spacing:-.02em}
+/* The parts of it are one under another beside what's in them, or in a row over that where there's less room. */
+.beside{position:sticky;top:52px;min-width:0}
+.beside .tabs{--plate:var(--fill);--over:var(--fill-soft);flex-direction:column;width:auto;background:none;padding:0;gap:2px;margin:0;overflow:visible}
+.beside .tabs button{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;border-radius:9px;font-weight:500;font-size:13px;text-align:left}
+.beside .tabs button.on{font-weight:600}
+.beside .tabs svg:not(.water){display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;transition:transform .38s cubic-bezier(.2,2.4,.4,1)}
+.beside .tabs button.on .i{color:var(--accent)}
+.beside .tabs button:hover svg:not(.water){transform:scale(1.12)}
+.pane > header{margin:3px 0 20px 14px}
+.pane > header b{display:block;font-size:20px;font-weight:700;letter-spacing:-.02em}
+.pane > header small{display:block;color:var(--text2);font-size:13px;margin-top:3px}
+@media (max-width:719px){
+  .wrap{display:block;width:min(600px,100%);margin:0 auto}
+  .beside{position:static}
+  .top{margin:0 0 16px}
+  .beside .tabs{--plate:var(--bg);--over:var(--fill-hover);flex-direction:row;width:fit-content;background:var(--fill);padding:2px;gap:1px;margin:0 0 22px;overflow:auto hidden}
+  .beside .tabs button{height:28px;padding:0 clamp(5px,1.35vw,10px);border-radius:8px}
+  .beside .tabs .i{display:none}
+  .pane > header{display:none}
+}
+@media (max-width:719px) and (prefers-color-scheme:dark){.beside .tabs{--plate:#55555a}}
 h2{font-size:12px;font-weight:600;color:var(--text3);margin:26px 0 8px 14px}
-h2:first-child{margin-top:0}
+header + h2,h2:first-child{margin-top:0}
+h2 + .says{margin:-5px 0 9px 14px}
+.says{color:var(--text2);font-size:12px}
+.group + .says{margin:8px 14px 0}
 .group{background:var(--fill-soft);border-radius:var(--r-lg);padding:4px}
 .row{display:flex;align-items:center;gap:16px;padding:12px 14px;min-height:54px;border-radius:var(--r-md)}
 .row + .row{margin-top:2px}
@@ -30,6 +54,16 @@ h2:first-child{margin-top:0}
 .about .logo{width:48px;height:48px}
 .about .tx{flex:1}
 .about b{font-size:15px;font-weight:650}
+/* What has a button in the window: each of these is on or off. */
+.haves{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.have{display:grid;justify-items:center;gap:2px;padding:15px 8px 13px;border-radius:14px;color:var(--text2);transition:background .22s,color .22s,transform .38s cubic-bezier(.2,2.4,.4,1)}
+.have:hover{background:var(--fill)}
+.have:active{transform:scale(.965);transition-duration:.22s,.22s,.07s}
+.have svg{display:block;width:22px;height:22px;margin-bottom:6px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .42s cubic-bezier(.3,2,.5,1)}
+.have b{font-size:13px;font-weight:600;color:var(--text)}
+.have small{font-size:12px}
+.have.on{background:var(--accent-soft)}
+.have.on svg{color:var(--accent);transform:scale(1.12)}
 .powered{font-size:11px;font-weight:600;color:var(--text3);margin-left:6px}
 .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:999px;font-weight:500;opacity:0;transition:opacity .2s,transform .42s cubic-bezier(.25,1.7,.45,1);pointer-events:none;margin-bottom:0}
 .toast:not(.on){transform:translate(-50%,14px) scale(.92)}
@@ -45,43 +79,52 @@ h2:first-child{margin-top:0}
 <script src="volant://app/looks.js"></script>
 
 <div class="wrap">
-  <div class="top"><div class="logo" id="logo"></div><h1>Settings</h1></div>
-
-  <div class="tabs" id="tabs"><button data-pane="general">General</button><button data-pane="speed">Speed</button><button data-pane="privacy">Privacy</button><button data-pane="private">Mail &amp; Vault</button><button data-pane="spaces">Spaces</button><button data-pane="about">About</button></div>
-
-  <section class="pane" data-part="general">
-  <div class="group">
-    <div class="row"><div class="tx"><b>Search engine</b><small>Used for anything that isn't an address</small></div>
-      <label class="select"><select class="field" id="engine"></select></label></div>
-    <div class="row"><div class="tx"><b>Bookmarks</b><small>⇧ ⌘ D bookmarks a page. Yours can come over from another browser, with your history.</small></div>
-      <a class="btn" href="volant://import">Import…</a><a class="btn" href="volant://bookmarks">Bookmarks…</a></div>
-    <div class="row"><div class="tx"><b>Appearance</b><small>Auto follows your Mac</small></div>
-      <div class="seg" data-key="appearance"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
-    <div class="row"><div class="tx"><b>Reopen tabs at launch</b><small>Pick up where you left off</small></div>
-      <label class="switch"><input type="checkbox" id="restore"><i></i></label></div>
+  <div class="beside">
+    <div class="top"><div class="logo" id="logo"></div><h1>Settings</h1></div>
+    <div class="tabs" id="tabs"><button data-pane="look" data-i="brush">Look</button><button data-pane="general" data-i="sliders">General</button><button data-pane="spaces" data-i="layers">Spaces</button><button data-pane="privacy" data-i="shield">Privacy</button><button data-pane="private" data-i="lock">Mail &amp; Vault</button><button data-pane="speed" data-i="bolt">Speed</button><button data-pane="about" data-i="info">About</button></div>
   </div>
+  <div>
+
+  <section class="pane" data-part="look">
+  <header><b>Look</b><small>Make Volant yours</small></header>
   <h2>TABS</h2>
-  <div class="group">
-    <div id="looks"></div>
-    <div class="row"><div class="tx"><small>⌥ ⌘ S changes it anywhere. ⌘ S hides them, for a page and nothing else.</small></div></div>
-  </div>
+  <div class="group"><div id="looks"></div></div>
+  <div class="says">⌥ ⌘ S switches at any time. ⌘ S hides them, for a page and nothing else.</div>
+  <h2>LIGHT OR DARK</h2>
+  <div class="group"><div id="shades"></div></div>
+  <h2>BUTTONS BESIDE SETTINGS</h2>
+  <div class="group haves" id="haves"></div>
+  <div class="says">Without a button, each is still at its address, such as volant://mail.</div>
   <h2>MOTION</h2>
   <div class="group">
-    <div class="row"><div class="tx"><b>Jet over the new tab page</b><small>It flies past now and then, every 15 to 60 seconds, each time another way</small></div>
+    <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, everything keeps still.</small></div>
+      <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
+    <div class="row"><div class="tx"><b>Jet over the new tab page</b><small>It flies past now and then, each time another way</small></div>
       <label class="switch"><input type="checkbox" id="jet"><i></i></label></div>
     <div class="row"><div class="tx"><b>Fly-by when you search</b><small>The jet streaks across while your results load</small></div>
       <label class="switch"><input type="checkbox" id="flyby"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Animate the window</b><small>Tabs, panels and buttons move into place. When your system is set to reduce motion, all of this keeps still.</small></div>
-      <label class="switch"><input type="checkbox" id="motion"><i></i></label></div>
   </div>
-  <h2>DEFAULT BROWSER</h2>
+  </section>
+
+  <section class="pane" data-part="general">
+  <header><b>General</b><small>How you search, and how Volant starts</small></header>
   <div class="group">
+    <div class="row"><div class="tx"><b>Search engine</b><small>Used for anything that isn't an address</small></div>
+      <label class="select"><select class="field" id="engine"></select></label></div>
+    <div class="row"><div class="tx"><b>Reopen tabs at launch</b><small>Pick up where you left off</small></div>
+      <label class="switch"><input type="checkbox" id="restore"><i></i></label></div>
     <div class="row"><div class="tx"><b id="def-title"></b><small>Links from other apps open in your default browser</small></div>
       <button class="btn primary" id="make-default">Make Default</button></div>
+  </div>
+  <h2>BOOKMARKS</h2>
+  <div class="group">
+    <div class="row"><div class="tx"><b>Your bookmarks</b><small>⇧ ⌘ D bookmarks a page</small></div><a class="btn" href="volant://bookmarks">Bookmarks…</a></div>
+    <div class="row"><div class="tx"><b>From another browser</b><small>Bring your bookmarks and history over</small></div><a class="btn" href="volant://import">Import…</a></div>
   </div>
   </section>
 
   <section class="pane" data-part="speed">
+  <header><b>Speed</b><small>Less memory, quicker pages</small></header>
   <div class="group">
     <div class="row"><div class="tx"><b>Sleep background tabs</b><small>Frees memory from tabs you haven't looked at in a while. They come back as you left them.</small></div>
       <label class="select" style="min-width:150px"><select class="field" id="suspend">
@@ -99,6 +142,7 @@ h2:first-child{margin-top:0}
   </section>
 
   <section class="pane" data-part="privacy">
+  <header><b>Privacy</b><small>What sites can do, and what's kept</small></header>
   <h2>ON WEBSITES</h2>
   <div class="group">
     <div class="row"><div class="tx"><b>Block ads and trackers <span class="powered">Powered by uBlock</span></b><div class="status" id="block-status"></div></div>
@@ -122,6 +166,7 @@ h2:first-child{margin-top:0}
   </section>
 
   <section class="pane" data-part="private">
+  <header><b>Mail &amp; Vault</b><small>Mail, Notes and the Vault, and the pass that locks them</small></header>
   <h2>PRIVATE FOLDER</h2>
   <div class="group">
     <div class="row"><div class="tx"><b>Pass</b><small id="pass-says">Mail, Notes and the Vault share a private folder on this Mac. With a pass, everything in it is encrypted.</small></div>
@@ -129,16 +174,14 @@ h2:first-child{margin-top:0}
     <div class="row" id="lock-row" hidden><div class="tx"><b>Lock again</b><small>When none of them has been used for a while</small></div>
       <label class="select" style="min-width:170px"><select class="field" id="lock_minutes"><option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="30">After 30 minutes</option><option value="60">After 1 hour</option><option value="0">When Volant closes</option></select></label></div>
   </div>
-  <h2>IN THE WINDOW</h2>
+  <h2>MAIL</h2>
   <div class="group">
-    <div class="row"><div class="tx"><b>Mail in the bar</b><small>Always at volant://mail</small></div><label class="switch"><input type="checkbox" id="bar_mail"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Notes in the bar</b><small>Always at volant://notes</small></div><label class="switch"><input type="checkbox" id="bar_notes"><i></i></label></div>
-    <div class="row"><div class="tx"><b>Vault in the bar</b><small>Always at volant://vault</small></div><label class="switch"><input type="checkbox" id="bar_vault"><i></i></label></div>
     <div class="row"><div class="tx"><b>Load pictures in mail</b><small>They tell the sender you’ve opened the message. Off, each message asks.</small></div><label class="switch"><input type="checkbox" id="mail_pictures"><i></i></label></div>
   </div>
   </section>
 
   <section class="pane" data-part="spaces">
+  <header><b>Spaces</b><small>Keep work and everything else apart</small></header>
   <div class="group">
     <div class="row"><div class="tx"><small>Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.</small></div></div>
     <div id="space-list"></div>
@@ -148,6 +191,7 @@ h2:first-child{margin-top:0}
   </section>
 
   <section class="pane" data-part="about">
+  <header><b>About</b><small>This version, and newer ones</small></header>
   <div class="group">
     <div class="about"><div class="logo" id="logo2"></div>
       <div class="tx"><b>Volant</b><div class="muted" id="version"></div></div>
@@ -156,6 +200,7 @@ h2:first-child{margin-top:0}
       <button class="btn" id="upd-btn"></button></div>
   </div>
   </section>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -176,7 +221,15 @@ function ago(ts) {
 
 $('#engine').innerHTML = (V.engines || []).map(([id, name]) => `<option value="${esc(id)}"${id === S.engine ? ' selected' : ''}>${esc(name)}</option>`).join('');
 $('#engine').onchange = (e) => { volant.send('set', 'engine=' + e.target.value); toast('Search engine changed'); };
-looks($('#looks'), S.top);
+const windows = shades($('#shades'), S.appearance || 'system', !!S.top);
+looks($('#looks'), S.top, windows);
+$$('#tabs button').forEach((b) => b.prepend(el(icon(b.dataset.i))));
+$('#haves').innerHTML = [['mail', 'Mail', 'mail'], ['notes', 'Notes', 'note'], ['vault', 'Vault', 'vault']].map(([k, name, i]) => `<button class="have" data-k="bar_${k}">${svg(i)}<b>${name}</b><small></small></button>`).join('');
+const have = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); $('small', b).textContent = on ? 'Shown' : 'Hidden'; };
+for (const b of $$('.have')) {
+  have(b, S[b.dataset.k] !== false);
+  b.onclick = () => { const on = !b.classList.contains('on'); have(b, on); volant.send('set', b.dataset.k + '=' + (on ? 1 : 0)); };
+}
 $('#restore').checked = S.restore_session !== false;
 $('#canard').checked = S.canard !== false;
 $('#canard').onchange = (e) => volant.send('set', 'canard=' + (e.target.checked ? 1 : 0));
@@ -184,7 +237,7 @@ $('#restore').onchange = (e) => volant.send('set', 'restore_session=' + (e.targe
 $('#suspend').value = String(S.suspend_minutes ?? 20);
 $('#suspend').onchange = (e) => volant.send('set', 'suspend_minutes=' + e.target.value);
 
-for (const id of ['passwords', 'embeds', 'clean_links', 'jet', 'flyby', 'motion', 'bar_mail', 'bar_notes', 'bar_vault']) {
+for (const id of ['passwords', 'embeds', 'clean_links', 'jet', 'flyby', 'motion']) {
   $('#' + id).checked = S[id] !== false;
   $('#' + id).onchange = (e) => volant.send('set', id + '=' + (e.target.checked ? 1 : 0));
 }
@@ -192,7 +245,7 @@ $('#mail_pictures').checked = !!S.mail_pictures;
 $('#mail_pictures').onchange = (e) => volant.send('set', 'mail_pictures=' + (e.target.checked ? 1 : 0));
 $('#lock_minutes').value = String(S.lock_minutes ?? 10);
 $('#lock_minutes').onchange = (e) => volant.send('set', 'lock_minutes=' + e.target.value);
-window.volantBar = (m, n, v) => { $('#bar_mail').checked = m; $('#bar_notes').checked = n; $('#bar_vault').checked = v; };
+window.volantBar = (...on) => $$('.have').forEach((b, i) => have(b, on[i]));
 /* The private folder's pass: what's said of it, and what can be done. */
 window.volantLocker = (s) => {
   $('#pass-says').textContent = s.converting ? 'One moment: everything is being changed over' : s.locked ? 'Locked. Unlock it to change the pass.'
@@ -232,15 +285,6 @@ $('#ublock').onchange = (e) => {
   volant.send('set', 'ublock=' + (e.target.checked ? 1 : 0));
   blockStatus({ on: e.target.checked, status: e.target.checked ? 'Starting…' : '' });
 };
-$$('.seg').forEach((seg) => {
-  const key = seg.dataset.key;
-  const set = (v) => $$('button', seg).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
-  set(S[key] || 'system');
-  $$('button', seg).forEach((b) => b.onclick = () => {
-    set(b.dataset.v);
-    volant.send('set', key + '=' + b.dataset.v);
-  });
-});
 blockStatus();
 
 let spaces = V.spaces;
