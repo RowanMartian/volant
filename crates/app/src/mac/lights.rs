@@ -6,8 +6,8 @@
 //! in the corner. There's no telling when it will, so Volant doesn't guess: it
 //! watches the buttons themselves, and puts them back as they're moved. macOS
 //! doesn't say so every time (the green one can move without a word), so it
-//! also looks each time the app has done what it had to and is about to draw.
-//! That's a few comparisons, and none at all while nothing happens.
+//! also looks each time the app has done what it had to and is about to draw,
+//! or to go on to the next thing: newer ones draw in between. That's a few comparisons, and none at all while nothing happens.
 
 use super::delegate::Delegate;
 use super::rect;
@@ -51,7 +51,7 @@ pub fn hold(window: &NSWindow, delegate: &Delegate) {
     HELD.with(|h| *h.borrow_mut() = Some(Held { window: window.retain(), delegate: delegate.retain(), watched: Vec::new() }));
     place();
     let look = block2::RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| moved());
-    let when = CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit;
+    let when = CFRunLoopActivity::Entry | CFRunLoopActivity::BeforeTimers | CFRunLoopActivity::BeforeSources | CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit;
     let observer = unsafe { CFRunLoopObserver::with_handler(None, when.0, true, BEFORE_DRAWING, Some(&look)) };
     if let Some(main) = CFRunLoop::main() {
         main.add_observer(observer.as_deref(), unsafe { kCFRunLoopCommonModes });

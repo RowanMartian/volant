@@ -621,6 +621,8 @@ pub fn update_chrome(b: &Browser) {
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     if b.window.title().to_string() != title {
         b.window.setTitle(&ns(&title));
+        // (That moves the window's buttons, the green one last and without a word.)
+        super::lights::moved();
     }
 }
 
