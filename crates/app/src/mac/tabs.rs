@@ -52,6 +52,9 @@ pub struct Strip {
     held: Cell<Option<(TabId, f64)>>,
     /// How far they're to be scrolled once they've got there, in the other layout.
     then: Cell<Option<f64>>,
+    /// Which time they close up, and whether they have.
+    closing: Cell<u32>,
+    closed_up: Cell<bool>,
     /// Where they begin and how wide the window was, when they were last put along the top.
     room: Cell<(f64, f64)>,
     /// Where the first of them would be in the list: while they fly, that's the whole window.
@@ -71,12 +74,37 @@ fn places(b: &Browser) -> (NSRect, Vec<Slot>, f64) {
         let long = strip::length(&slots);
         return (rect(0.0, LIST_TOP, SIDEBAR_W, size.height - LIST_TOP - FOOTER_H - says), slots, long);
     }
-    let x = switcher::end(b) + 10.0;
-    let end = size.width - 12.0 - if b.tabs.is_private() { CLOSE_ALL + 8.0 } else { 0.0 };
-    let room = (end - HANDLE - bar::PLUS - 4.0 - x).max(strip::NARROWEST);
+    let (x, room) = top_room(b);
     let slots = strip::beside(&pinned, room, b.ui.strip.most.get());
     let long = strip::length(&slots);
     (rect(x, LEVEL, long.min(room), ROW_H), slots, long)
+}
+
+/// Where the tabs begin along the top, and the most room there is for them.
+fn top_room(b: &Browser) -> (f64, f64) {
+    let x = switcher::end(b) + 10.0;
+    let end = b.ui.root.frame().size.width - 12.0 - if b.tabs.is_private() { CLOSE_ALL + 8.0 } else { 0.0 };
+    (x, (end - HANDLE - bar::PLUS - 4.0 - x).max(strip::NARROWEST))
+}
+
+/// How wide the list is along the top. While they close up it stays as wide as
+/// it was, or it would cut off the last ones on their way.
+fn list_room(b: &Browser, wide: f64) -> f64 {
+    let (s, was, (x, most)) = (&b.ui.strip, b.ui.scroll.frame(), top_room(b));
+    let held = was.size.width.min(most);
+    if s.closed_up.take() || !anim::on() || !b.window.isVisible() || was.origin.x != x || was.origin.y != LEVEL || held < wide + 0.5 {
+        return wide;
+    }
+    let turn = s.closing.get() + 1;
+    s.closing.set(turn);
+    super::after(0.45, move || super::with(move |b| {
+        let s = &b.ui.strip;
+        if s.closing.get() == turn && b.settings.top && !bar::flies(b) && s.held.get().is_none() {
+            s.closed_up.set(true);
+            layout_rows(b);
+        }
+    }));
+    held
 }
 
 /// How far the tabs are scrolled.
@@ -114,8 +142,9 @@ pub fn layout_rows(b: &Browser) {
         if top { (o.x - then, o.y) } else { (o.x, o.y - then) }
     } else {
         ui.scroll.setHasVerticalScroller(!top);
-        ui.scroll.setFrame(frame);
-        ui.list.setFrame(if top { rect(0.0, 0.0, long.max(frame.size.width), ROW_H) } else { rect(0.0, 0.0, SIDEBAR_W, long.max(frame.size.height)) });
+        let wide = if top { list_room(b, frame.size.width) } else { frame.size.width };
+        ui.scroll.setFrame(rect(frame.origin.x, frame.origin.y, wide, frame.size.height));
+        ui.list.setFrame(if top { rect(0.0, 0.0, long.max(wide), ROW_H) } else { rect(0.0, 0.0, SIDEBAR_W, long.max(frame.size.height)) });
         match s.then.take() {
             Some(at) => scroll_to(b, at),
             // In another room the one in front still shows.

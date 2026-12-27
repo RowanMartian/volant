@@ -245,8 +245,13 @@ pub fn steps() -> Vec<Step> {
             hand(at, Hand::Down);
             hand(at, Hand::Up);
         })));
+        all.push((0.1, Box::new(|b, t| {
+            let (last, s) = (b.ui.rows.last().map(|r| anim::seen(&r.hit, &b.ui.root)), b.ui.scroll.frame());
+            let (end, room) = (last.map_or(0.0, |r| r.origin.x + r.size.width), s.origin.x + s.size.width);
+            t.check(&format!("the last one isn't cut off as it moves up ({end:.0} of {room:.0})"), end <= room + 0.5);
+        })));
         let w = wide.clone();
-        all.push((0.35, Box::new(move |b, t| {
+        all.push((0.25, Box::new(move |b, t| {
             let (rows, w) = (tabs_in_window(b), *w.lock().unwrap());
             t.check(&format!("closed: {} left, as wide as they were ({:.0})", rows.len(), rows[1].1.size.width), near(rows[1].1.size.width, w) && rows.len() == 7 - i);
         })));
