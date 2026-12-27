@@ -1,25 +1,43 @@
 //! Settings.
 
+use super::looks::{Haves, Looks, Shades};
 use super::{ago, blocker_status, sheet, thousands, News, Page, Panes};
+use crate::os::board::Board;
 use crate::os::ffi::*;
-use crate::os::gtk::{self, action_row, add, add_rows, choice_row, confirm, group, icon, set_subtitle, show, switch_row, tag, toast, word_button, CENTER};
+use crate::os::gtk::{self, action_row, add, add_rows, choice_row, class, confirm, group, icon, set_subtitle, show, switch_row, tag, toast, word_button, words, CENTER};
 use crate::os::{actions, help, later, system, with, Browser};
 use crate::shared::pages::handle;
-use crate::shared::places::{self, PLACES};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 use std::rc::Rc;
 use volant_core::search::ENGINES;
 use volant_core::store::AUTO;
+use volant_core::water::Place;
 
-/// The parts of it: what comes after # in the address, and what they're called.
-const PARTS: [(&str, &str); 6] = [("general", "General"), ("speed", "Speed"), ("privacy", "Privacy"), ("private", "Mail & Vault"), ("spaces", "Spaces"), ("about", "About")];
+/// A part of it: what comes after # in the address, what it's called, its icon, and what it's about.
+struct Part(&'static str, &'static str, &'static str, &'static str);
+
+const PARTS: [Part; 7] = [
+    Part("look", "Look", "applications-graphics", "Make Volant yours"),
+    Part("general", "General", "preferences-system", "How you search, and how Volant starts"),
+    Part("spaces", "Spaces", "focus-windows", "Keep work and everything else apart"),
+    Part("privacy", "Privacy", "security-high", "What sites can do, and what’s kept"),
+    Part("private", "Mail & Vault", "system-lock-screen", "Mail, Notes and the Vault, and the pass that locks them"),
+    Part("speed", "Speed", "power-profile-performance", "Less memory, quicker pages"),
+    Part("about", "About", "help-about", "This version, and newer ones"),
+];
+
+/// How wide what's beside the parts is with the gap after it, how wide they are at most,
+/// and the least room for both.
+const BESIDE: f64 = 232.0;
+const WIDE: f64 = 640.0;
+const LEAST: f64 = 680.0;
 
 const LINKS: &str = "https://github.com/RowanMartian/volant";
 
 struct Settings {
     root: P,
-    panes: Panes,
+    panes: Rc<Panes>,
     memory: P,
     blocking: P,
     history: P,
@@ -31,8 +49,9 @@ struct Settings {
     pass: P,
     pass_words: [P; 4],
     lock_after: P,
-    bar: [P; 3],
-    looks: super::looks::Looks,
+    haves: Haves,
+    looks: Looks,
+    shades: Shades,
     default: P,
     make_default: P,
     /// Rows are being set to what's so, not by the person.
@@ -61,12 +80,12 @@ impl Page for Rc<Settings> {
                 self.setting.set(false);
             }
             News::Locker(_) => self.show_pass(b),
-            News::Tabs => self.looks.tell(b),
-            News::Bar => {
-                for (r, on) in self.bar.into_iter().zip(places::shown(b)) {
-                    gtk::set_switch(r, on);
-                }
+            News::Tabs => {
+                self.looks.tell(b);
+                self.shades.tell(b);
             }
+            News::Look => self.shades.tell(b),
+            News::Bar => self.haves.tell(b),
             News::Spaces => {
                 let me = Rc::downgrade(self);
                 later(move || with(move |b| if let Some(me) = me.upgrade() { me.show_spaces(b) }));
@@ -164,9 +183,45 @@ fn pick(title: &str, sub: &str, key: &'static str, all: &[(&str, &str)], now: St
     choice_row(title, sub, &words, at, move |b, i| if let Some(v) = values.get(i) { handle(b, None, "set", &format!("{key}={v}")) })
 }
 
+/// Puts what there is to choose from beside what's in it, both in the middle; or in a
+/// row over it, where there isn't the room.
+fn frame(scroll: P, beside: P, title: P, panes: Rc<Panes>, heads: Vec<P>) -> P {
+    let side = gtk::column(18);
+    let name = words("Settings", "title-2");
+    unsafe {
+        gtk_widget_set_margin_start(name, 12);
+        gtk_widget_set_margin_top(side, 48);
+    }
+    add(side, &[name, beside]);
+    let board = Board::new();
+    board.add(scroll);
+    board.add(side);
+    board.ask(340.0, 200.0);
+    let (was, clamp) = (Cell::new(None), unsafe { gtk_scrolled_window_get_child(scroll) });
+    board.plan(move |b, w, h| {
+        let both = w >= LEAST;
+        b.put(scroll, Place::new(0.0, 0.0, w, h));
+        let left = ((w - BESIDE - WIDE) / 2.0).max(0.0);
+        b.put(side, Place::new(left + 18.0, 0.0, BESIDE - 28.0, h));
+        if was.replace(Some(both)) != Some(both) {
+            let (panes, heads) = (panes.clone(), heads.clone());
+            // (Not while places are given out.)
+            later(move || unsafe {
+                show(side, both);
+                [title, panes.bar].into_iter().for_each(|w| show(w, !both));
+                heads.iter().for_each(|w| show(*w, both));
+                gtk_widget_set_margin_start(clamp, if both { BESIDE as c_int } else { 0 });
+                panes.slide(!both);
+            });
+        }
+    });
+    class(board.root, "page");
+    board.root
+}
+
 pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let s = b.settings.clone();
-    let page = sheet("Settings", 640);
+    let page = sheet("", WIDE as c_int);
 
     let general = group("");
     let engines: Vec<(&str, &str)> = ENGINES.iter().map(|e| (e.id, e.name)).collect();
@@ -181,18 +236,29 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     tag(memory, "Memory Limit", "Canard");
     add_rows(general, &[
         pick("Search Engine", "Used for anything that isn’t an address", "engine", &engines, volant_core::search::engine(&s.engine).id.into()),
-        action_row("Bookmarks", "Ctrl+Shift+D bookmarks a page", &[go_to("Bookmarks…", "volant://bookmarks")]),
-        action_row("Import from Another Browser", "Your bookmarks and history", &[go_to("Import…", "volant://import")]),
-        pick("Appearance", "Auto follows the desktop", "appearance", &[("system", "Auto"), ("light", "Light"), ("dark", "Dark")], s.appearance.as_str().into()),
         toggle("Reopen Tabs at Launch", "Pick up where you left off", "restore_session", s.restore_session),
     ]);
+    let bookmarks = group("Bookmarks");
+    add_rows(bookmarks, &[
+        action_row("Your Bookmarks", "Ctrl+Shift+D bookmarks a page", &[go_to("Bookmarks…", "volant://bookmarks")]),
+        action_row("From Another Browser", "Bring your bookmarks and history over", &[go_to("Import…", "volant://import")]),
+    ]);
 
-    let tabs = group("Tabs");
-    let looks = super::looks::Looks::new(b);
-    unsafe {
-        adw_preferences_group_set_description(tabs, c"Ctrl+Alt+S changes it anywhere. Ctrl+S hides them, for a page and nothing else.".as_ptr());
-        adw_preferences_group_add(tabs, looks.root);
-    }
+    let (looks, shades, haves) = (Looks::new(b), Shades::new(b), Haves::new(b));
+    let look = [
+        ("Tabs", looks.root, "Ctrl+Alt+S switches at any time. Ctrl+S hides them, for a page and nothing else."),
+        ("Light or Dark", shades.root, ""),
+        ("Buttons Beside Settings", haves.root, "Without a button, each is still at its address, such as volant://mail."),
+    ].map(|(name, w, says)| {
+        let g = group(name);
+        unsafe { adw_preferences_group_add(g, w) };
+        if !says.is_empty() {
+            let l = words(says, "caption dim-label");
+            unsafe { gtk_widget_set_margin_top(l, 8) };
+            unsafe { adw_preferences_group_add(g, l) };
+        }
+        g
+    });
 
     let speed = group("");
     add_rows(speed, &[
@@ -211,9 +277,9 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let motion = group("Motion");
     unsafe { adw_preferences_group_set_description(motion, c"When the desktop is set to reduce animation, all of it keeps still.".as_ptr()) };
     add_rows(motion, &[
-        toggle("Jet Over the New Tab Page", "It flies past now and then, every 15 to 60 seconds, each time another way", "jet", s.jet),
-        toggle("Fly-By When You Search", "The jet streaks across while your results load", "flyby", s.flyby),
         toggle("Animate the Window", "Tabs, panels and buttons move into place", "motion", s.motion),
+        toggle("Jet Over the New Tab Page", "It flies past now and then, each time another way", "jet", s.jet),
+        toggle("Fly-By When You Search", "The jet streaks across while your results load", "flyby", s.flyby),
     ]);
 
     let privacy = group("On Websites");
@@ -263,14 +329,9 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     let unlock = word_button("Unlock…", "", |b| actions::navigate(b, "volant://vault"));
     let pass = action_row("Pass", "", &[set_pass, change_pass, clear_pass, unlock]);
     let lock_after = pick("Lock Again", "When none of them has been used for a while", "lock_minutes", &[("5", "After 5 minutes"), ("10", "After 10 minutes"), ("30", "After 30 minutes"), ("60", "After 1 hour"), ("0", "When Volant closes")], s.lock_minutes.to_string());
-    let bar = [("Mail in the Bar", "bar_mail", s.bar_mail), ("Notes in the Bar", "bar_notes", s.bar_notes), ("Vault in the Bar", "bar_vault", s.bar_vault)].map(|(words, key, on)| {
-        let i = ["bar_mail", "bar_notes", "bar_vault"].iter().position(|k| *k == key).unwrap_or(0);
-        toggle(words, &format!("Always at {}", PLACES[i].url), key, on)
-    });
     add_rows(private, &[pass, lock_after]);
-    let around = group("In the Window");
-    add_rows(around, &bar);
-    add_rows(around, &[toggle("Load Pictures in Mail", "They tell the sender you’ve opened the message. Off, each message asks.", "mail_pictures", s.mail_pictures)]);
+    let mail = group("Mail");
+    add_rows(mail, &[toggle("Load Pictures in Mail", "They tell the sender you’ve opened the message. Off, each message asks.", "mail_pictures", s.mail_pictures)]);
 
     let spaces = group("");
     unsafe { adw_preferences_group_set_description(spaces, c"Each space has its own tabs, sign-ins and site data, so you can be signed in to a site twice. History and favourites are shared.".as_ptr()) };
@@ -286,10 +347,9 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     });
     add_rows(spaces, &[new_space]);
 
-    let system = group("Default Browser");
     let make_default = word_button("Make Default", "suggested-action", |b| handle(b, None, "makeDefault", ""));
     let default = action_row("", "Links from other apps open in your default browser", &[make_default]);
-    add_rows(system, &[default]);
+    add_rows(general, &[default]);
 
     let about = group("");
     let version = format!("Version {}{}", crate::VERSION, crate::COMMIT.map(|c| format!(" ({})", &c[..c.len().min(7)])).unwrap_or_default());
@@ -307,12 +367,19 @@ pub fn make(b: &mut Browser) -> Rc<dyn Page> {
     }
     add_rows(about, &[volant, action_row("Keyboard Shortcuts", "Everything the keyboard can do", &[word_button("View", "", help::shortcuts)]), action_row("Source Code", "Free and open, under the MIT licence", &[source]), action_row("Updates", updates, &[])]);
 
-    let panes = Panes::new(&PARTS.map(|p| p.1));
-    add(page.column, &[panes.bar, panes.stack]);
-    for (part, groups) in panes.parts.iter().zip([vec![general, tabs, motion, system], vec![speed], vec![privacy, kept], vec![private, around], vec![spaces], vec![about]]) {
-        add(*part, &groups);
-    }
-    let settings = Rc::new(Settings { root: page.root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), looks, pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, bar, default, make_default, setting: Cell::new(false) });
+    let (panes, beside) = Panes::beside(&[0, 1, 2, 3, 4, 5, 6].map(|i| (PARTS[i].1, PARTS[i].2)));
+    let title = words("Settings", "title-1");
+    add(page.column, &[title, panes.bar, panes.stack]);
+    let [tabs, shade, buttons] = look;
+    let heads: Vec<P> = PARTS.iter().zip(&panes.parts).zip([vec![tabs, shade, buttons, motion], vec![general, bookmarks], vec![spaces], vec![privacy, kept], vec![private, mail], vec![speed], vec![about]]).map(|((part, col), groups)| {
+        let head = gtk::column(2);
+        add(head, &[words(part.1, "title-2"), words(part.3, "dim-label")]);
+        add(*col, &[head]);
+        add(*col, &groups);
+        head
+    }).collect();
+    let root = frame(page.root, beside, title, panes.clone(), heads);
+    let settings = Rc::new(Settings { root, panes, memory, blocking, history, spaces, space_rows: RefCell::default(), new_space: Obj::keep(new_space), looks, shades, haves, pass, pass_words: [set_pass, change_pass, clear_pass, unlock], lock_after, default, make_default, setting: Cell::new(false) });
     *me.borrow_mut() = Some(settings.clone());
     settings.show_spaces(b);
     crate::shared::locker::enter(b);

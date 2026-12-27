@@ -410,9 +410,24 @@ popover.fluid .back label { font-weight: bold; }
 .lively popover.fluid button.line:active, .lively popover.fluid button.tile-of:active { transform: scale(.97); }
 .lively popover.fluid button.line, .lively popover.fluid button.tile-of { transition: transform 260ms cubic-bezier(.2, 2, .4, 1); }
 .lively .sheet, .lively .listhead, .lively .things { animation: arrive 260ms ease-out backwards; }
-.volant .looks { margin: 4px 0; }
-.volant button.look { padding: 8px; border-radius: 14px; background: none; font-weight: normal; }
+.volant .looks { background-color: alpha(currentColor, .05); border-radius: 15px; padding: 3px; }
+.volant button.look { padding: 11px 6px 12px; border-radius: 12px; background: none; font-weight: normal; }
+.volant button.have:hover { background-color: alpha(currentColor, .06); }
+.volant button.have.on { background-color: alpha(@accent_bg_color, .22); }
+.volant button.have image { opacity: .55; }
+.volant button.have.on image { opacity: 1; color: @accent_color; transform: scale(1.12); }
 .volant .small-window { background-color: mix(@sidebar_bg_color, currentColor, .06); border-radius: 9px; }
+.volant .small-window.light { background-color: #dededf; color: #2e2e33; }
+.volant .small-window.light .leaf { background-color: #ffffff; }
+.volant .small-window.dark { background-color: #47474c; color: #ffffff; }
+.volant .small-window.dark .leaf { background-color: #1d1d20; }
+.volant .small-window.first-half { border-radius: 9px 0 0 9px; }
+.volant .small-window.second-half { border-radius: 0 9px 9px 0; }
+.volant .beside button { min-height: 36px; padding: 0 12px; border-radius: 9px; background: none; font-weight: normal; }
+.volant .beside button label, .volant .beside button image { opacity: .75; }
+.volant .beside button:hover label, .volant .beside button:hover image, .volant .beside button.on label, .volant .beside button.on image { opacity: 1; }
+.volant .beside button.on label { font-weight: bold; }
+.volant .beside button.on image { color: @accent_color; }
 .volant .small-window .leaf { background-color: @view_bg_color; border-radius: 5px; }
 .volant .small-window .bit { background-color: alpha(currentColor, .22); border-radius: 4px; }
 .volant .small-window .bit.lit { background-color: @accent_bg_color; }

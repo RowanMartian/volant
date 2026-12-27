@@ -23,6 +23,7 @@ use super::{theme, ui, water, web, Browser};
 pub use crate::shared::pages::News;
 pub use private::{is_dark, is_player};
 use crate::shared::pages::{asset, real_page, stand_in};
+use std::cell::RefCell;
 use std::ffi::c_int;
 use std::rc::Rc;
 use volant_core::tabs::TabId;
@@ -57,6 +58,8 @@ pub trait Page {
 /// A page that's open in a tab.
 pub struct Open {
     pub name: &'static str,
+    /// The address it was brought to last.
+    at: RefCell<String>,
     page: Rc<dyn Page>,
 }
 
@@ -161,7 +164,13 @@ pub fn open(b: &mut Browser, id: TabId) {
     let Some(w) = b.webs.get(&id) else { return };
     let url = web::uri(w);
     let Some((name, _)) = page_at(&url).filter(|p| p.0 != "error" || w.failed.is_some()) else { return };
-    if w.page.as_ref().is_some_and(|p| p.name == name) {
+    if let Some(p) = w.page.as_ref().filter(|p| p.name == name) {
+        // Another part of the same one.
+        if p.at.replace(url.clone()) != url {
+            if let Some((_, place)) = url.split_once('#') {
+                p.go(place);
+            }
+        }
         return;
     }
     close(b, id);
@@ -171,7 +180,7 @@ pub fn open(b: &mut Browser, id: TabId) {
     if let Some((_, place)) = url.split_once('#') {
         page.go(place);
     }
-    b.webs.get_mut(&id).expect("checked").page = Some(Open { name, page });
+    b.webs.get_mut(&id).expect("checked").page = Some(Open { name, at: RefCell::new(url), page });
     if b.tabs.active == Some(id) {
         ui::bring(b);
     }
@@ -279,10 +288,47 @@ pub struct Panes {
     /// What each part goes in.
     pub parts: Vec<P>,
     choice: Rc<water::Choice>,
+    /// The same to choose from, one under another, for beside them.
+    beside: Vec<P>,
 }
 
 impl Panes {
     pub fn new(names: &[&str]) -> Self {
+        Self::made(names, Vec::new())
+    }
+
+    /// With the same to choose from in a column too, each with an icon. It's what's second.
+    pub fn beside(names: &[(&str, &str)]) -> (Rc<Self>, P) {
+        let pool = water::marked_column(2, water::Ink::Soft(0.1), 9.0);
+        class(pool.root, "beside");
+        let all: Vec<P> = names.iter().map(|(name, picture)| {
+            let line = super::gtk::row(11);
+            add(line, &[super::gtk::icon(picture, 16), super::gtk::label(name)]);
+            let w = super::gtk::button(line, "");
+            class(w, "flat");
+            w
+        }).collect();
+        add(pool.root, &all);
+        water::follow(&pool, &all);
+        let me = Rc::new(Self::made(&names.iter().map(|n| n.0).collect::<Vec<_>>(), all));
+        for (i, w) in me.beside.iter().enumerate() {
+            let me = Rc::downgrade(&me);
+            super::gtk::when_clicked(*w, move |_| if let Some(me) = me.upgrade() { me.show(i) });
+        }
+        me.show(0);
+        (me, pool.root)
+    }
+
+    fn bring(stack: P, parts: &[P], beside: &[P], i: usize) {
+        for (n, w) in beside.iter().enumerate() {
+            super::gtk::set_class(*w, "on", n == i);
+        }
+        if let Some(col) = parts.get(i) {
+            unsafe { gtk_stack_set_visible_child(stack, *col) };
+        }
+    }
+
+    fn made(names: &[&str], side: Vec<P>) -> Self {
         unsafe {
             let stack = gtk_stack_new();
             // Only as big as the one that shows.
@@ -297,22 +343,25 @@ impl Panes {
                 gtk_stack_add_child(stack, col);
                 col
             }).collect();
-            let all = parts.clone();
-            let choice = water::Choice::new(names, 0, move |_, i| if let Some(col) = all.get(i) { gtk_stack_set_visible_child(stack, *col) });
+            let (all, beside) = (parts.clone(), side.clone());
+            let choice = water::Choice::new(names, 0, move |_, i| Self::bring(stack, &all, &beside, i));
             let bar = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(bar, 3, 2);
             gtk_scrolled_window_set_propagate_natural_width(bar, 1);
             gtk_scrolled_window_set_child(bar, choice.root);
             gtk_widget_set_halign(bar, START);
-            Self { bar, stack, parts, choice }
+            Self { bar, stack, parts, choice, beside: side }
         }
+    }
+
+    /// What's chosen slides in from its side, or (chosen from beside it) comes up where the last one was.
+    pub fn slide(&self, on: bool) {
+        unsafe { gtk_stack_set_transition_type(self.stack, if on { 6 } else { 1 }) };
     }
 
     pub fn show(&self, i: usize) {
         self.choice.set(i);
-        if let Some(col) = self.parts.get(i) {
-            unsafe { gtk_stack_set_visible_child(self.stack, *col) };
-        }
+        Self::bring(self.stack, &self.parts, &self.beside, i);
     }
 }
 

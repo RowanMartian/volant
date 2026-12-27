@@ -157,6 +157,7 @@ extern "C" {
     pub fn gtk_stack_set_vhomogeneous(s: P, on: c_int);
     pub fn gtk_scrolled_window_new() -> P;
     pub fn gtk_scrolled_window_set_child(s: P, child: P);
+    pub fn gtk_scrolled_window_get_child(s: P) -> P;
     pub fn gtk_scrolled_window_set_policy(s: P, h: c_int, v: c_int);
     pub fn gtk_scrolled_window_set_min_content_height(s: P, h: c_int);
     pub fn gtk_scrolled_window_set_max_content_height(s: P, h: c_int);
