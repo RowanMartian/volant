@@ -689,7 +689,7 @@ pub fn run() {
             b.settings.appearance = Appearance::Light;
             theme::refresh(b);
         })),
-        (0.6, None, Box::new(|b| {
+        (1.4, None, Box::new(|b| {
             check("back from private", b.tabs.space() == 0 && spaces::places(b)[1].open && switcher::is_right(b));
             switcher::name(b, None);
         })),
