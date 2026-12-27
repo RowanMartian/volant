@@ -114,6 +114,12 @@ define_class!(
             false
         }
 
+        // (Up in the title bar the system asks this instead: what of it isn't for moving the window.)
+        #[unsafe(method(_opaqueRectForWindowMoveWhenInTitlebar))]
+        fn keeps_still(&self) -> NSRect {
+            self.bounds()
+        }
+
         #[unsafe(method_id(hitTest:))]
         fn hit_test(&self, p: NSPoint) -> Option<Retained<NSView>> {
             let r: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: p] };
@@ -132,6 +138,9 @@ define_class!(
             }
             if self.ivars().hoverable.get() && !matches!(k, Kind::Tab | Kind::Suggestion | Kind::Space) {
                 anim::press(self, anim::Press::Give);
+            }
+            if k == Kind::Tab {
+                stay(self.window());
             }
             actions::hit(k, d, Click::Primary);
             if k == Kind::Tab {
@@ -380,6 +389,16 @@ define_class!(
         }
     }
 );
+
+/// A tab is held: the window stays where it is till the button's up, wherever in it that happens.
+fn stay(window: Option<Retained<objc2_app_kit::NSWindow>>) {
+    let Some(w) = window else { return };
+    w.setMovable(false);
+    fn look(w: Retained<objc2_app_kit::NSWindow>) {
+        super::after(0.1, move || if NSEvent::pressedMouseButtons() & 1 == 0 { w.setMovable(true) } else { look(w) });
+    }
+    look(w);
+}
 
 define_class!(
     /// A list that scrolls. Having a say in it keeps AppKit from following fingers

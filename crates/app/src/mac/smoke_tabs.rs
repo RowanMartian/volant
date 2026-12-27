@@ -246,7 +246,7 @@ pub fn steps() -> Vec<Step> {
         let w = wide.clone();
         all.push((0.35, Box::new(move |b, t| {
             let (rows, w) = (tabs_in_window(b), *w.lock().unwrap());
-            t.check(&format!("closed: {} left, as wide as they were ({:.0})", rows.len(), rows[1].1.size.width), near(rows[1].1.size.width, w));
+            t.check(&format!("closed: {} left, as wide as they were ({:.0})", rows.len(), rows[1].1.size.width), near(rows[1].1.size.width, w) && rows.len() == 7 - i);
         })));
     }
     all.push((0.3, Box::new(|b, _| hand(on_screen(b, 700.0, 500.0), Hand::Over))));
@@ -270,19 +270,20 @@ pub fn steps() -> Vec<Step> {
     all.push((0.2, Box::new(|b, _| {
         actions::select_index(b, 8);
     })));
-    all.push((0.8, Box::new(|b, t| {
+    let from = Arc::new(Mutex::new(0.0f64));
+    let f = from.clone();
+    all.push((0.8, Box::new(move |b, t| {
         let (rows, s) = (tabs_in_window(b), b.ui.scroll.frame());
         let r = rows[rows.len() - 1].1;
         t.check(&format!("the last one is scrolled to ({:.0} to {:.0}, in {:.0} to {:.0})", r.origin.x, r.origin.x + r.size.width, s.origin.x, s.origin.x + s.size.width), r.origin.x >= s.origin.x - 0.5 && r.origin.x + r.size.width <= s.origin.x + s.size.width + 0.5);
         t.check("the tabs are cut off at the edge", b.ui.list.frame().size.width > s.size.width);
         (t.shot)("87-last");
-        t.say(&format!("scrolled to {:.0} before", b.ui.scroll.contentView().bounds().origin.x));
+        *f.lock().unwrap() = b.ui.scroll.contentView().bounds().origin.x;
         switcher::try_swipe(b, 0, 400);
     })));
-    all.push((0.1, Box::new(|b, t| t.say(&format!("and to {:.0} just after", b.ui.scroll.contentView().bounds().origin.x)))));
-    all.push((0.5, Box::new(|b, t| {
-        let (rows, s) = (tabs_in_window(b), b.ui.scroll.frame());
-        t.check(&format!("a scroll brings the first ones back ({:.0})", rows[0].1.origin.x - s.origin.x), rows[0].1.origin.x > s.origin.x - 320.0);
+    all.push((0.6, Box::new(move |b, t| {
+        let (was, now) = (*from.lock().unwrap(), b.ui.scroll.contentView().bounds().origin.x);
+        t.check(&format!("two fingers scroll them ({was:.0} to {now:.0})"), near(was - now, 400.0));
     })));
     all.extend(flight(false, "a good many, to the side"));
     all.push(right(0.2, "a good many at the side", "88-many-side"));
