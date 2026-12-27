@@ -24,6 +24,7 @@ pub enum Cmd {
     FindPrev,
     CopyUrl,
     ToggleSidebar,
+    TurnTabs,
     Reload,
     HardReload,
     Stop,
@@ -57,7 +58,7 @@ pub enum Cmd {
 
 const CMDS: &[Cmd] = &[
     Cmd::Settings, Cmd::MakeDefault, Cmd::NewTab, Cmd::OpenLocation, Cmd::ReopenTab, Cmd::CloseTab, Cmd::Print, Cmd::Find, Cmd::FindNext,
-    Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
+    Cmd::FindPrev, Cmd::CopyUrl, Cmd::ToggleSidebar, Cmd::TurnTabs, Cmd::Reload, Cmd::HardReload, Cmd::Stop, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset,
     Cmd::Back, Cmd::Forward, Cmd::Home, Cmd::History, Cmd::PinTab, Cmd::NextTab, Cmd::PrevTab, Cmd::Welcome, Cmd::Source, Cmd::Reader, Cmd::CheckUpdates, Cmd::PickElement, Cmd::BlockerSettings, Cmd::PrivateTab,
     Cmd::Bookmark, Cmd::Bookmarks, Cmd::Import, Cmd::NewSpace, Cmd::NextSpace, Cmd::PrevSpace, Cmd::Shortcuts, Cmd::About,
 ];
@@ -191,7 +192,9 @@ pub fn install(b: &Browser) {
         .done(&bar);
 
     Builder::new(b, "View")
-        .cmd("Toggle Sidebar", "s", CMD, Cmd::ToggleSidebar)
+        .cmd("Show or Hide the Tabs", "s", CMD, Cmd::ToggleSidebar)
+        .cmd("Tabs at the Side or Along the Top", "s", CMD | OPT, Cmd::TurnTabs)
+        .sep()
         .cmd("Show Reader", "r", CMD | SHIFT, Cmd::Reader)
         .cmd("Hide Part of the Page…", "b", CMD | OPT, Cmd::PickElement)
         .sep()
@@ -279,6 +282,7 @@ pub fn run(b: &mut Browser, tag: isize) {
             }
         }
         Cmd::ToggleSidebar => actions::toggle_sidebar(b),
+        Cmd::TurnTabs => super::ui::turn(b, !b.settings.top),
         Cmd::Reload => actions::reload(b, false),
         Cmd::HardReload => actions::reload(b, true),
         Cmd::Stop => actions::stop(b),

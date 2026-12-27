@@ -1,11 +1,15 @@
-//! The window: a sidebar of tabs on the left and the page in a rounded panel
-//! inset on the right. No toolbar, no borders, no shadows.
+//! The window: a sidebar of tabs on the left, or two rows along the top, and the
+//! page in a rounded panel inset beside it. No toolbar, no borders, no shadows.
 
 use super::delegate::Delegate;
 use super::theme::{self, Rgba};
 use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, IconButton, Kind, Scroller, Weight};
 use super::switcher::{self, Switcher};
 use super::water::{Paper, Pool};
+use super::bar::{self, Bar, TOP_H};
+pub use super::bar::turn;
+use super::tabs::{self, Row, Strip};
+pub use super::tabs::{is_tab_lit, point_at_tab, scroll_to_active, sync_tabs, tab_at, tabs_on_screen, update_row};
 use super::{anim, ns, rect, sheet, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -13,17 +17,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField, NSView,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField,
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSData, NSPoint, NSSize};
+use objc2_foundation::{NSData, NSSize};
 use objc2_quartz_core::CACurrentMediaTime;
 use crate::shared::palette::{tile, TILE_COLORS};
 use crate::shared::places::{self, PLACES};
-use crate::shared::{logins, spaces};
+use crate::shared::logins;
 use crate::shared::suggest::{self, tab_title};
 use volant_core::omnibox;
-use volant_core::tabs::{SpaceId, TabId};
+use volant_core::tabs::TabId;
 use volant_core::water::{Spring, PANEL};
 
 pub const SIDEBAR_W: f64 = 252.0;
@@ -34,15 +38,13 @@ pub const INSET: f64 = 8.0;
 /// the Show Sidebar button sits beside them at the height of the sidebar's
 /// own buttons (y 13–41), so nothing moves when the sidebar hides.
 const STRIP_H: f64 = 50.0;
-const ROW_H: f64 = 34.0;
-const ROW_GAP: f64 = 2.0;
 /// Below the switcher.
-const NEW_TAB: f64 = 130.0;
-const LIST_TOP: f64 = 168.0;
-const CLOSE_ALL: f64 = 66.0;
-const FOOTER_H: f64 = 46.0;
+pub const NEW_TAB: f64 = 130.0;
+pub const LIST_TOP: f64 = 168.0;
+pub const CLOSE_ALL: f64 = 66.0;
+pub const FOOTER_H: f64 = 46.0;
 /// From one of the holder's buttons to the next.
-const HOLDER_STEP: f64 = 30.0;
+pub const HOLDER_STEP: f64 = 30.0;
 /// The shield's glyph is drawn smaller than Reader's page glyph at the same
 /// point size, so it gets a point more to look the same size beside it.
 const SHIELD_PT: f64 = 13.0;
@@ -109,16 +111,6 @@ fn icon_for(b: &Browser, url: &str) -> Option<Retained<NSImage>> {
     b.icons.get(omnibox::host(url)).cloned()
 }
 
-pub struct Row {
-    pub id: TabId,
-    pub hit: Retained<Hit>,
-    pub icon: SiteIcon,
-    pub title: Retained<NSTextField>,
-    pub close: Retained<Hit>,
-    pub close_img: Retained<NSImageView>,
-    pub pin: Retained<NSImageView>,
-}
-
 pub struct Ui {
     pub root: Retained<Flipped>,
     pub sidebar: Retained<Flipped>,
@@ -138,25 +130,22 @@ pub struct Ui {
     pub new_tab_label: Retained<NSTextField>,
     /// Which space is in front, and the way to the others.
     pub switcher: Switcher,
-    /// The space the tabs that are listed belong to.
-    listed: Cell<SpaceId>,
-    /// The one the marked tab is in, and how far to the side its tabs came from.
-    marked: Cell<SpaceId>,
-    aside: Cell<f64>,
-    close_private: Retained<Hit>,
+    pub close_private: Retained<Hit>,
     close_private_label: Retained<NSTextField>,
     pub scroll: Retained<Scroller>,
     pub list: Retained<Flipped>,
     pub rows: Vec<Row>,
+    pub strip: Strip,
+    pub bar: Bar,
     pub settings: IconButton,
     pub toggle: IconButton,
     /// Mail, Notes and the Vault, in a holder of their own.
-    holder: Retained<Flipped>,
+    pub holder: Retained<Flipped>,
     pub places: [IconButton; 3],
     news: Retained<Flipped>,
     /// The water behind the buttons at the top, the ones in the address, the
     /// tabs, and Mail, Notes and the Vault.
-    pools: [Rc<Pool>; 4],
+    pub pools: [Rc<Pool>; 4],
     pub downloads: Retained<Hit>,
     pub downloads_label: Retained<NSTextField>,
     pub update: Retained<Hit>,
@@ -271,7 +260,7 @@ impl Ui {
         sidebar.addSubview(&scroll);
 
         let settings = IconButton::new(Kind::Settings, "gearshape", 14.0, rect(10.0, h - 38.0, 28.0, 28.0), "Settings (⌘,)", mtm);
-        let toggle = IconButton::new(Kind::Sidebar, "sidebar.left", 14.0, rect(SIDEBAR_W - 38.0, h - 38.0, 28.0, 28.0), "Hide Sidebar (⌘S)", mtm);
+        let toggle = IconButton::new(Kind::Sidebar, "sidebar.left", 14.0, rect(SIDEBAR_W - 38.0, h - 38.0, 28.0, 28.0), "Hide the Tabs (⌘S)", mtm);
         let downloads = Hit::new(Kind::Downloads, 0, rect(10.0, h - 74.0, SIDEBAR_W - 20.0, 28.0), true, mtm);
         let downloads_label = label("", 11.5, Weight::Medium, theme::current().text2, mtm);
         downloads_label.setFrame(rect(8.0, 6.0, SIDEBAR_W - 36.0, 16.0));
@@ -308,7 +297,7 @@ impl Ui {
         root.addSubview(&content);
         let progress = Flipped::new(rect(0.0, 0.0, 0.0, 2.5), mtm);
         progress.setHidden(true);
-        let show_sidebar = IconButton::new(Kind::ShowSidebar, "sidebar.left", 14.0, rect(84.0, 13.0, 28.0, 28.0), "Show Sidebar (⌘S)", mtm);
+        let show_sidebar = IconButton::new(Kind::ShowSidebar, "sidebar.left", 14.0, rect(84.0, 13.0, 28.0, 28.0), "Show the Tabs (⌘S)", mtm);
         show_sidebar.hit.setHidden(true);
         root.addSubview(&show_sidebar.hit);
 
@@ -328,15 +317,14 @@ impl Ui {
             new_tab_icon,
             new_tab_label,
             switcher,
-            listed: Cell::new(0),
-            marked: Cell::new(0),
-            aside: Cell::new(0.0),
             panel: Panel::default(),
             close_private,
             close_private_label,
             scroll,
             list,
             rows: Vec::new(),
+            strip: Strip::default(),
+            bar: Bar::default(),
             settings,
             toggle,
             holder,
@@ -359,8 +347,8 @@ impl Ui {
     }
 }
 
-/// The sidebar, coming and going. It and the page beside it are one sheet that's
-/// pushed along by Core Animation. Sent back on the way, it turns round where it is.
+/// The sidebar, or the rows along the top, coming and going. It and the page beside
+/// it are one sheet that's pushed along by Core Animation. Sent back on the way, it turns round where it is.
 struct Panel {
     /// 1 while the sidebar's there, 0 while it isn't, and when that was so.
     there: Cell<Spring>,
@@ -402,7 +390,7 @@ impl Panel {
         }
         all.push(s.to);
         self.since.set(CACurrentMediaTime());
-        self.carry(ui, &all);
+        self.carry(ui, &all, super::bar::is_top());
         if s.to == 0.0 {
             anim::fade(&ui.show_sidebar.hit, 0.0, 0.3);
         }
@@ -417,9 +405,15 @@ impl Panel {
     }
 
     /// The sheet goes through these.
-    fn carry(&self, ui: &Ui, all: &[f64]) {
-        anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
-        anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+    fn carry(&self, ui: &Ui, all: &[f64], top: bool) {
+        if top {
+            anim::carry(&ui.sidebar, all.iter().map(|p| (0.0, -TOP_H * (1.0 - p))));
+            anim::carry(&ui.content, all.iter().map(|p| (0.0, (TOP_H - STRIP_H) * p)));
+            anim::veil(&ui.sidebar, all.iter().map(|p| ((p - 0.15) / 0.6).clamp(0.0, 1.0)));
+        } else {
+            anim::carry(&ui.sidebar, all.iter().map(|p| (-SIDEBAR_W * (1.0 - p), 0.0)));
+            anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
+        }
         // The window's own buttons stay where they are: these are gone before they'd be under them.
         for b in [&ui.back, &ui.forward, &ui.reload] {
             anim::veil(&b.hit, all.iter().map(|p| ((p - 0.74) / 0.26).clamp(0.0, 1.0)));
@@ -444,22 +438,31 @@ pub fn hold_sidebar(b: &mut Browser, p: Option<f64>) {
     b.ui.panel.moves.set(p.is_some());
     layout(b);
     if let Some(p) = p {
-        b.ui.panel.carry(&b.ui, &[p, p, p]);
+        b.ui.panel.carry(&b.ui, &[p, p, p], b.settings.top);
+    }
+}
+
+impl Ui {
+    /// The panel's there, and doesn't move: something else does.
+    pub fn stop_panel(&self) {
+        self.panel.turn.set(self.panel.turn.get() + 1);
+        self.panel.rest(self, true);
     }
 }
 
 /// Positions everything for the current window size.
 pub fn layout(b: &mut Browser) {
+    bar::stop(b);
     let size = b.ui.root.frame().size;
     let (w, h) = (size.width, size.height);
     let show = b.settings.sidebar;
+    bar::place(b);
     let ui = &b.ui;
     // It comes or goes; or it's on its way, and this is about something else.
     let seen = b.window.isVisible() && anim::on();
     let goes = seen && ui.panel.go(show);
     let moves = seen && ui.panel.moves.get();
     ui.sidebar.setHidden(!show && !moves);
-    ui.sidebar.setFrame(rect(0.0, 0.0, SIDEBAR_W, h));
     super::lights::place();
     ui.show_sidebar.hit.setHidden(show);
     let full_screen = b.window.styleMask().contains(NSWindowStyleMask::FullScreen);
@@ -467,51 +470,31 @@ pub fn layout(b: &mut Browser) {
     if moves {
         // The size it has without the sidebar, but as high as it is beside it: the page is
         // laid out for that once, and it's put back when that can't be seen.
-        ui.content.setFrame(rect(INSET, STRIP_H, w - INSET * 2.0, h - INSET * 2.0));
+        ui.content.setFrame(rect(INSET, STRIP_H, w - INSET * 2.0, h - INSET - if b.settings.top { STRIP_H } else { INSET }));
         if goes {
             ui.panel.play(ui);
         }
     } else {
         ui.panel.rest(ui, show);
-        let (cx, cy) = if show { (SIDEBAR_W, INSET) } else { (INSET, STRIP_H) };
-        ui.content.setFrame(rect(cx, cy, w - cx - INSET, h - cy - INSET));
+        ui.content.setFrame(if show { bar::page(b) } else { rect(INSET, STRIP_H, w - INSET * 2.0, h - STRIP_H - INSET) });
     }
-    let cb = ui.content.bounds();
-    if let Some(t) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
-        t.web.setFrame(cb);
-    }
-    let says = if ui.downloads.isHidden() && ui.update.isHidden() { 0.0 } else { 34.0 };
-    ui.scroll.setFrame(rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H - says));
-    let fy = h - 38.0;
-    ui.settings.hit.setFrame(rect(10.0, fy, 28.0, 28.0));
-    ui.toggle.hit.setFrame(rect(SIDEBAR_W - 38.0, fy, 28.0, 28.0));
-    ui.downloads.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
-    ui.update.setFrame(rect(10.0, fy - 36.0, SIDEBAR_W - 20.0, 28.0));
-    place_holder(b);
-    layout_rows(b);
+    fit_page(b);
+    tabs::layout_rows(b);
     update_progress(b);
     super::command::layout(b);
     super::find::layout(b);
 }
 
-fn place_holder(b: &Browser) {
-    let (ui, shown) = (&b.ui, places::shown(b));
-    let mut x = 2.0;
-    for (p, on) in ui.places.iter().zip(shown) {
-        p.hit.setHidden(!on);
-        if on {
-            p.hit.setFrame(rect(x, 2.0, HOLDER_STEP - 2.0, 24.0));
-            x += HOLDER_STEP;
-        }
+/// The page in front is as large as its panel.
+pub fn fit_page(b: &Browser) {
+    if let Some(t) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
+        t.web.setFrame(b.ui.content.bounds());
     }
-    ui.holder.setHidden(!shown.contains(&true));
-    ui.holder.setFrame(rect(((SIDEBAR_W - x) / 2.0).round(), ui.root.frame().size.height - 38.0, x, 28.0));
-    ui.pools[3].choose(places::front(b).and_then(|i| ui.places.get(i)).filter(|p| !p.hit.isHidden()).map(|p| &*p.hit as &NSView));
 }
 
 /// The holder in the middle of the bottom bar: what's in it, which one is in front, and whether there's mail.
 pub fn update_bar(b: &Browser) {
-    place_holder(b);
+    bar::place_holder(b, true);
     let (t, front) = (theme::current(), places::front(b));
     fill(&b.ui.holder, t.fill);
     fill(&b.ui.news, t.accent);
@@ -521,194 +504,6 @@ pub fn update_bar(b: &Browser) {
         p.hit.restyle();
     }
     b.ui.news.setHidden(!places::has_news(b, 0));
-}
-
-fn layout_rows(b: &Browser) {
-    let ui = &b.ui;
-    let mut y = 0.0;
-    let mut last_pinned = None;
-    for r in &ui.rows {
-        let pinned = b.tabs.get(r.id).map(|t| t.pinned).unwrap_or(false);
-        if last_pinned == Some(true) && !pinned {
-            y += 12.0;
-        }
-        last_pinned = Some(pinned);
-        r.hit.setFrame(rect(10.0, y, SIDEBAR_W - 20.0, ROW_H));
-        y += ROW_H + ROW_GAP;
-    }
-    let vh = ui.scroll.contentSize().height;
-    ui.list.setFrame(rect(0.0, 0.0, SIDEBAR_W, y.max(vh)));
-    // Which of them is under the pointer now.
-    let at = b.window.mouseLocationOutsideOfEventStream();
-    let in_list = inside(&ui.scroll, at);
-    let mut near = None;
-    for r in &ui.rows {
-        let here = in_list && inside(&r.hit, at) && !sheet::is_open();
-        r.hit.set_hover(here);
-        near = near.or(here.then_some(&r.hit));
-    }
-    mark_tab(b);
-    match near {
-        Some(h) => ui.pools[2].point(h, true),
-        None => ui.pools[2].leave(),
-    }
-}
-
-/// Has the pointer over that tab, or none (for the smoke test).
-pub fn point_at_tab(b: &Browser, at: Option<usize>) {
-    for (i, r) in b.ui.rows.iter().enumerate() {
-        r.hit.set_hover(at == Some(i));
-    }
-}
-
-/// Where the plate and the light are on the screen (for the smoke test).
-pub fn tabs_on_screen(b: &Browser) -> [[f64; 3]; 2] {
-    b.ui.pools[2].on_screen()
-}
-
-/// The middle of that tab, on the screen from its top left (for the smoke test).
-pub fn tab_at(b: &Browser, i: usize) -> Option<(f64, f64)> {
-    let r = b.ui.rows.get(i)?;
-    let on = b.window.convertRectToScreen(r.hit.convertRect_toView(r.hit.bounds(), None));
-    let high = objc2_app_kit::NSScreen::screens(b.mtm).firstObject()?.frame().size.height;
-    Some((on.origin.x + 90.0, high - on.origin.y - on.size.height / 2.0))
-}
-
-/// Whether that tab's lit, and the light's all there (for the smoke test).
-pub fn is_tab_lit(b: &Browser, i: usize) -> bool {
-    b.ui.rows.get(i).is_some_and(|r| b.ui.pools[2].is_lit(&r.hit))
-}
-
-/// The plate goes behind the tab in front.
-fn mark_tab(b: &Browser) {
-    if b.ui.marked.replace(b.tabs.space()) != b.tabs.space() {
-        // Another space's tabs, which slide in: a plate comes with them, and the one there was has gone.
-        if let Some(r) = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active) {
-            let aside = b.ui.aside.get();
-            return b.ui.pools[2].come(&r.hit, aside);
-        }
-    }
-    b.ui.pools[2].choose(b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active).map(|r| &*r.hit as &NSView));
-}
-
-fn inside(v: &objc2_app_kit::NSView, at: NSPoint) -> bool {
-    let (p, s) = (v.convertPoint_fromView(at, None), v.bounds());
-    p.x >= s.origin.x && p.y >= s.origin.y && p.x < s.origin.x + s.size.width && p.y < s.origin.y + s.size.height
-}
-
-fn make_row(b: &Browser, id: TabId) -> Row {
-    let mtm = b.mtm;
-    let t = theme::current();
-    let w = SIDEBAR_W - 20.0;
-    let hit = Hit::new(Kind::Tab, id, rect(10.0, 0.0, w, ROW_H), true, mtm);
-    let icon = SiteIcon::new(10.0, 9.0, 16.0, mtm);
-    let title = label("", 13.0, Weight::Regular, t.text, mtm);
-    title.setFrame(rect(34.0, 8.0, w - 34.0 - 30.0, 18.0));
-    let close = Hit::new(Kind::CloseTab, id, rect(w - 27.0, 6.0, 22.0, 22.0), true, mtm);
-    if let Some(l) = close.layer() {
-        l.setCornerRadius(6.0);
-    }
-    hit.wet(&b.ui.pools[2]);
-    let close_img = views::image_view(symbol("xmark", 10.0, Weight::Semibold).as_deref(), rect(0.0, 0.0, 22.0, 22.0), Some(t.text2), mtm);
-    close.addSubview(&close_img);
-    close.setToolTip(Some(&ns("Close Tab (⌘W)")));
-    let pin = views::image_view(symbol("pin.fill", 9.0, Weight::Medium).as_deref(), rect(w - 24.0, 11.0, 12.0, 12.0), Some(t.text3), mtm);
-    hit.addSubview(&icon.tile);
-    hit.addSubview(&title);
-    hit.addSubview(&pin);
-    hit.addSubview(&close);
-    hit.set_aux(&close);
-    Row { id, hit, icon, title, close, close_img, pin }
-}
-
-fn fill_row(b: &Browser, r: &Row) {
-    let Some(tab) = b.tabs.get(r.id) else { return };
-    let t = theme::current();
-    let title = tab_title(tab);
-    set_text(&r.title, &title);
-    // (The tab in front needs none; and one that's up goes when it's said again, and comes back.)
-    let tip = (b.tabs.active != Some(r.id)).then(|| format!("{}\n{}", title, omnibox::display(&tab.url)));
-    if r.hit.toolTip().map(|t| t.to_string()) != tip {
-        r.hit.setToolTip(tip.map(|t| ns(&t)).as_deref());
-    }
-    r.icon.set(b, &tab.url);
-    views::recolor(&r.title, if tab.asleep { t.text2 } else { t.text });
-    r.pin.setHidden(!tab.pinned);
-    r.hit.set_selected(b.tabs.active == Some(r.id));
-}
-
-/// Brings the tab list up to date. Tabs that stay keep their rows, which move to where they are now.
-pub fn sync_tabs(b: &mut Browser) {
-    let ids: Vec<TabId> = b.tabs.here().map(|t| t.id).collect();
-    let have: Vec<TabId> = b.ui.rows.iter().map(|r| r.id).collect();
-    if ids != have {
-        let mut old = std::mem::take(&mut b.ui.rows);
-        // Another space's tabs: they're all others.
-        let others = !ids.iter().any(|id| have.contains(id));
-        // To the right of the last one, or to the left: that's where they come from.
-        let space = b.tabs.space();
-        let before = b.ui.listed.replace(space);
-        let aside = if before == space { 0.0 } else if spaces::is_after(b, space, before) { 36.0 } else { -36.0 };
-        b.ui.aside.set(aside);
-        let mut was = Vec::with_capacity(ids.len());
-        let mut rows = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            match old.iter().position(|r| r.id == id) {
-                Some(i) => {
-                    let r = old.swap_remove(i);
-                    was.push(Some(r.hit.frame().origin.y));
-                    rows.push(r);
-                }
-                None => {
-                    let r = make_row(b, id);
-                    b.ui.list.addSubview(&r.hit);
-                    was.push(None);
-                    rows.push(r);
-                }
-            }
-        }
-        b.ui.rows = rows;
-        layout_rows(b);
-        for (r, was) in b.ui.rows.iter().zip(was) {
-            match was {
-                Some(y) => anim::glide(&r.hit, 0.0, y - r.hit.frame().origin.y),
-                None if others => {
-                    anim::fade(&r.hit, 0.0, 0.2);
-                    anim::glide(&r.hit, aside, 0.0);
-                }
-                None => {
-                    anim::fade(&r.hit, 0.0, 0.16);
-                    anim::glide(&r.hit, -14.0, 0.0);
-                }
-            }
-        }
-        for r in old {
-            if others {
-                r.hit.removeFromSuperview();
-            } else {
-                anim::fade_out(&r.hit, 0.12, |_| false, |v| v.removeFromSuperview());
-            }
-        }
-    }
-    for r in &b.ui.rows {
-        fill_row(b, r);
-    }
-    mark_tab(b);
-    update_chrome(b);
-    super::mark_dirty(b);
-}
-
-/// Refreshes one tab's row (title, icon) without touching the rest.
-pub fn update_row(b: &Browser, id: TabId) {
-    if let Some(r) = b.ui.rows.iter().find(|r| r.id == id) {
-        fill_row(b, r);
-    }
-}
-
-pub fn scroll_to_active(b: &Browser) {
-    if let Some(r) = b.ui.rows.iter().find(|r| Some(r.id) == b.tabs.active) {
-        r.hit.scrollRectToVisible(r.hit.bounds());
-    }
 }
 
 /// Says something for a moment, over the page.
@@ -781,12 +576,9 @@ pub fn update_chrome(b: &Browser) {
     let shield_shown = !web_host.is_empty() && !reading;
     let protected = shield_shown && super::blocking::site_on(b, &web_host);
     ui.shield.hit.setHidden(!shield_shown);
-    let pill_w = SIDEBAR_W - 20.0;
-    ui.reader.hit.setFrame(rect(pill_w - 34.0, 6.0, 26.0, 24.0));
-    ui.shield.hit.setFrame(rect(pill_w - if reader_shown { 62.0 } else { 34.0 }, 6.0, 26.0, 24.0));
     let key_shown = !logins::choices(b).is_empty();
     ui.key.hit.setHidden(!key_shown);
-    ui.key.hit.setFrame(rect(pill_w - 34.0 - 28.0 * (reader_shown as i32 + shield_shown as i32) as f64, 6.0, 26.0, 24.0));
+    bar::dress_address(b);
     // Drawn like the Reader button beside it: an outline in the same grey.
     ui.shield.img.setImage(symbol(if protected { "shield" } else { "shield.slash" }, SHIELD_PT, Weight::Medium).as_deref());
     views::tint(&ui.shield.img, if protected { t.text2 } else { t.text3 });
@@ -797,9 +589,6 @@ pub fn update_chrome(b: &Browser) {
     } else {
         format!("Blocking is off for {web_host}. Click to turn it back on")
     })));
-    // The text gets the room the buttons would use when they aren't there.
-    let buttons = (reader_shown as i32 + shield_shown as i32 + key_shown as i32) as f64;
-    ui.address_text.setFrame(rect(34.0, 9.0, pill_w - 44.0 - 28.0 * buttons, 18.0));
     views::tint(&ui.reader.img, if reading { t.accent } else { t.text2 });
     ui.reader.hit.setToolTip(Some(&ns(if reading { "Hide Reader (⇧⌘R)" } else { "Show Reader (⇧⌘R)" })));
     if ui.address_text.stringValue().to_string() != text {
@@ -820,8 +609,12 @@ pub fn update_chrome(b: &Browser) {
     let private = b.tabs.is_private();
     ui.close_private.setHidden(!private);
     set_text(&ui.new_tab_label, if private { "New Private Tab" } else { "New Tab" });
-    ui.new_tab.setFrame(rect(10.0, NEW_TAB, SIDEBAR_W - 20.0 - if private { CLOSE_ALL + 4.0 } else { 0.0 }, 32.0));
+    bar::place_new_tab(b);
+    let end = switcher::end(b);
     switcher::update(b);
+    if switcher::end(b) != end {
+        switcher::make_room(b);
+    }
     update_bar(b);
     let title = tab.map(tab_title).unwrap_or_else(|| "Volant".into());
     if b.window.title().to_string() != title {
@@ -902,7 +695,7 @@ pub fn watch_downloads(b: &mut Browser) {
 }
 
 pub fn update_downloads(b: &Browser) {
-    let ui = &b.ui;
+    let (ui, said) = (&b.ui, bar::says(b));
     let now = super::now();
     let active: Vec<&super::Download> = b.downloads.iter().filter(|d| !d.done && !d.failed).collect();
     let text = if let Some(d) = active.first() {
@@ -936,10 +729,10 @@ pub fn update_downloads(b: &Browser) {
         anim::arrive(&ui.update, -8.0);
     }
     ui.update.setHidden(!shown);
-    let room = ui.root.frame().size.height - LIST_TOP - FOOTER_H - if ui.downloads.isHidden() && !shown { 0.0 } else { 34.0 };
-    if ui.scroll.frame().size.height != room {
-        ui.scroll.setFrame(rect(0.0, LIST_TOP, SIDEBAR_W, room));
-        layout_rows(b);
+    if said != bar::says(b) {
+        // The tabs above it, or the address beside it, make room.
+        bar::place_says(b, true);
+        tabs::layout_rows(b);
     }
     set_text(&ui.update_label, if b.update.installing { "Updating Volant…" } else { "Update available" });
 }
@@ -971,13 +764,7 @@ pub fn repaint(b: &mut Browser) {
     ui.update.restyle();
     ui.new_tab.restyle();
     ui.downloads.restyle();
-    for r in &ui.rows {
-        views::tint(&r.close_img, t.text2);
-        views::tint(&r.pin, t.text3);
-        r.hit.restyle();
-        r.close.restyle();
-        fill_row(b, r);
-    }
+    tabs::repaint(b);
     for w in b.webs.values() {
         super::web::paint_background(&w.web);
     }

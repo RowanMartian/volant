@@ -17,7 +17,7 @@ use volant_core::notes::{Stroke, Tool};
 
 type Shot = Arc<dyn Fn(&str) + Send + Sync>;
 /// How long after the last one, and what's done.
-type Step = (f64, Box<dyn FnOnce(&mut Browser, &Tale) + Send>);
+pub type Step = (f64, Box<dyn FnOnce(&mut Browser, &Tale) + Send>);
 
 /// Where it's written down how it went.
 #[derive(Clone)]
@@ -27,12 +27,12 @@ pub struct Tale {
 }
 
 impl Tale {
-    fn say(&self, line: &str) {
+    pub fn say(&self, line: &str) {
         self.report.lock().unwrap().push_str(&format!("{line}\n"));
         eprintln!("{line}");
     }
 
-    fn check(&self, what: &str, good: bool) {
+    pub fn check(&self, what: &str, good: bool) {
         self.say(&format!("{what}: {}", if good { "yes" } else { "WENT WRONG" }));
     }
 
@@ -311,7 +311,7 @@ fn posted(server: &str) -> Vec<Step> {
 }
 
 /// Slows down everything that moves in the window, to have a look at it.
-fn slowly(b: &Browser, speed: f32) {
+pub fn slowly(b: &Browser, speed: f32) {
     if let Some(l) = b.ui.root.layer() {
         l.setSpeed(speed);
     }
@@ -676,6 +676,11 @@ pub fn private(from: f64, tale: Tale, plan: &Plan) -> f64 {
 /// The same for the menus.
 pub fn menus(from: f64, tale: Tale, plan: &Plan) -> f64 {
     all(from, fluid(), tale, plan)
+}
+
+/// The same for the tabs, at the side and along the top.
+pub fn tabs(from: f64, tale: Tale, plan: &Plan) -> f64 {
+    all(from, super::smoke_tabs::steps(), tale, plan)
 }
 
 fn all(from: f64, steps: Vec<Step>, tale: Tale, plan: &Plan) -> f64 {

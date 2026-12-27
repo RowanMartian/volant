@@ -214,7 +214,7 @@ fn check_lights(b: &Browser, when: &str, report: &std::sync::Arc<std::sync::Mute
     let all = lights::middles(&b.window);
     let own = b.ui.reload.hit.convertRect_toView(b.ui.reload.hit.bounds(), None);
     let level = b.window.frame().size.height - own.origin.y - own.size.height / 2.0;
-    let level = if b.settings.sidebar { level } else { lights::CENTER_Y };
+    let level = if b.settings.sidebar && !b.settings.top { level } else { lights::CENTER_Y };
     let good = all.len() == 3 && all.iter().all(|(x, y)| (y - level).abs() <= 1.0 && *x > 20.0);
     let said: Vec<String> = all.iter().map(|(x, y)| format!("({x:.1}, {y:.1})")).collect();
     let line = format!("window buttons {when}: {} at {}, Volant's own at {level:.1}; macOS moved them {} times so far\n", if good { "level" } else { "NOT LEVEL" }, said.join(" "), lights::times_moved());
@@ -266,10 +266,10 @@ pub fn smoke_test(b: &Browser) {
         step(took + 5.0, Box::new(finish));
         return plan.go(report);
     }
-    // Or only the menus.
-    if std::env::var("VOLANT_SMOKE_PART").is_ok_and(|p| p == "fluid") {
+    // Or only the menus, or the tabs.
+    if let Some(part) = std::env::var("VOLANT_SMOKE_PART").ok().filter(|p| p == "fluid" || p == "tabs") {
         step(0.5, Box::new(|b| super::anim::insist(b)));
-        let took = super::smoke::menus(3.0, tale, &plan);
+        let took = if part == "tabs" { super::smoke::tabs(3.0, tale, &plan) } else { super::smoke::menus(3.0, tale, &plan) };
         step(took + 5.0, Box::new(finish));
         return plan.go(report);
     }

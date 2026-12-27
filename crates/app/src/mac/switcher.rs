@@ -17,7 +17,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use volant_core::tabs::{SpaceId, PRIVATE};
 
+/// Where it is with the tabs at the side.
 const TOP: f64 = 94.0;
+/// With them along the top it's as wide as what's in it, up to this.
+const MOST: f64 = 190.0;
 pub const H: f64 = 30.0;
 /// Between the edge of the track and what's in it.
 const IN: f64 = 2.0;
@@ -105,10 +108,10 @@ pub fn update(b: &Browser) {
         }
         *parts = all.iter().map(|p| make_part(b, p)).collect();
     }
-    let more = spaces::can_add(b);
-    s.plus.hit.setHidden(!more || s.whose.get().is_some());
-    let room = SIDEBAR_W - 20.0 - if more { PLUS } else { 0.0 };
-    s.track.setFrame(rect(10.0, TOP, room, H));
+    // (Along the top there's a line for it in each one's menu.)
+    let top = b.settings.top;
+    let more = spaces::can_add(b) && !top;
+    s.plus.hit.setHidden(!more && !super::bar::flies(b) || s.whose.get().is_some());
     let front = all.iter().position(|p| p.id == b.tabs.space()).unwrap_or(0);
     let wide: Vec<f64> = parts
         .iter()
@@ -119,6 +122,12 @@ pub fn update(b: &Browser) {
             part.name.intrinsicContentSize().width.ceil() + 16.0 + if p.open && i != front { DOT } else { 0.0 }
         })
         .collect();
+    let room = if top { (wide.iter().sum::<f64>() + IN * 2.0).min(MOST) } else { SIDEBAR_W - 20.0 - if more { PLUS } else { 0.0 } };
+    let (left, down) = if top { (super::bar::left(b), super::bar::LEVEL) } else { (10.0, TOP) };
+    s.track.setFrame(rect(left, down, room, H));
+    let field = if top { MOST } else { SIDEBAR_W - 20.0 };
+    s.naming.setFrame(rect(left, down, field, H));
+    s.field.setFrame(rect(10.0, 6.5, field - 20.0, 17.0));
     let (mut x, high) = (IN, H - IN * 2.0);
     for (i, ((part, p), (w, whole))) in parts.iter().zip(&all).zip(spaces::fit(&wide, front, room - IN * 2.0, 20.0)).enumerate() {
         let at = rect(x, IN, w, high);
@@ -183,6 +192,53 @@ pub fn name(b: &mut Browser, whose: Option<SpaceId>) {
     s.naming.setHidden(false);
     anim::arrive(&s.naming, 0.0);
     b.window.makeFirstResponder(Some(&s.field));
+    make_room(b);
+}
+
+/// It's as wide as it is now: along the top, the tabs beside it make room, or come closer.
+pub fn make_room(b: &Browser) {
+    if b.settings.top && !super::bar::flies(b) {
+        super::tabs::reflow(b);
+    }
+}
+
+/// Where it ends.
+pub fn end(b: &Browser) -> f64 {
+    let s = &b.ui.switcher;
+    let r = if s.whose.get().is_some() { s.naming.frame() } else { s.track.frame() };
+    r.origin.x + r.size.width
+}
+
+pub fn track(b: &Browser) -> Retained<objc2_app_kit::NSView> {
+    b.ui.switcher.track.clone().into_super()
+}
+
+/// Where each of its places is in it.
+pub fn seen(b: &Browser) -> Vec<objc2_foundation::NSRect> {
+    b.ui.switcher.parts.borrow().iter().map(|p| p.hit.frame()).collect()
+}
+
+/// They go to where they are now in it, as it flies.
+pub fn fly(b: &Browser, was: &[objc2_foundation::NSRect], wait: f64) {
+    let s = &b.ui.switcher;
+    let parts = s.parts.borrow();
+    for (p, was) in parts.iter().zip(was) {
+        let now = p.hit.frame();
+        anim::travel(&p.hit, was.origin.x + was.size.width / 2.0 - now.origin.x - now.size.width / 2.0, 0.0, wait);
+        if p.id == b.tabs.space() {
+            s.pool.plate.ride(*was, now, volant_core::water::PANEL, wait);
+        }
+    }
+    let top = b.settings.top;
+    anim::veil(&s.plus.hit, (0..=26).map(|n| (if top { 7.0 - n as f64 } else { n as f64 - 16.0 } / 7.0).clamp(0.0, 1.0)));
+}
+
+pub fn land(b: &Browser) {
+    let s = &b.ui.switcher;
+    anim::release(&s.plus.hit);
+    for p in s.parts.borrow().iter() {
+        anim::release(&p.hit);
+    }
 }
 
 pub fn is_naming(b: &Browser) -> bool {
@@ -246,6 +302,7 @@ pub fn named(b: &mut Browser) {
         }
     }
     update(b);
+    make_room(b);
 }
 
 /// How far the plate is drawn out this moment (for the smoke test).
@@ -284,6 +341,15 @@ thread_local! {
     static SWIPE: Cell<Swipe> = const { Cell::new(Swipe { x: 0.0, y: 0.0, sideways: None, done: false, last: (0.0, false) }) };
 }
 
+/// Whether that's over what's around the tabs, and not the page.
+fn over_bar(e: &NSEvent) -> bool {
+    let at = e.locationInWindow();
+    if !super::bar::is_top() {
+        return at.x <= SIDEBAR_W;
+    }
+    MainThreadMarker::new().and_then(|m| e.window(m)).is_some_and(|w| at.y >= w.frame().size.height - super::bar::TOP_H)
+}
+
 /// Two fingers moved over the sidebar. True if that's for the switcher and nobody else.
 pub fn swiped(e: &NSEvent) -> bool {
     let (phase, coasting) = (e.phase(), e.momentumPhase());
@@ -297,7 +363,7 @@ pub fn swiped(e: &NSEvent) -> bool {
     }
     if phase.contains(NSEventPhase::Began) {
         s = Swipe::default();
-        s.sideways = e.locationInWindow().x.gt(&SIDEBAR_W).then_some(false);
+        s.sideways = (!over_bar(e)).then_some(false);
     }
     if coasting.is_empty() {
         s.x += e.scrollingDeltaX();

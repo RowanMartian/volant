@@ -70,6 +70,20 @@ jobs:
           grep -q "exit 0" smoke/menus/log.txt
           tail -n 1 smoke/menus/report.txt | grep -qx PASS
 
+      - name: Tabs at the side and along the top (flown between, pressed, dragged, closed, filmed)
+        if: ${{ !cancelled() }}
+        run: |
+          export VOLANT_DATA_DIR="$RUNNER_TEMP/tabs-data" VOLANT_SMOKE_DIR="$PWD/smoke/tabs" VOLANT_SMOKE_PART=tabs
+          mkdir -p "$VOLANT_SMOKE_DIR"
+          ( dist/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/tabs/log.txt 2>&1; echo "exit $?" >> smoke/tabs/log.txt ) &
+          PID=$!
+          for i in $(seq 1 180); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 180s" >> smoke/tabs/log.txt; pkill -f "Volant --smoke-test" || true; }
+          cat smoke/tabs/log.txt
+          { echo '### Tabs at the side and along the top'; echo '```'; cat smoke/tabs/report.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "exit 0" smoke/tabs/log.txt
+          tail -n 1 smoke/tabs/report.txt | grep -qx PASS
+
       - name: Smoke test (launch, browse, screenshot, quit)
         if: ${{ !inputs.quick }}
         run: |

@@ -13,7 +13,7 @@ use objc2_foundation::{NSArray, NSNumber, NSRect, NSString, NSValue};
 use objc2_quartz_core::{CABasicAnimation, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
 use std::cell::Cell;
 use volant_core::jet::smooth;
-use volant_core::water::{self, Pull, BACK, OPEN};
+use volant_core::water::{self, Pull, BACK, OPEN, PANEL};
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -94,6 +94,7 @@ pub fn release(v: &NSView) {
     if let Some(l) = v.layer() {
         l.removeAnimationForKey(&ns("volant.veil"));
         l.removeAnimationForKey(&ns("volant.move"));
+        l.removeAnimationForKey(&ns("volant.wide"));
     }
 }
 
@@ -148,6 +149,75 @@ pub fn glide(v: &NSView, x: f64, y: f64) {
     if x.abs() + y.abs() > 0.5 {
         flow(v, OPEN, 0.0, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
     }
+}
+
+/// The same after a wait, going there as the page beside it does.
+pub fn travel(v: &NSView, x: f64, y: f64, wait: f64) {
+    if x.abs() + y.abs() > 0.5 {
+        flow(v, PANEL, wait, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
+    }
+}
+
+/// `v` was `from` wide: it's drawn out, or in, to how wide it is, from its left edge.
+pub fn stretch(v: &NSView, from: f64, pull: Pull, wait: f64) {
+    let to = v.bounds().size.width;
+    let Some(layer) = v.layer().filter(|_| on() && (from - to).abs() > 0.5) else { return };
+    let steps: Vec<Retained<AnyObject>> = std::iter::repeat(0.0)
+        .take((wait * 60.0).round() as usize)
+        .chain(water::pour(pull, 60.0))
+        .map(|k| NSNumber::new_f64((from + (to - from) * k).max(0.0)).into_super().into_super().into_super())
+        .collect();
+    let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("bounds.size.width")));
+    unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
+    a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
+    layer.addAnimation_forKey(&a, Some(&ns("volant.wide")));
+}
+
+/// How far `v` is moved this moment from where it belongs, to the right and down.
+pub fn off(v: &NSView) -> (f64, f64) {
+    let Some(l) = v.layer().and_then(|l| unsafe { l.presentationLayer() }) else { return (0.0, 0.0) };
+    let (m, down) = (l.transform(), if unsafe { v.superview() }.is_some_and(|s| s.isFlipped()) { 1.0 } else { -1.0 });
+    (m.m41, m.m42 * down)
+}
+
+/// Where in `root` `v` looks to be this moment, and how wide.
+pub fn seen(v: &NSView, root: &NSView) -> NSRect {
+    let mut r = v.convertRect_toView(v.bounds(), Some(root));
+    if !on() {
+        return r;
+    }
+    // SAFETY: the animation's only looked for, and what's given of the layer is a copy.
+    if let Some(l) = v.layer().filter(|l| unsafe { l.animationForKey(&ns("volant.wide")) }.is_some()).and_then(|l| unsafe { l.presentationLayer() }) {
+        r.size.width = l.bounds().size.width;
+    }
+    let mut at = Some(v.retain());
+    while let Some(v) = at.filter(|v| !std::ptr::eq(&**v, root)) {
+        let (x, y) = off(&v);
+        r.origin.x += x;
+        r.origin.y += y;
+        at = unsafe { v.superview() };
+    }
+    r
+}
+
+/// `v` was that far to the right and down of where it is: it goes there, and comes up here.
+pub fn hop(v: &NSView, x: f64, y: f64) {
+    const GOES: usize = 7;
+    const COMES: usize = 12;
+    if x.abs() + y.abs() < 0.5 {
+        return;
+    }
+    let rise = water::pour(OPEN, 60.0);
+    let there = std::iter::repeat(Off { x, y, ..RIGHT_THERE }).take(GOES + 1);
+    let gone = std::iter::repeat(Off { y: 10.0, ..RIGHT_THERE }).take(COMES - GOES - 1);
+    let n = COMES + rise.len();
+    put(v, 0.0, there.chain(gone).chain(rise.into_iter().map(|k| Off { y: 10.0 * (1.0 - k), ..RIGHT_THERE })), false);
+    veil(v, (0..n).map(|i| if i <= GOES { 1.0 - smooth(i as f64 / GOES as f64) } else { ((i as f64 - COMES as f64) / 10.0).clamp(0.0, 1.0) }));
+}
+
+/// How long [`travel`] takes.
+pub fn travels() -> f64 {
+    water::pour(PANEL, 60.0).len() as f64 / 60.0
 }
 
 /// `v` came up: it fades in, from a little above.

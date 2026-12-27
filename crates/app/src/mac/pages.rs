@@ -41,6 +41,7 @@ fn settings_json(b: &Browser) -> String {
         .bool("jet", s.jet)
         .bool("flyby", s.flyby)
         .bool("motion", s.motion)
+        .bool("top", s.top)
         .bool("bar_mail", s.bar_mail)
         .bool("bar_notes", s.bar_notes)
         .bool("bar_vault", s.bar_vault)
@@ -271,6 +272,7 @@ pub fn tell(b: &Browser, news: News) {
         News::Favorites(err) => format!("window.volantFavorites && volantFavorites({}, {})", favorites_json(b), json::string(err)),
         News::Update(state) => format!("window.volantUpdate && volantUpdate({})", json::string(state)),
         News::DefaultBrowser(yes) => format!("window.volantDefaultChanged && volantDefaultChanged({yes})"),
+        News::Tabs => format!("window.volantTabs && volantTabs({})", b.settings.top),
         News::Motion => format!("window.volantMotion && volantMotion({})", b.settings.motion),
         News::Blocker => format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)),
     };

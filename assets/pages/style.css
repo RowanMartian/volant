@@ -201,3 +201,28 @@ svg.paper.up{top:100%}
 .bars ::-webkit-scrollbar-thumb,.bars::-webkit-scrollbar-thumb{background:var(--fill-hover);border-radius:4px}
 .bars ::-webkit-scrollbar-thumb:hover,.bars::-webkit-scrollbar-thumb:hover{background:var(--text3)}
 .bars ::-webkit-scrollbar-corner{background:none}
+
+/* Two small windows, to choose where the tabs go: see looks.js. */
+.looks{--plate:var(--accent-soft);--over:var(--fill-soft);display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.look{display:grid;justify-items:center;padding:12px 10px 13px;border-radius:14px;text-align:center;transition:transform .38s cubic-bezier(.2,2.4,.4,1)}
+.look:active{transform:scale(.975);transition-duration:.07s}
+.look b{display:block;margin-top:10px;font-size:13px;font-weight:600}
+.look small{display:block;color:var(--text2);font-size:12px;margin-top:1px}
+.small-window{position:relative;display:block;width:148px;height:94px;border-radius:10px;background:var(--fill);overflow:hidden}
+.small-window i{position:absolute;border-radius:4px;background:currentColor;opacity:.2;transition:left .5s cubic-bezier(.3,1.2,.4,1),top .5s cubic-bezier(.3,1.2,.4,1),width .5s cubic-bezier(.3,1.2,.4,1),height .5s cubic-bezier(.3,1.2,.4,1)}
+.small-window.jump i{transition:none}
+.small-window .leaf{opacity:1;border-radius:6px;background:var(--bg)}
+.small-window .lit{opacity:1;background:var(--accent)}
+.small-window .t{width:38px;height:9px}
+.small-window .t:nth-child(4){transition-delay:.03s}
+.small-window .t:nth-child(5){transition-delay:.06s}
+.small-window.at-side .leaf{left:52px;top:7px;width:89px;height:80px}
+.small-window.at-side .ad{left:7px;top:7px;width:38px;height:9px}
+.small-window.at-side .t{left:7px;top:24px}
+.small-window.at-side .t:nth-child(4){top:37px}
+.small-window.at-side .t:nth-child(5){top:50px}
+.small-window.at-top .leaf{left:7px;top:35px;width:134px;height:52px}
+.small-window.at-top .ad{left:7px;top:21px;width:134px;height:9px}
+.small-window.at-top .t{left:7px;top:7px}
+.small-window.at-top .t:nth-child(4){left:49px}
+.small-window.at-top .t:nth-child(5){left:91px}

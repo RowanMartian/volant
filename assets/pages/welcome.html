@@ -45,6 +45,7 @@ h2{font-size:22px;font-weight:700;letter-spacing:-.015em}
 <script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo','Private search, no tracking'],['google','Google',''],['brave','Brave Search',''],['kagi','Kagi',''],['bing','Bing',''],['ecosia','Ecosia','']], settings: { engine: 'duckduckgo', ublock: true }, isDefault: false, version: '0.1.0', sources: ['Chrome', 'Firefox'] };</script>
 <script src="volant://app/volant.js"></script>
 <script src="volant://app/water.js"></script>
+<script src="volant://app/looks.js"></script>
 
 <div class="wrap">
   <div class="dots" id="dots"></div>
@@ -63,6 +64,12 @@ h2{font-size:22px;font-weight:700;letter-spacing:-.015em}
   <section class="step" data-step="search">
     <div class="head"><h2>Choose a search engine</h2><p class="lead">Used when what you type isn't an address. You can change it in Settings at any time.</p></div>
     <div class="choices" id="engines"></div>
+    <div class="actions"><button class="btn ghost" data-back>Back</button><span class="grow"></span><button class="btn primary" data-next>Continue</button></div>
+  </section>
+
+  <section class="step" data-step="tabs">
+    <div class="head"><h2>Where do you want your tabs?</h2><p class="lead">Pick one and watch the window change. You can switch any time with ⌥ ⌘ S.</p></div>
+    <div id="looks"></div>
     <div class="actions"><button class="btn ghost" data-back>Back</button><span class="grow"></span><button class="btn primary" data-next>Continue</button></div>
   </section>
 
@@ -104,7 +111,7 @@ const LEVELS = [
   ['0', 'Off', 'Load everything pages ask for.', ''],
 ];
 const KEYS = [
-  ['New tab: search or type an address', '⌘ T'], ['Edit the address', '⌘ L'], ['Show or hide the sidebar', '⌘ S'],
+  ['New tab: search or type an address', '⌘ T'], ['Edit the address', '⌘ L'], ['Show or hide the tabs', '⌘ S'],
   ['Pin the current tab', '⌘ D'], ['Reopen a closed tab', '⇧ ⌘ T'], ['Find on the page', '⌘ F'],
 ];
 if (!(V.sources || []).length) $('[data-step=import]').remove();
@@ -138,6 +145,7 @@ function choices(el, items, current, key) {
   });
 }
 choices($('#engines'), (V.engines || []).map(([id, name]) => [id, name, ENGINE_NOTES[id] || '']), (V.settings || {}).engine, 'engine');
+looks($('#looks'), (V.settings || {}).top);
 choices($('#blocking'), LEVELS, (V.settings || {}).ublock === false ? '0' : '1', 'ublock');
 $$('#sources').forEach((el) => {
   el.innerHTML = V.sources.map((name) => `<button class="choice" data-from="${esc(name)}"><span class="ic">${esc(name[0])}</span><span class="tx"><b>${esc(name)}</b></span></button>`).join('');

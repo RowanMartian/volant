@@ -38,10 +38,11 @@ h2:first-child{margin-top:0}
 </head>
 <body>
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
-<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
+<script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true, top: false }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
 <script src="volant://app/volant.js"></script>
 <script src="volant://app/water.js"></script>
 <script src="volant://app/private.js"></script>
+<script src="volant://app/looks.js"></script>
 
 <div class="wrap">
   <div class="top"><div class="logo" id="logo"></div><h1>Settings</h1></div>
@@ -58,6 +59,11 @@ h2:first-child{margin-top:0}
       <div class="seg" data-key="appearance"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
     <div class="row"><div class="tx"><b>Reopen tabs at launch</b><small>Pick up where you left off</small></div>
       <label class="switch"><input type="checkbox" id="restore"><i></i></label></div>
+  </div>
+  <h2>TABS</h2>
+  <div class="group">
+    <div id="looks"></div>
+    <div class="row"><div class="tx"><small>⌥ ⌘ S changes it anywhere. ⌘ S hides them, for a page and nothing else.</small></div></div>
   </div>
   <h2>MOTION</h2>
   <div class="group">
@@ -170,6 +176,7 @@ function ago(ts) {
 
 $('#engine').innerHTML = (V.engines || []).map(([id, name]) => `<option value="${esc(id)}"${id === S.engine ? ' selected' : ''}>${esc(name)}</option>`).join('');
 $('#engine').onchange = (e) => { volant.send('set', 'engine=' + e.target.value); toast('Search engine changed'); };
+looks($('#looks'), S.top);
 $('#restore').checked = S.restore_session !== false;
 $('#canard').checked = S.canard !== false;
 $('#canard').onchange = (e) => volant.send('set', 'canard=' + (e.target.checked ? 1 : 0));

@@ -3,7 +3,7 @@
 
 use super::theme::{self, Rgba};
 use super::water::Pool;
-use super::{actions, anim, ns, rect, sheet};
+use super::{actions, anim, ns, rect, sheet, tabs};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::NSObjectProtocol;
@@ -80,6 +80,10 @@ pub struct HitIvars {
     hoverable: Cell<bool>,
     /// Shown only while hovered or selected (a tab's close button).
     aux: RefCell<Option<Retained<NSView>>>,
+    /// There's no room for that.
+    no_aux: Cell<bool>,
+    /// It's held over the others, with this fill.
+    lifted: Cell<Option<Rgba>>,
     fill: Cell<Option<Rgba>>,
     /// The fill it has now.
     now: Cell<Rgba>,
@@ -130,6 +134,10 @@ define_class!(
                 anim::press(self, anim::Press::Give);
             }
             actions::hit(k, d, Click::Primary);
+            if k == Kind::Tab {
+                let at = e.locationInWindow();
+                super::with(move |b| tabs::grab(b, d, at));
+            }
         }
 
         // A menu opens as the button goes down, and it can be let go over a line of it.
@@ -152,12 +160,20 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
-            sheet::pointed(e.locationInWindow());
+            let at = e.locationInWindow();
+            if sheet::is_open() {
+                sheet::pointed(at);
+            } else if Kind::from(self.ivars().kind.get()) == Kind::Tab {
+                super::with(move |b| tabs::drag(b, at));
+            }
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
             sheet::released(e.locationInWindow(), false);
+            if Kind::from(self.ivars().kind.get()) == Kind::Tab {
+                super::with(tabs::let_go);
+            }
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -212,6 +228,8 @@ impl Hit {
             selected: Cell::new(false),
             hoverable: Cell::new(hoverable),
             aux: RefCell::new(None),
+            no_aux: Cell::new(false),
+            lifted: Cell::new(None),
             fill: Cell::new(None),
             now: Cell::new(Rgba(0.0, 0.0, 0.0, 0.0)),
             pool: RefCell::new(None),
@@ -260,6 +278,19 @@ impl Hit {
         self.restyle();
     }
 
+    /// Whether that stays away, whatever the pointer does.
+    pub fn keep_aux(&self, away: bool) {
+        if self.ivars().no_aux.replace(away) != away {
+            self.restyle();
+        }
+    }
+
+    /// Held over the others beside it: they can't be seen through it.
+    pub fn lift(&self, c: Option<Rgba>) {
+        self.ivars().lifted.set(c);
+        self.restyle();
+    }
+
     /// A fixed fill instead of the hover/selected fills.
     pub fn set_fill(&self, c: Option<Rgba>) {
         self.ivars().fill.set(c);
@@ -273,7 +304,9 @@ impl Hit {
         if let Some(p) = &pool {
             p.point(self, iv.hover.get() && iv.hoverable.get() && !self.isHidden());
         }
-        let bg = if pool.is_some() {
+        let bg = if let Some(c) = iv.lifted.get() {
+            c
+        } else if pool.is_some() {
             Rgba(0.0, 0.0, 0.0, 0.0)
         } else if let Some(f) = iv.fill.get() {
             if iv.hover.get() && iv.hoverable.get() {
@@ -296,7 +329,7 @@ impl Hit {
             anim::refill(self, &theme::cg(was));
         }
         if let Some(a) = iv.aux.borrow().as_ref() {
-            let shown = iv.hover.get() || iv.selected.get();
+            let shown = !iv.no_aux.get() && (iv.hover.get() || iv.selected.get());
             if shown && a.isHidden() {
                 anim::fade(a, 0.0, 0.13);
             }
@@ -359,7 +392,7 @@ define_class!(
     impl Scroller {
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
-            if !super::switcher::swiped(e) {
+            if !tabs::wheel(self, e) && !super::switcher::swiped(e) {
                 unsafe { msg_send![super(self), scrollWheel: e] }
             }
         }

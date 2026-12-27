@@ -48,7 +48,10 @@ fn answer(b: &Browser, kind: Kind, data: u64) {
 fn press(b: &mut Browser, kind: Kind, data: u64, click: Click) {
     match (kind, click) {
         (Kind::Tab, Click::Primary) => select(b, data),
-        (Kind::Tab, Click::Middle) | (Kind::CloseTab, _) => close_tab(b, data),
+        (Kind::Tab, Click::Middle) | (Kind::CloseTab, _) => {
+            super::tabs::hold_widths(b, data);
+            close_tab(b, data);
+        }
         (Kind::NewTab, _) => new_tab(b),
         (Kind::Address, _) => {
             let url = current_url(b);

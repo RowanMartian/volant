@@ -17,7 +17,7 @@ use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect};
 use objc2_quartz_core::{CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming, CAShapeLayer, CATransaction};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use volant_core::water::{Drop as Water, Outline, Place, Pond};
+use volant_core::water::{pour, Drop as Water, Outline, Place, Pond, Pull};
 pub use volant_core::water::BANK;
 
 /// Outlines for each second. (Core Animation draws what's between them.)
@@ -107,6 +107,8 @@ pub struct Plate {
     drop: Cell<Water>,
     /// When it was like that.
     since: Cell<f64>,
+    /// It goes along with what it's behind: where that is at each frame.
+    ride: RefCell<Vec<Place>>,
     round: f64,
 }
 
@@ -118,7 +120,7 @@ impl Plate {
         if let Some(l) = host.layer() {
             l.insertSublayer_atIndex(&shape.layer, 0);
         }
-        Self { shape, drop: Cell::default(), since: Cell::new(0.0), round }
+        Self { shape, drop: Cell::default(), since: Cell::new(0.0), ride: RefCell::default(), round }
     }
 
     /// One that goes along with the pointer, under any other there.
@@ -138,6 +140,10 @@ impl Plate {
     /// How it is this moment.
     fn now(&self) -> Water {
         let (mut d, mut left) = (self.drop.get(), CACurrentMediaTime() - self.since.get());
+        if let Some(at) = self.ride.borrow().get((left.max(0.0) * FRAMES) as usize) {
+            d.put(*at);
+            return d;
+        }
         while left > 0.0 && d.step(left.min(1.0 / FRAMES)) {
             left -= 1.0 / FRAMES;
         }
@@ -146,6 +152,7 @@ impl Plate {
 
     fn change(&self, f: impl FnOnce(&mut Water)) {
         let mut d = self.now();
+        self.ride.borrow_mut().clear();
         f(&mut d);
         if !anim::on() {
             d.settle();
@@ -160,6 +167,35 @@ impl Plate {
         let (to, d) = (place(to), self.drop.get());
         if d.is_dry() || !near(d.to(), to) {
             self.change(|d| d.flow(to));
+        }
+    }
+
+    /// What it's behind goes from there to there after a wait, and it with that.
+    pub fn ride(&self, from: NSRect, to: NSRect, pull: Pull, wait: f64) {
+        let (a, b) = (place(from), place(to));
+        self.put(to);
+        if !anim::on() || near(a, b) {
+            return;
+        }
+        let go = |k: f64| Place::new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.w + (b.w - a.w) * k, a.h + (b.h - a.h) * k);
+        let all: Vec<Place> = std::iter::repeat(0.0).take((wait * FRAMES).round() as usize).chain(pour(pull, FRAMES)).map(go).collect();
+        let lines: Vec<Outline> = all
+            .iter()
+            .map(|p| {
+                let mut d = Water::default();
+                d.put(*p);
+                d.outline(self.round)
+            })
+            .collect();
+        self.shape.play(&lines, Some(vec![1.0; lines.len()]));
+        self.ride.replace(all);
+    }
+
+    /// What it's behind went somewhere else, and it goes along with that.
+    pub fn follow(&self, to: NSRect, pull: Pull) {
+        if !near(self.drop.get().to(), place(to)) {
+            let p = self.now().at();
+            self.ride(super::rect(p.x, p.y, p.w, p.h), to, pull, 0.0);
         }
     }
 
@@ -182,11 +218,18 @@ impl Plate {
 
     /// What's on the screen of it this moment: from where to where, down, and how much of it (for the smoke test).
     fn on_screen(&self) -> [f64; 3] {
+        let r = self.box_on_screen();
+        let l = &self.shape.layer;
+        // SAFETY: what's given is a copy.
+        let seen = unsafe { l.presentationLayer() }.map_or(l.opacity(), |p| p.opacity());
+        [r.origin.y, r.origin.y + r.size.height, seen as f64]
+    }
+
+    fn box_on_screen(&self) -> NSRect {
         let l = &self.shape.layer;
         // SAFETY: what's given is a copy, and it's a shape as this one is.
         let l = unsafe { l.presentationLayer() }.and_then(|p| p.downcast::<CAShapeLayer>().ok()).unwrap_or_else(|| l.clone());
-        let r = CGPath::path_bounding_box(l.path().as_deref());
-        [r.origin.y, r.origin.y + r.size.height, l.opacity() as f64]
+        CGPath::path_bounding_box(l.path().as_deref())
     }
 
     /// How far it's drawn out this moment (for the smoke test).

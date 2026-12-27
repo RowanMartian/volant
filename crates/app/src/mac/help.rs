@@ -31,7 +31,8 @@ const PAGES: Keys = &[
 ];
 const SIZE: Keys = &[("Zoom in", "⌘+"), ("Zoom out", "⌘−"), ("Normal size", "⌘0"), ("Full screen", "⌃⌘F")];
 const VOLANT: Keys = &[
-    ("Show or hide the sidebar", "⌘S"),
+    ("Show or hide the tabs", "⌘S"),
+    ("Tabs at the side or on top", "⌥⌘S"),
     ("Bookmark the page", "⇧⌘D"),
     ("Bookmarks", "⇧⌘O"),
     ("History", "⌘Y"),

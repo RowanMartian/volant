@@ -8,6 +8,7 @@
 
 pub mod actions;
 pub mod anim;
+pub mod bar;
 pub mod blocking;
 pub mod command;
 pub mod crypto;
@@ -20,6 +21,7 @@ pub mod switcher;
 pub mod lights;
 mod menu;
 pub mod system;
+pub mod tabs;
 pub mod theme;
 pub mod ui;
 pub mod updater;
@@ -29,6 +31,7 @@ pub mod pages;
 mod palette;
 mod sheet;
 mod smoke;
+mod smoke_tabs;
 pub mod vault;
 mod water;
 pub mod web;
