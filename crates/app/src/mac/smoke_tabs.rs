@@ -4,7 +4,7 @@
 
 use super::smoke::{slowly, Step};
 use super::tabs::tabs_in_window;
-use super::{actions, anim, bar, switcher, tabs, theme, ui, with, Browser};
+use super::{actions, anim, bar, lights, switcher, tabs, theme, ui, with, Browser};
 use crate::shared::pages::handle;
 use objc2_foundation::NSRect;
 use std::sync::{Arc, Mutex};
@@ -148,8 +148,11 @@ pub fn steps() -> Vec<Step> {
             let _ = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-v", "-V", &secs.to_string(), &at, &to]).spawn();
         }))
     };
+    let lights_then = Arc::new(Mutex::new((0, 0)));
+    let then = lights_then.clone();
     let mut all: Vec<Step> = vec![
-        (0.3, Box::new(|b, _| {
+        (0.3, Box::new(move |b, _| {
+            *then.lock().unwrap() = lights::at_drawing();
             theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
             theme::refresh(b);
             b.settings.onboarded = true;
@@ -368,6 +371,14 @@ pub fn steps() -> Vec<Step> {
         b.settings.motion = true;
         anim::refresh(b);
         slowly(b, 1.0);
+    })));
+    // The window's own buttons: titles change all the time, and macOS lays its title bar out each time.
+    for i in 0..20 {
+        all.push((0.05, Box::new(move |b, _| b.window.setTitle(&super::ns(&format!("Another title {i}"))))));
+    }
+    all.push((0.2, Box::new(move |_, t| {
+        let ((caught, drawn), was) = (lights::at_drawing(), *lights_then.lock().unwrap());
+        t.check(&format!("the window's buttons were never drawn out of place ({} times; put back just before it {} times)", drawn - was.1, caught - was.0), drawn == was.1);
     })));
     all.push((0.3, Box::new(|b, _| b.window.toggleFullScreen(None))));
     all.push(right(3.0, "in full screen", "97-full"));
