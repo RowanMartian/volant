@@ -590,7 +590,10 @@ fn fluid() -> Vec<Step> {
         let saw = saw.lock().unwrap();
         // (A Mac that's busy can make more of a gap than a pointer does; it dims in one that long, and is back.)
         let held = saw.windows(2).any(|w| w[0].2.is_none() && w[1].0 - w[0].0 > 0.08);
-        let (lit, there) = (saw.iter().all(|s| s.1 > if held { 0.5 } else { 0.99 }), super::ui::is_tab_lit(b, 0));
+        // (Held up for longer than that over nothing, it's right to go out. What's seen until it's back says nothing.)
+        let stuck: Vec<f64> = saw.windows(2).filter(|w| w[0].2.is_none() && w[1].0 - w[0].0 > 0.2).map(|w| w[1].0).collect();
+        let judged: Vec<f64> = saw.iter().filter(|s| !stuck.iter().any(|t| (0.0..0.3).contains(&(s.0 - t)))).map(|s| s.1).collect();
+        let (lit, there) = (judged.len() > 6 && judged.iter().all(|l| *l > if held { 0.5 } else { 0.99 }), super::ui::is_tab_lit(b, 0));
         if held || !lit || !there {
             t.say(&format!("(when, how much of the light, over what: {saw:.2?})"));
             t.say(&format!("and at the end {:?}, at tab 0: {there}", super::ui::tabs_on_screen(b)));
