@@ -52,6 +52,8 @@ pub struct Strip {
     held: Cell<Option<(TabId, f64)>>,
     /// How far they're to be scrolled once they've got there, in the other layout.
     then: Cell<Option<f64>>,
+    /// Where they begin and how wide the window was, when they were last put along the top.
+    room: Cell<(f64, f64)>,
     /// Where the first of them would be in the list: while they fly, that's the whole window.
     from: Cell<(f64, f64)>,
 }
@@ -98,6 +100,7 @@ pub fn layout_rows(b: &Browser) {
     let (frame, slots, long) = places(b);
     let room = if top { frame.size.width } else { frame.size.height };
     let front = ui.rows.iter().position(|r| Some(r.id) == b.tabs.active);
+    let other = top && s.room.replace((frame.origin.x, ui.root.frame().size.width)) != (frame.origin.x, ui.root.frame().size.width);
     let from = if bar::flies(b) {
         // Nothing cuts them off on the way: what they're in is as large as the window.
         let then = front.map_or(0.0, |i| strip::reveal(0.0, slots[i], long, room));
@@ -115,8 +118,11 @@ pub fn layout_rows(b: &Browser) {
         ui.list.setFrame(if top { rect(0.0, 0.0, long.max(frame.size.width), ROW_H) } else { rect(0.0, 0.0, SIDEBAR_W, long.max(frame.size.height)) });
         match s.then.take() {
             Some(at) => scroll_to(b, at),
+            // In another room the one in front still shows.
+            None if other && s.held.get().is_none() => scroll_to(b, front.map_or(0.0, |i| strip::reveal(scrolled(b), slots[i], long, room))),
             // (Fewer than there were may not reach as far.)
             None if top => scroll_to(b, scrolled(b).clamp(0.0, (long - room).max(0.0))),
+            None if ui.scroll.contentView().bounds().origin.x != 0.0 => scroll_to(b, 0.0),
             None => {}
         }
         (0.0, 0.0)
@@ -579,9 +585,26 @@ pub fn let_go(b: &mut Browser) {
 
 // ---------------------------------------------------------------- from one layout to the other
 
+/// How wide a tab's name is, or 0 with none, and how much of it shows.
+pub struct Name {
+    wide: f64,
+    shown: f64,
+}
+
+/// When none of the names can be seen on the way.
+const NAMES: f64 = 0.13;
+
+fn name(r: &Row) -> Name {
+    Name { wide: if r.title.isHidden() { 0.0 } else { r.title.frame().size.width }, shown: anim::shown(&r.title) }
+}
+
+pub fn names(b: &Browser) -> Vec<Name> {
+    b.ui.rows.iter().map(name).collect()
+}
+
 /// The tabs fly to where they've just been put, one after another, from where they
 /// were (and that could be seen there, if it was in `room`). Says how long the last one waits.
-pub fn fly(b: &Browser, was: &Was, room: Option<NSRect>) -> f64 {
+pub fn fly(b: &Browser, was: &Was, names: &[Name], room: Option<NSRect>) -> f64 {
     let (rest, ..) = places(b);
     let held_by = |r: NSRect, v: &NSRect| {
         let (x, y) = (v.origin.x + v.size.width / 2.0, v.origin.y + v.size.height / 2.0);
@@ -604,14 +627,22 @@ pub fn fly(b: &Browser, was: &Was, room: Option<NSRect>) -> f64 {
         anim::travel(&r.hit, was.origin.x - now.origin.x, was.origin.y - now.origin.y, wait);
         let more = was.size.width - now.size.width;
         anim::travel(&r.close, more, 0.0, wait);
-        if more.abs() > 20.0 {
-            // Its name is cut to another length, or comes and goes.
-            anim::fade(&r.title, 0.0, 0.3);
+        let name = names.get(i).filter(|n| more.abs() > 20.0 && (n.wide - name(r).wide).abs() > 1.0);
+        if let Some(n) = name {
+            // Its name goes as it was, and is back in its other length once they're apart: they'd be over each other.
+            let mut f = r.title.frame();
+            f.size.width = n.wide;
+            r.title.setFrame(f);
+            r.title.setHidden(n.wide < 1.0);
+            let late = wait * 60.0;
+            anim::veil(&r.title, (0..=30).map(|k| f64::max(n.shown * (1.0 - k as f64 / 5.0), (k as f64 - 11.0 - late) / 8.0).clamp(0.0, 1.0)));
         }
         if Some(r.id) == b.tabs.active {
             b.ui.pools[2].plate.ride(*was, now, volant_core::water::PANEL, wait);
         }
     }
+    let turn = b.ui.bar.turn();
+    super::after(NAMES, move || super::with(move |b| if bar::flies(b) && b.ui.bar.turn() == turn { b.ui.rows.iter().for_each(|r| dress(b, r)) }));
     last
 }
 
@@ -620,6 +651,7 @@ pub fn land(b: &Browser) {
     for r in &b.ui.rows {
         anim::release(&r.hit);
         anim::release(&r.close);
+        anim::release(&r.title);
     }
 }
 

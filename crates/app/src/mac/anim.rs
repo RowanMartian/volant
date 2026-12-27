@@ -89,6 +89,11 @@ pub fn veil(v: &NSView, all: impl Iterator<Item = f64>) {
     layer.addAnimation_forKey(&a, Some(&ns("volant.veil")));
 }
 
+/// How much of `v` shows this moment.
+pub fn shown(v: &NSView) -> f64 {
+    v.layer().and_then(|l| unsafe { l.presentationLayer() }).map_or(1.0, |l| l.opacity() as f64)
+}
+
 /// `v` is where it is again, and all there.
 pub fn release(v: &NSView) {
     if let Some(l) = v.layer() {

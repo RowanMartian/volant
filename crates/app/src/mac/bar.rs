@@ -39,6 +39,12 @@ pub struct Bar {
     turn: Cell<u32>,
 }
 
+impl Bar {
+    pub fn turn(&self) -> u32 {
+        self.turn.get()
+    }
+}
+
 thread_local! {
     /// The same, for the views, which are asked while the browser's busy.
     static TOP: Cell<bool> = const { Cell::new(false) };
@@ -215,7 +221,7 @@ fn fly(b: &mut Browser) {
     let movers = movers(b);
     let was: Vec<NSRect> = movers.iter().map(|(v, _)| at(b, v)).collect();
     let hop: Vec<NSRect> = hoppers(&b.ui).iter().map(|v| at(b, v)).collect();
-    let rows = tabs::seen(b);
+    let (rows, names) = (tabs::seen(b), tabs::names(b));
     let (plus, page) = (at(b, &b.ui.new_tab), at(b, &b.ui.content));
     let parts = switcher::seen(b);
     b.ui.stop_panel();
@@ -251,7 +257,7 @@ fn fly(b: &mut Browser) {
         anim::fade(&ui.address_text, 0.0, 0.35);
     }
     switcher::fly(b, &parts, movers[4].1);
-    let last = tabs::fly(b, &rows, room);
+    let last = tabs::fly(b, &rows, &names, room);
     let wait = if top { last } else { 0.0 };
     let now = ui.new_tab.frame();
     anim::travel(&ui.new_tab, plus.origin.x - now.origin.x, plus.origin.y - now.origin.y, wait);

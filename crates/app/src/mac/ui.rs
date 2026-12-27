@@ -251,6 +251,8 @@ impl Ui {
 
         let scroll = Scroller::new(rect(0.0, LIST_TOP, SIDEBAR_W, h - LIST_TOP - FOOTER_H), mtm);
         scroll.setDrawsBackground(false);
+        // (Up there it would keep what's in it clear of the title bar, and leave presses to that.)
+        scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setScrollerStyle(NSScrollerStyle::Overlay);

@@ -64,7 +64,8 @@ fn wrong(b: &Browser) -> Vec<String> {
         must("the second row overlaps", end(at(&b.ui.reload.hit)) < a.origin.x && end(a) < h.origin.x && end(h) < s.origin.x && end(s) <= size.width - 8.0);
         must("the button for the side is there", b.ui.toggle.hit.isHidden());
     } else {
-        must("the tabs aren't under each other", rows.iter().all(|r| near(r.1.origin.x, 10.0) && near(r.1.size.width, 232.0)) && rows.windows(2).all(|w| w[1].1.origin.y - w[0].1.origin.y > 35.0));
+        let first = rows.iter().take(3).map(|r| format!("{:.0} {:.0} {:.0}", r.1.origin.x, r.1.origin.y, r.1.size.width)).collect::<Vec<_>>().join(", ");
+        must(&format!("the tabs aren't under each other: {first}"), rows.iter().all(|r| near(r.1.origin.x, 10.0) && near(r.1.size.width, 232.0)) && rows.windows(2).all(|w| w[1].1.origin.y - w[0].1.origin.y > 35.0));
         must("the page isn't beside them", near(page.origin.x, 252.0) && near(page.origin.y, 8.0) && near(end(page), size.width - 8.0));
         must("the address isn't at the side", near(b.ui.address.frame().origin.x, 10.0) && near(b.ui.address.frame().size.width, 232.0));
         must("the button to hide it isn't there", !b.ui.toggle.hit.isHidden());
@@ -275,9 +276,11 @@ pub fn steps() -> Vec<Step> {
         t.check(&format!("the last one is scrolled to ({:.0} to {:.0}, in {:.0} to {:.0})", r.origin.x, r.origin.x + r.size.width, s.origin.x, s.origin.x + s.size.width), r.origin.x >= s.origin.x - 0.5 && r.origin.x + r.size.width <= s.origin.x + s.size.width + 0.5);
         t.check("the tabs are cut off at the edge", b.ui.list.frame().size.width > s.size.width);
         (t.shot)("87-last");
+        t.say(&format!("scrolled to {:.0} before", b.ui.scroll.contentView().bounds().origin.x));
         switcher::try_swipe(b, 0, 400);
     })));
-    all.push((0.6, Box::new(|b, t| {
+    all.push((0.1, Box::new(|b, t| t.say(&format!("and to {:.0} just after", b.ui.scroll.contentView().bounds().origin.x)))));
+    all.push((0.5, Box::new(|b, t| {
         let (rows, s) = (tabs_in_window(b), b.ui.scroll.frame());
         t.check(&format!("a scroll brings the first ones back ({:.0})", rows[0].1.origin.x - s.origin.x), rows[0].1.origin.x > s.origin.x - 320.0);
     })));

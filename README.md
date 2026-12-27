@@ -72,6 +72,11 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   switcher, tabs, buttons, switches and menus of both systems: on the Mac every frame is worked out ahead and handed to Core Animation
   (`mac/water.rs`), on GNOME a widget draws it while it moves (`linux/water.rs`). Nothing runs once it's still. Volant's own pages
   on the Mac do the same in `assets/pages/water.js`. Settings has a switch, and with the system set to reduce motion everything keeps still.
+- **Tabs at the side, or along the top** (`strip.rs` in the core; `mac/bar.rs` and `mac/tabs.rs`; `linux/board.rs`, `linux/tabs.rs`
+  and `linux/chrome.rs`): Settings, the menu behind the gear, or ⌥⌘S (Ctrl+Alt+S) chooses. It's the same tabs, buttons and address
+  in both, and they fly from where they were to where they are, over the page. Where each tab goes, how they share the room, when
+  the row scrolls and whose place a dragged tab takes is worked out in the core, once for both systems. While you close one tab
+  after another along the top the others keep their width, so the next close button comes to the pointer.
 - **The sidebar** (`linux/panel.rs`, `mac/ui.rs`): it and the page are pushed along as one sheet when it's hidden or shown. The
   website's width changes once, not at every step, so it isn't laid out over and over on the way.
 - **Menus** (`shared/menus.rs`): what's on each is written once, and drawn by `mac/sheet.rs` and `linux/menu.rs`. A menu pours out
@@ -93,7 +98,7 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
 - Volant's own pages (new tab, settings, history, bookmarks, passwords, import, blocker, welcome, errors) are GTK widgets
   as well (`src/linux/pages`), not HTML. Each is still a page in its tab: Back, sleep and sessions work as anywhere.
   Reader is HTML, being a web page's text, in the desktop's colours.
-- In a narrow window the sidebar slides over the page.
+- In a narrow window the sidebar slides over the page. Tabs along the top stay there, and get narrower.
 - Pages run in WebKitGTK's sandbox. Video, sound and codecs are GStreamer's, as installed on the system.
 - Updates come by installing a newer bundle; Volant doesn't replace itself on Linux.
 

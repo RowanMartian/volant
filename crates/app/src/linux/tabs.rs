@@ -46,6 +46,8 @@ pub struct Strip {
     room: Cell<f64>,
     most: Cell<Option<f64>>,
     pointer: Cell<Option<(f64, f64)>>,
+    /// How far the list was scrolled then.
+    under: Cell<(f64, f64)>,
     held: RefCell<Option<Held>>,
     roll: Cell<Spring>,
     beat: Beat,
@@ -71,7 +73,7 @@ impl Strip {
             gtk_viewport_set_scroll_to_focus(view, 1);
             gtk_scrolled_window_set_child(scroll, view);
         }
-        let me = Rc::new(Self { board, pool, scroll, top: Cell::new(false), tabs: RefCell::default(), slots: RefCell::default(), front: Cell::new(NULL), lifted: Cell::new(None), room: Cell::new(0.0), most: Cell::new(None), pointer: Cell::new(None), held: RefCell::new(None), roll: Cell::new(Spring::new(0.0)), beat: Beat::default() });
+        let me = Rc::new(Self { board, pool, scroll, top: Cell::new(false), tabs: RefCell::default(), slots: RefCell::default(), front: Cell::new(NULL), lifted: Cell::new(None), room: Cell::new(0.0), most: Cell::new(None), pointer: Cell::new(None), under: Cell::new((0.0, 0.0)), held: RefCell::new(None), roll: Cell::new(Spring::new(0.0)), beat: Beat::default() });
         let it = Rc::downgrade(&me);
         me.board.plan(move |board, _, _| if let Some(me) = it.upgrade() { me.place(board) });
         let pool = Rc::downgrade(&me.pool);
@@ -88,6 +90,9 @@ impl Strip {
             on(drag, "drag-end", dropped as *const (), 0);
             on(drag, "cancel", let_go as *const (), 0);
             gtk_widget_add_controller(me.board.root, drag);
+            for a in me.bars() {
+                on(a, "value-changed", scrolls as *const (), 0);
+            }
         }
         me.along(false);
         me
@@ -303,10 +308,19 @@ impl Strip {
 
     fn point(&self, at: Option<(f64, f64)>) {
         self.pointer.set(at);
+        self.under.set(self.scrolled());
         // (What's in your hand isn't what you could take.)
         self.pool.point_on(self.board.root, at.filter(|_| !self.held.borrow().as_ref().is_some_and(|h| h.moves)));
         if at.is_none() && self.most.take().is_some() {
             super::later(|| with(|b| b.ui.chrome.change()));
+        }
+    }
+
+    /// The list was scrolled under the pointer, which is at another tab now though it never moved.
+    fn slid(&self) {
+        let (now, was) = (self.scrolled(), self.under.get());
+        if let Some((x, y)) = self.pointer.get().filter(|_| now != was) {
+            self.point(Some((x + now.0 - was.0, y + now.1 - was.1)));
         }
     }
 
@@ -403,6 +417,12 @@ unsafe extern "C" fn over(_: P, x: c_double, y: c_double, _: P) {
 
 unsafe extern "C" fn left(_: P, _: P) {
     try_with(|b| strip(b).point(None));
+}
+
+unsafe extern "C" fn scrolls(_: P, _: P) {
+    later(|| {
+        try_with(|b| strip(b).slid());
+    });
 }
 
 unsafe extern "C" fn taken(_: P, x: c_double, y: c_double, _: P) {
