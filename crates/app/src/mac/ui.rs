@@ -585,7 +585,7 @@ pub fn update_chrome(b: &Browser) {
     ui.shield.img.setImage(symbol(if protected { "shield" } else { "shield.slash" }, SHIELD_PT, Weight::Medium).as_deref());
     views::tint(&ui.shield.img, if protected { t.text2 } else { t.text3 });
     ui.shield.hit.setToolTip(Some(&ns(&if !b.settings.ublock {
-        "Blocking is off (Settings → Block ads and trackers)".to_string()
+        "Blocking is off (Settings → Privacy)".to_string()
     } else if protected {
         format!("Blocking ads and trackers on {web_host}. Click to turn off for this site. Powered by uBlock")
     } else {

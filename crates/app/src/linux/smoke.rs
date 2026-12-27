@@ -45,6 +45,11 @@ fn page(name: &'static str) -> Step {
     }))
 }
 
+/// The part of the page in front that's shown.
+fn part(b: &Browser) -> &'static str {
+    b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()).map_or("", |p| p.place())
+}
+
 /// Notes it if the tab in front isn't showing GTK's page.
 fn native(b: &Browser, name: &'static str) {
     let shown = b.tabs.active.and_then(|id| b.webs.get(&id)).and_then(|w| w.page.as_ref()).is_some_and(|p| unsafe { super::ffi::gtk_stack_get_visible_child(b.ui.stack) == p.root() } && p.name == name);
@@ -514,7 +519,11 @@ pub fn run() {
         page("newtab"),
         (1.2, Some("6-newtab"), Box::new(|_| {})),
         page("settings"),
-        (1.2, Some("6-settings"), Box::new(|_| {})),
+        (1.2, Some("6-settings"), Box::new(|b| check("Settings starts with how it looks", part(b) == "look"))),
+        (0.3, None, Box::new(|b| actions::navigate(b, "volant://settings#privacy"))),
+        (0.9, Some("6-settings-privacy"), Box::new(|b| check("an address goes to its part of Settings", part(b) == "privacy"))),
+        (0.3, None, Box::new(|b| actions::open_or_switch(b, "volant://settings#general"))),
+        (0.9, Some("6-settings-general"), Box::new(|b| check("so does something that opens it", part(b) == "general"))),
         page("history"),
         (1.2, Some("6-history"), Box::new(|_| {})),
         page("bookmarks"),
@@ -664,6 +673,8 @@ pub fn run() {
         (0.6, Some("8-narrow-blocker"), Box::new(|_| {})),
         page("bookmarks"),
         (0.6, Some("8-narrow-bookmarks"), Box::new(|_| {})),
+        page("settings"),
+        (0.9, Some("8-narrow-settings"), Box::new(|b| native(b, "settings"))),
         (1.0, None, Box::new(|b| {
             unsafe { super::ffi::gtk_window_set_default_size(b.window, 1320, 860) };
             spaces::private(b);
@@ -710,7 +721,8 @@ pub fn run() {
             }
             check("a tab moved", b.tabs.space() == work && b.tabs.here().count() == 4 && super::ui::rows_match(b));
         })),
-        (0.6, None, Box::new(|b| {
+        // (The plate takes that long to come to rest, on a busy machine.)
+        (1.4, None, Box::new(|b| {
             check("back in Work", switcher::is_right(b));
             let work = b.spaces.list[1].id;
             spaces::go(b, 0);

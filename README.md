@@ -58,7 +58,7 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   folder (`shared/locker.rs`), which only the user can open. With a pass, every file in it is sealed: AES-256-CTR and HMAC-SHA256
   for each 128 KiB, under a random key that the pass wraps (PBKDF2-HMAC-SHA512, at least 600,000 rounds). It locks when unused, and
   on quitting. Mail is read over IMAP and TLS, straight from the servers, and isn't sent. A message runs no scripts, and loads
-  nothing from elsewhere unless asked to. The holder in the middle of the bottom bar has a button for each, and Settings a switch for each button.
+  nothing from elsewhere unless asked to. The holder in the middle of the bottom bar has a button for each, and Settings → Look shows or hides each button.
 - **Import** (`shared/import.rs`): bookmarks and history from Chrome and its relatives, Firefox and Safari, read from a copy with
   the system's own SQLite.
 
@@ -71,9 +71,9 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   the drop where they meet. The same Rust works it out for the
   switcher, tabs, buttons, switches and menus of both systems: on the Mac every frame is worked out ahead and handed to Core Animation
   (`mac/water.rs`), on GNOME a widget draws it while it moves (`linux/water.rs`). Nothing runs once it's still. Volant's own pages
-  on the Mac do the same in `assets/pages/water.js`. Settings has a switch, and with the system set to reduce motion everything keeps still.
+  on the Mac do the same in `assets/pages/water.js`. Settings → Look has a switch, and with the system set to reduce motion everything keeps still.
 - **Tabs at the side, or along the top** (`strip.rs` in the core; `mac/bar.rs` and `mac/tabs.rs`; `linux/board.rs`, `linux/tabs.rs`
-  and `linux/chrome.rs`): Settings, the menu behind the gear, or ⌥⌘S (Ctrl+Alt+S) chooses. It's the same tabs, buttons and address
+  and `linux/chrome.rs`): Settings → Look, the menu behind the gear, or ⌥⌘S (Ctrl+Alt+S) chooses. It's the same tabs, buttons and address
   in both, and they fly from where they were to where they are, over the page. Where each tab goes, how they share the room, when
   the row scrolls and whose place a dragged tab takes is worked out in the core, once for both systems. While you close one tab
   after another along the top the others keep their width, so the next close button comes to the pointer.

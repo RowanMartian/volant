@@ -186,7 +186,7 @@ const SHADES: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearan
 
 impl Shades {
     pub fn new(b: &Browser) -> Self {
-        const SIZE: (f64, f64) = (96.0, 64.0);
+        const SIZE: (f64, f64) = (84.0, 56.0);
         const HALF: f64 = 0.64;
         let small = [((0.0, HALF), "light first-half"), ((HALF, 1.0), "dark second-half"), ((0.0, 1.0), "light"), ((0.0, 1.0), "dark")].map(|(part, look)| Small::new(b.settings.top, SIZE, part, look));
         let both = row(0);

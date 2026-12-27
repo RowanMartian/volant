@@ -249,7 +249,7 @@ impl Pool {
         let near = |a: f64, b: f64| (a - b).abs() < 1.5;
         let good = !self.last.on() && to.is_some_and(|t| near(t.x, d.at().x) && near(t.y, d.at().y) && near(t.w, d.at().w) && near(t.h, d.at().h)) && d.seen() == 1.0;
         if !good {
-            eprintln!("water: it's at {:?}, for {to:?}", d.at());
+            eprintln!("water: it's at {:?}, for {to:?}, {} seen, {}", d.at(), d.seen(), if self.last.on() { "going" } else { "still" });
         }
         good
     }
@@ -843,6 +843,10 @@ impl Choice {
     /// Its buttons.
     pub fn parts(&self) -> &[P] {
         &self.parts
+    }
+
+    pub fn now(&self) -> usize {
+        self.now.get()
     }
 
     /// That's the one now. False if it was already.

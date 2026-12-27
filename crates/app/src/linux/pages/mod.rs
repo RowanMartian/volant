@@ -51,6 +51,10 @@ pub trait Page {
     fn key(&self, _: &mut Browser, _mods: std::ffi::c_uint, _key: std::ffi::c_uint) -> bool {
         false
     }
+    /// The part of it that's shown.
+    fn place(&self) -> &'static str {
+        ""
+    }
     /// Shows the part of it with this name.
     fn go(&self, _place: &str) {}
 }
@@ -352,6 +356,10 @@ impl Panes {
             gtk_widget_set_halign(bar, START);
             Self { bar, stack, parts, choice, beside: side }
         }
+    }
+
+    pub fn now(&self) -> usize {
+        self.choice.now()
     }
 
     /// What's chosen slides in from its side, or (chosen from beside it) comes up where the last one was.

@@ -93,20 +93,22 @@ struct Moment {
 }
 
 fn watch(o: Arc<Mutex<Vec<Moment>>>, from: Instant) {
-    with(move |b| {
-        let mut all: Vec<f64> = Vec::new();
-        for v in b.ui.rows.iter().take(3).map(|r| &*r.hit as &objc2_app_kit::NSView).chain([&*b.ui.content as &objc2_app_kit::NSView]) {
-            let r = anim::seen(v, &b.ui.root);
-            all.extend([r.origin.x, r.origin.y]);
-        }
-        let a = anim::seen(&b.ui.address, &b.ui.root);
-        all.push(a.origin.x + a.size.width);
-        let at = from.elapsed().as_secs_f64();
-        o.lock().unwrap().push(Moment { at, flies: bar::flies(b), all });
-        if at < 1.3 {
-            super::after(1.0 / 120.0, move || watch(o, from));
-        }
-    });
+    with(move |b| look(b, o, from));
+}
+
+fn look(b: &Browser, o: Arc<Mutex<Vec<Moment>>>, from: Instant) {
+    let mut all: Vec<f64> = Vec::new();
+    for v in b.ui.rows.iter().take(3).map(|r| &*r.hit as &objc2_app_kit::NSView).chain([&*b.ui.content as &objc2_app_kit::NSView]) {
+        let r = anim::seen(v, &b.ui.root);
+        all.extend([r.origin.x, r.origin.y]);
+    }
+    let a = anim::seen(&b.ui.address, &b.ui.root);
+    all.push(a.origin.x + a.size.width);
+    let at = from.elapsed().as_secs_f64();
+    o.lock().unwrap().push(Moment { at, flies: bar::flies(b), all });
+    if at < 1.3 {
+        super::after(1.0 / 120.0, move || watch(o, from));
+    }
 }
 
 /// Goes to the other layout, and says whether that was one smooth way there.
@@ -115,8 +117,10 @@ fn flight(top: bool, name: &'static str) -> Vec<Step> {
     let s = seen.clone();
     vec![
         (0.6, Box::new(move |b, _| {
-            watch(s.clone(), Instant::now());
+            // (The first look is from before it: not from between being told to go, and going.)
+            look(b, s.clone(), Instant::now());
             ui::turn(b, top);
+            objc2_quartz_core::CATransaction::flush();
         })),
         (1.7, Box::new(move |_, t| {
             let all = seen.lock().unwrap();

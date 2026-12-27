@@ -94,6 +94,9 @@ impl Page for Rc<Settings> {
             _ => {}
         }
     }
+    fn place(&self) -> &'static str {
+        PARTS.get(self.panes.now()).map_or("", |p| p.0)
+    }
     fn go(&self, place: &str) {
         if let Some(i) = PARTS.iter().position(|p| p.0 == place) {
             self.panes.show(i);
@@ -204,7 +207,7 @@ fn frame(scroll: P, beside: P, title: P, panes: Rc<Panes>, heads: Vec<P>) -> P {
         let left = ((w - BESIDE - WIDE) / 2.0).max(0.0);
         b.put(side, Place::new(left + 18.0, 0.0, BESIDE - 28.0, h));
         if was.replace(Some(both)) != Some(both) {
-            let (panes, heads) = (panes.clone(), heads.clone());
+            let (panes, heads, me) = (panes.clone(), heads.clone(), b.root);
             // (Not while places are given out.)
             later(move || unsafe {
                 show(side, both);
@@ -212,6 +215,12 @@ fn frame(scroll: P, beside: P, title: P, panes: Rc<Panes>, heads: Vec<P>) -> P {
                 heads.iter().for_each(|w| show(*w, both));
                 gtk_widget_set_margin_start(clamp, if both { BESIDE as c_int } else { 0 });
                 panes.slide(!both);
+                // It needs what the parts do, in a narrow window.
+                let mut least = 0;
+                gtk_widget_measure(scroll, 0, -1, &mut least, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                if let Some(b) = Board::of(me) {
+                    b.ask(least as f64 - if both { BESIDE } else { 0.0 }, 200.0);
+                }
             });
         }
     });
