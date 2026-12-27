@@ -148,11 +148,8 @@ pub fn steps() -> Vec<Step> {
             let _ = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-v", "-V", &secs.to_string(), &at, &to]).spawn();
         }))
     };
-    let lights_then = Arc::new(Mutex::new((0, 0)));
-    let then = lights_then.clone();
     let mut all: Vec<Step> = vec![
-        (0.3, Box::new(move |b, _| {
-            *then.lock().unwrap() = lights::at_drawing();
+        (0.3, Box::new(|b, _| {
             theme::apply_appearance(volant_core::store::Appearance::Light, b.mtm);
             theme::refresh(b);
             b.settings.onboarded = true;
@@ -372,14 +369,26 @@ pub fn steps() -> Vec<Step> {
         anim::refresh(b);
         slowly(b, 1.0);
     })));
-    // The window's own buttons: titles change all the time, and macOS lays its title bar out each time.
-    for i in 0..20 {
-        all.push((0.05, Box::new(move |b, _| b.window.setTitle(&super::ns(&format!("Another title {i}"))))));
+    // The window's own buttons stay put as the title changes, which macOS lays its title bar out for:
+    // looked at right then, before anything's drawn, and filmed.
+    all.push(film("99-buttons", 10));
+    all.push((1.2, Box::new(|_, _| {})));
+    let off = Arc::new(Mutex::new(Vec::new()));
+    for i in 0..60 {
+        let off = off.clone();
+        all.push((0.1, Box::new(move |b, _| {
+            actions::select_index(b, i % 3);
+            let at = lights::middles(&b.window);
+            if at.len() != 3 || at.iter().any(|m| !near(m.1, lights::CENTER_Y)) {
+                off.lock().unwrap().push(format!("{at:.0?}"));
+            }
+        })));
     }
-    all.push((0.2, Box::new(move |_, t| {
-        let ((caught, drawn), was) = (lights::at_drawing(), *lights_then.lock().unwrap());
-        t.check(&format!("the window's buttons were never drawn out of place ({} times; put back just before it {} times)", drawn - was.1, caught - was.0), drawn == was.1);
+    all.push((0.3, Box::new(move |_, t| {
+        let off = off.lock().unwrap();
+        t.check(&format!("the window's buttons stay put through 60 changes of tab (out of place after {} of them {})", off.len(), off.first().cloned().unwrap_or_default()), off.is_empty());
     })));
+    all.push((3.0, Box::new(|_, _| {})));
     all.push((0.3, Box::new(|b, _| b.window.toggleFullScreen(None))));
     all.push(right(3.0, "in full screen", "97-full"));
     all.push((0.1, Box::new(|b, _| b.window.toggleFullScreen(None))));

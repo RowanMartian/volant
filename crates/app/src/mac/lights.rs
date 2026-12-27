@@ -7,9 +7,7 @@
 //! watches the buttons themselves, and puts them back as they're moved. macOS
 //! doesn't say so every time (the green one can move without a word), so it
 //! also looks each time the app has done what it had to and is about to draw.
-//! (The title bar is laid out last of all, on the way to being drawn. So Volant
-//! has that done first, and then looks.) That's a few comparisons, and none at
-//! all while nothing happens.
+//! That's a few comparisons, and none at all while nothing happens.
 
 use super::delegate::Delegate;
 use super::rect;
@@ -18,7 +16,6 @@ use objc2::{sel, Message};
 use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowButton, NSWindowStyleMask};
 use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSRect};
-use objc2_quartz_core::CATransaction;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
@@ -29,7 +26,6 @@ const LEFT: f64 = 18.0;
 const MOST: u32 = 240;
 /// Core Animation draws at 2,000,000 in the order of things to do before a rest.
 const BEFORE_DRAWING: isize = 1_999_000;
-const AFTER_DRAWING: isize = 2_001_000;
 
 struct Held {
     window: Retained<NSWindow>,
@@ -47,9 +43,6 @@ thread_local! {
     /// How often they've been put back, ever and within this second.
     static MOVED: Cell<u32> = const { Cell::new(0) };
     static PULLED: Cell<bool> = const { Cell::new(false) };
-    /// How often the title bar's layout moved them just before they were drawn, and how often they were drawn elsewhere.
-    static CAUGHT: Cell<u32> = const { Cell::new(0) };
-    static DRAWN: Cell<u32> = const { Cell::new(0) };
     static LATELY: Cell<(Option<Instant>, u32)> = const { Cell::new((None, 0)) };
 }
 
@@ -57,43 +50,12 @@ thread_local! {
 pub fn hold(window: &NSWindow, delegate: &Delegate) {
     HELD.with(|h| *h.borrow_mut() = Some(Held { window: window.retain(), delegate: delegate.retain(), watched: Vec::new() }));
     place();
-    let look = |order: isize, then: fn()| {
-        let look = block2::RcBlock::new(move |_: *mut CFRunLoopObserver, _: CFRunLoopActivity| then());
-        let when = CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit;
-        let observer = unsafe { CFRunLoopObserver::with_handler(None, when.0, true, order, Some(&look)) };
-        if let Some(main) = CFRunLoop::main() {
-            main.add_observer(observer.as_deref(), unsafe { kCFRunLoopCommonModes });
-        }
-    };
-    look(BEFORE_DRAWING, before_drawing);
-    look(AFTER_DRAWING, after_drawing);
-}
-
-fn before_drawing() {
-    moved();
-    let window = HELD.with(|h| h.try_borrow().ok().and_then(|h| h.as_ref().map(|h| h.window.clone())));
-    let Some(window) = window.filter(|w| w.isVisible()) else { return };
-    let before = times_moved();
-    window.layoutIfNeeded();
-    moved();
-    if times_moved() != before {
-        CAUGHT.with(|c| c.set(c.get() + 1));
+    let look = block2::RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| moved());
+    let when = CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit;
+    let observer = unsafe { CFRunLoopObserver::with_handler(None, when.0, true, BEFORE_DRAWING, Some(&look)) };
+    if let Some(main) = CFRunLoop::main() {
+        main.add_observer(observer.as_deref(), unsafe { kCFRunLoopCommonModes });
     }
-}
-
-/// Should they have been drawn elsewhere all the same, they're drawn again at once, not whenever there's something else to do.
-fn after_drawing() {
-    let before = times_moved();
-    moved();
-    if times_moved() != before {
-        DRAWN.with(|d| d.set(d.get() + 1));
-        CATransaction::flush();
-    }
-}
-
-/// How often they were moved just before they were drawn (and put back in time), and how often they were drawn elsewhere.
-pub fn at_drawing() -> (u32, u32) {
-    (CAUGHT.with(|c| c.get()), DRAWN.with(|d| d.get()))
 }
 
 /// The x just after the last of them.
