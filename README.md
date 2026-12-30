@@ -77,6 +77,10 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   in both, and they fly from where they were to where they are, over the page. Where each tab goes, how they share the room, when
   the row scrolls and whose place a dragged tab takes is worked out in the core, once for both systems. While you close one tab
   after another along the top the others keep their width, so the next close button comes to the pointer.
+- **The Mac's own look** (`mac/glass.rs`, `assets/pages/glass.css`; macOS only, off unless it's chosen in Settings → Look or on the
+  first start): Apple's Liquid Glass through `NSGlassEffectView`, blur of what's behind the window, rounder corners, Apple's springs
+  and your Mac's accent colour. It's only what things are made of: nothing is moved or resized, and a test on a Mac compares the place
+  and size of every part of the window with it and without it. Before macOS 26 there's no Liquid Glass, so it's Apple's earlier blur.
 - **The sidebar** (`linux/panel.rs`, `mac/ui.rs`): it and the page are pushed along as one sheet when it's hidden or shown. The
   website's width changes once, not at every step, so it isn't laid out over and over on the way.
 - **Menus** (`shared/menus.rs`): what's on each is written once, and drawn by `mac/sheet.rs` and `linux/menu.rs`. A menu pours out
