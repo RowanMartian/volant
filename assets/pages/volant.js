@@ -79,7 +79,8 @@ window.volantMotion = (on) => document.documentElement.classList.toggle('still',
 /* The Mac's own look, or Volant's; and the accent that's chosen in System Settings. */
 window.volantGlass = (on, accent) => {
   document.documentElement.classList.toggle('glass', on);
-  document.documentElement.style.cssText = accent;
+  const at = document.documentElement.style;
+  ['--accent', '--accent-hover', '--accent-soft'].forEach((k, i) => { at.setProperty(k, accent.split(';')[i]?.split(':')[1] || ''); });
   window.volantStyle?.(on);
   // (What's behind things is as round as they are.)
   $$('.wet').forEach((x) => x.pool?.stir());

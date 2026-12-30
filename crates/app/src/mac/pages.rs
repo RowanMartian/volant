@@ -119,7 +119,7 @@ fn fill(template: &str, data: &str) -> Vec<u8> {
 }
 
 /// How a page is to look: see "still" in style.css, and glass.css.
-fn dress(page: String) -> String {
+pub fn dress(page: String) -> String {
     let class = [(!anim::wanted(), "still"), (glass::on(), "glass")].iter().filter(|c| c.0).map(|c| c.1).collect::<Vec<_>>().join(" ");
     if class.is_empty() { page } else { page.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" class=\"{class}\" style=\"{}\">", accent()), 1) }
 }

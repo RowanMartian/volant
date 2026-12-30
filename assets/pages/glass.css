@@ -78,6 +78,11 @@ html.glass{
 .glass .pop .field:focus{background:var(--fill-hover)}
 .glass .row .picker:hover{background:var(--fill-hover)}
 .glass :is(.pane,.step,.menu .inner > *,.arrive){animation-timing-function:var(--snappy)}
+/* The reader's tools float over what's read. */
+.glass .bar:has(.tools){background:none}
+.glass .bar .tools{border-radius:18px;background:var(--pane);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--rim)}
+.glass .bar .tools button{border-radius:15px}
+.glass .bar .tools button.on{background:var(--fill)}
 /* There's some colour for the glass to take on where there's nothing but the page. */
 .glass .airy{background:radial-gradient(60vw 70vh at 12% 0%,var(--accent-soft),transparent 70%),radial-gradient(60vw 80vh at 95% 100%,rgba(175,82,222,.13),transparent 70%),radial-gradient(50vw 50vh at 70% 10%,rgba(90,200,250,.13),transparent 70%),var(--bg);background-attachment:fixed}
 

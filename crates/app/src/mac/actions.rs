@@ -353,7 +353,7 @@ pub fn toggle_reader(b: &mut Browser) {
                     if b.tabs.active != Some(id) || b.tabs.get(id).map(|t| t.url != url).unwrap_or(true) {
                         return;
                     }
-                    let page = crate::shared::pages::reader_page(b, &a, &url);
+                    let page = super::pages::dress(crate::shared::pages::reader_page(b, &a, &url));
                     if let Some(w) = b.webs.get(&id) {
                         let base = NSURL::URLWithString(&ns(&crate::shared::pages::stand_in("reader", &url)));
                         unsafe { w.web.loadHTMLString_baseURL(&ns(&page), base.as_deref()) };
