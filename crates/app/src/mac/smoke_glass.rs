@@ -3,47 +3,74 @@
 //! it looks like and costs.
 
 use super::smoke::Step;
-use super::{actions, anim, find, glass, lights, rect, sheet, theme, ui, Browser};
+use super::{actions, anim, find, glass, lights, sheet, theme, ui, Browser};
 use crate::shared::pages::handle;
 use objc2_app_kit::NSView;
-use objc2_foundation::NSRect;
 use std::sync::{Arc, Mutex};
 use volant_core::store::Appearance;
 
-/// Where everything in the window is, apart from the glass itself.
-fn places(b: &Browser) -> Vec<NSRect> {
-    fn go(v: &NSView, root: &NSView, all: &mut Vec<NSRect>) {
-        all.push(v.convertRect_toView(v.bounds(), Some(root)));
-        v.subviews().iter().filter(|v| !glass::is_glass(v)).for_each(|v| go(&v, root, all));
+/// Where everything that's seen in the window is, to a tenth, and what it is.
+fn places(b: &Browser) -> Vec<(String, [i64; 4])> {
+    fn go(v: &NSView, root: &NSView, all: &mut Vec<(String, [i64; 4])>) {
+        if v.isHidden() || v.alphaValue() < 0.01 {
+            return;
+        }
+        let r = v.convertRect_toView(v.bounds(), Some(root));
+        all.push((v.class().to_string(), [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|n| (n * 10.0).round() as i64)));
+        v.subviews().iter().for_each(|v| go(&v, root, all));
     }
     let mut all = Vec::new();
     go(&b.ui.root, &b.ui.root, &mut all);
-    all.extend(lights::middles(&b.window).iter().map(|m| rect(m.0, m.1, 0.0, 0.0)));
+    all.extend(lights::middles(&b.window).iter().map(|m| ("light".into(), [(m.0 * 10.0).round() as i64, (m.1 * 10.0).round() as i64, 0, 0])));
     all
 }
+
+type Places = Arc<Mutex<Vec<(String, [i64; 4])>>>;
 
 fn turn(b: &mut Browser, on: bool) {
     handle(b, None, "set", if on { "glass=1" } else { "glass=0" });
 }
 
-/// The same places with it and without it.
-fn same(secs: f64, when: &'static str, name: &'static str) -> Vec<Step> {
-    let was: Arc<Mutex<Vec<NSRect>>> = Arc::default();
+/// The same places with it and without it: once with `open` done, which is gone again as it's turned.
+fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser)) -> Vec<Step> {
+    let was: Places = Arc::default();
     let (a, c) = (was.clone(), was);
     vec![
-        (secs, Box::new(move |b, t| {
+        (secs, Box::new(move |b, _| open(b))),
+        (1.0, Box::new(move |b, t| {
             *a.lock().unwrap() = places(b);
             t.check(&format!("{when}: there's no glass before it's asked for {:?}", glass::count(b)), glass::count(b) == (0, 0));
+            (t.shot)(&format!("{name}-0"));
             turn(b, true);
         })),
-        (0.8, Box::new(move |b, t| {
-            let (was, now, n) = (c.lock().unwrap(), places(b), glass::count(b));
-            let off = was.iter().zip(&now).filter(|(a, b)| a != b).count() + was.len().abs_diff(now.len());
-            t.check(&format!("{when}: all {} parts are where they were, and as large ({off} aren't)", was.len()), off == 0 && was.len() > 60);
+        (0.3, Box::new(move |b, _| open(b))),
+        (1.0, Box::new(move |b, t| {
+            // (There's more with it, for the glass: but each that was there is still.)
+            let (was, mut now, n) = (c.lock().unwrap(), places(b), glass::count(b));
+            let off: Vec<_> = was.iter().filter(|p| now.iter().position(|q| q == *p).map(|i| now.swap_remove(i)).is_none()).collect();
+            t.check(&format!("{when}: all {} parts are where they were, and as large ({} aren't {:?})", was.len(), off.len(), off.iter().take(6).collect::<Vec<_>>()), off.is_empty() && was.len() > 60);
             t.check(&format!("{when}: it's of glass {n:?}"), n.1 > 0 && (n.0 > 4 || !glass::is_liquid()));
             (t.shot)(name);
         })),
     ]
+}
+
+/// And without it again, as it was.
+fn off(name: &'static str) -> [Step; 2] {
+    [
+        (0.1, Box::new(|b, _| {
+            sheet::close();
+            super::find::close(b);
+            super::command::close(b);
+            turn(b, false);
+        })),
+        (0.6, Box::new(move |_, t| (t.shot)(name))),
+    ]
+}
+
+fn menu(b: &mut Browser) {
+    let at = b.ui.address.clone();
+    actions::asked(super::views::Kind::Address, 0, &at);
 }
 
 fn shot(secs: f64, name: &'static str) -> Step {
@@ -75,12 +102,18 @@ pub fn steps() -> Vec<Step> {
             actions::open_or_switch(b, "https://example.com/");
         })),
     ];
-    all.extend(same(3.0, "at the side", "g01-side"));
+    all.extend(same(3.0, "at the side", "g01-side", |_| {}));
+    all.extend(off("g01-side-2"));
+    all.extend(same(0.1, "a menu", "g18-menu", menu));
+    all.extend(off("g18-menu-2"));
+    all.extend(same(0.1, "the command bar", "g19-command", |b| super::command::open(b, super::command::Mode::NewTab, "exa")));
+    all.extend(off("g19-command-2"));
+    all.extend(same(0.1, "the find bar", "g20-find", find::open));
+    all.push((0.1, Box::new(|b, _| find::close(b))));
     all.push((0.1, Box::new(|b, _| super::smoke_tabs::rest_on(b, 1))));
     all.push(shot(0.6, "g02-side-over"));
     all.push((0.1, Box::new(|b, _| {
-        let at = b.ui.address.clone();
-        actions::asked(super::views::Kind::Address, 0, &at);
+        menu(b);
     })));
     all.push(shot(0.10, "g03-menu-early"));
     all.push(shot(0.8, "g04-menu"));
@@ -118,7 +151,7 @@ pub fn steps() -> Vec<Step> {
         turn(b, false);
         ui::turn(b, true);
     })));
-    all.extend(same(1.6, "along the top, in dark", "g13-top-dark"));
+    all.extend(same(1.6, "along the top, in dark", "g13-top-dark", |_| {}));
     all.push(shade(0.1, Appearance::Light));
     all.push(shot(0.8, "g14-top"));
     // From one to the other and back, with everything there.
@@ -140,8 +173,7 @@ pub fn steps() -> Vec<Step> {
         turn(b, true);
         b.settings.motion = false;
         anim::refresh(b);
-        let at = b.ui.address.clone();
-        actions::asked(super::views::Kind::Address, 0, &at);
+        menu(b);
     })));
     all.push((0.1, Box::new(|b, t| {
         t.check("kept still, a menu's there at once", sheet::says().1);

@@ -136,7 +136,7 @@ impl Sheet {
     }
 
     pub fn paint(&self) {
-        tint(&self.view);
+        tint(&self.view, false);
     }
 }
 
@@ -157,11 +157,16 @@ fn as_glass(v: &NSView) -> Option<&NSGlassEffectView> {
     if is_liquid() { v.downcast_ref() } else { None }
 }
 
-/// Private tabs' glass is stained, and nobody else's.
-fn tint(v: &NSView) {
+/// Private tabs' glass is stained. Buttons' is whiter than a light window, as Safari's are.
+fn tint(v: &NSView, button: bool) {
     if let Some(g) = as_glass(v) {
         let t = theme::current();
-        g.setTintColor(theme::is_private(&t).then(|| theme::ns(Rgba(t.side.0, t.side.1, t.side.2, 0.55))).as_deref());
+        let stain = if theme::is_private(&t) {
+            Some(Rgba(t.side.0, t.side.1, t.side.2, 0.55))
+        } else {
+            (button && !t.dark).then_some(Rgba(1.0, 1.0, 1.0, 0.6))
+        };
+        g.setTintColor(stain.map(theme::ns).as_deref());
     }
 }
 
@@ -197,7 +202,7 @@ pub fn behind(host: &NSView, there: bool, r: f64) {
     match under(host) {
         Some(v) if there && on() => {
             set_round(&v, r);
-            tint(&v);
+            tint(&v, true);
         }
         Some(v) => v.removeFromSuperview(),
         None if there && on() && is_liquid() => {
@@ -209,7 +214,7 @@ pub fn behind(host: &NSView, there: bool, r: f64) {
                 l.setZPosition(-3.0);
             }
             v.setCornerRadius(r);
-            tint(&v);
+            tint(&v, true);
         }
         None => {}
     }
@@ -268,7 +273,7 @@ struct Slide {
     inner: Option<Retained<Flipped>>,
     all: Vec<NSRect>,
     round: f64,
-    since: Option<f64>,
+    since: f64,
 }
 
 impl Slide {
@@ -283,6 +288,7 @@ impl Slide {
             // What's on it stays where it is while it grows.
             v.setBoundsOrigin(r.origin);
         }
+        self.view.layoutSubtreeIfNeeded();
         i < last
     }
 }
@@ -300,13 +306,11 @@ define_class!(
 
     impl Beat {
         #[unsafe(method(tick:))]
-        fn tick(&self, _l: &CADisplayLink) {
-            let now = CACurrentMediaTime();
+        fn tick(&self, l: &CADisplayLink) {
+            // (When this is on the screen, and with it what Core Animation moves.)
+            let now = l.targetTimestamp();
             let mut all = MOVING.with(|m| std::mem::take(&mut *m.borrow_mut()));
-            all.retain_mut(|s| {
-                let since = *s.since.get_or_insert(now);
-                s.show(now - since)
-            });
+            all.retain(|s| s.show((now - s.since).max(0.0)));
             let none = MOVING.with(|m| {
                 let mut m = m.borrow_mut();
                 m.append(&mut all);
@@ -328,7 +332,7 @@ pub fn slide(view: &NSView, inner: Option<&Flipped>, all: Vec<NSRect>, round: f6
     if all.is_empty() {
         return;
     }
-    let s = Slide { view: view.retain(), inner: inner.map(|v| v.retain()), all, round, since: None };
+    let s = Slide { view: view.retain(), inner: inner.map(|v| v.retain()), all, round, since: CACurrentMediaTime() };
     let can = anim::on() && s.all.len() > 2 && view.window().is_some() && view.respondsToSelector(sel!(displayLinkWithTarget:selector:));
     if !can {
         s.show(f64::MAX);

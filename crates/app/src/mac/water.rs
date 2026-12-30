@@ -110,6 +110,8 @@ pub struct Plate {
     /// It goes along with what it's behind: where that is at each frame.
     ride: RefCell<Vec<Place>>,
     round: f64,
+    /// It was last drawn that round.
+    drawn: Cell<f64>,
 }
 
 impl Plate {
@@ -120,7 +122,7 @@ impl Plate {
         if let Some(l) = host.layer() {
             l.insertSublayer_atIndex(&shape.layer, 0);
         }
-        Self { shape, drop: Cell::default(), since: Cell::new(0.0), ride: RefCell::default(), round }
+        Self { shape, drop: Cell::default(), since: Cell::new(0.0), ride: RefCell::default(), round, drawn: Cell::new(round) }
     }
 
     /// One that goes along with the pointer, under any other there.
@@ -135,6 +137,10 @@ impl Plate {
         let f = || self.shape.layer.setFillColor(Some(&theme::cg(c)));
         // (Another colour comes over it, where things move at all.)
         if anim::on() { f() } else { at_once(f) }
+        // (Another look has other corners.)
+        if self.drawn.get() != glass::round(self.round) {
+            self.change(|_| {});
+        }
     }
 
     /// How it is this moment.
@@ -158,6 +164,7 @@ impl Plate {
             d.settle();
         }
         self.drop.set(d);
+        self.drawn.set(glass::round(self.round));
         self.since.set(CACurrentMediaTime());
         let (lines, seen) = d.frames(glass::round(self.round), FRAMES).into_iter().unzip::<_, _, Vec<Outline>, Vec<f64>>();
         self.shape.play(&lines, Some(seen));
