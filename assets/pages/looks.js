@@ -34,6 +34,13 @@ function looks(box, top, then = () => {}) {
   window.volantTabs = (top) => { mark(top ? 'top' : 'side'); then(top); };
 }
 
+/* What Volant's made of: its own, or the Mac's (only that has the choice). */
+function styles(box, glass, liquid) {
+  const at = 'at-side', mac = liquid ? 'Liquid Glass, as in Safari' : 'Blur, and round corners';
+  window.volantStyle = ((mark) => (on) => mark(on ? '1' : '0'))(cards(box, [['0', 'Volant', 'Flat and quiet', smallWindow(at)], ['1', 'macOS', mac, smallWindow('mac ' + at)]],
+    glass ? '1' : '0', (v) => volant.send('set', 'glass=' + v)));
+}
+
 /* Light, dark, or as the system is: half of each. The small windows have their tabs where
    the real one has. Gives back what puts them there. */
 function shades(box, now, top) {

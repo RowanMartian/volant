@@ -6,7 +6,7 @@
 
 use super::theme::{self, Rgba};
 use super::views::{Flipped, Hit};
-use super::{anim, ns, rect};
+use super::{anim, glass, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
@@ -159,7 +159,7 @@ impl Plate {
         }
         self.drop.set(d);
         self.since.set(CACurrentMediaTime());
-        let (lines, seen) = d.frames(self.round, FRAMES).into_iter().unzip::<_, _, Vec<Outline>, Vec<f64>>();
+        let (lines, seen) = d.frames(glass::round(self.round), FRAMES).into_iter().unzip::<_, _, Vec<Outline>, Vec<f64>>();
         self.shape.play(&lines, Some(seen));
     }
 
@@ -184,7 +184,7 @@ impl Plate {
             .map(|p| {
                 let mut d = Water::default();
                 d.put(*p);
-                d.outline(self.round)
+                d.outline(glass::round(self.round))
             })
             .collect();
         self.shape.play(&lines, Some(vec![1.0; lines.len()]));
@@ -378,6 +378,8 @@ pub struct Paper {
     pond: Cell<Pond>,
     since: Cell<f64>,
     round: f64,
+    /// It's of glass, and its body is on that.
+    glass: RefCell<Option<glass::Sheet>>,
 }
 
 impl Paper {
@@ -392,11 +394,37 @@ impl Paper {
             // SAFETY: it's nobody else's layer.
             unsafe { l.setMask(Some(&shape.layer)) };
         }
-        Self { view, body, shape, pond: Cell::default(), since: Cell::new(0.0), round }
+        Self { view, body, shape, pond: Cell::default(), since: Cell::new(0.0), round, glass: RefCell::default() }
     }
 
     pub fn paint(&self, c: Rgba) {
         super::views::fill(&self.view, c);
+        if self.glass.borrow().is_some() != glass::on() {
+            self.remake();
+        }
+        if let Some(g) = &*self.glass.borrow() {
+            g.paint();
+        }
+    }
+
+    /// It's of glass from now on, or no longer.
+    fn remake(&self) {
+        let new = glass::on().then(|| glass::Sheet::new(self.view.mtm()));
+        match &new {
+            Some(g) => {
+                self.view.addSubview(&g.view);
+                g.inner.addSubview(&self.body);
+            }
+            None => self.view.addSubview(&self.body),
+        }
+        if let Some(l) = self.view.layer() {
+            // SAFETY: it's nobody else's layer.
+            unsafe { l.setMask(if new.is_some() { None } else { Some(&self.shape.layer) }) };
+        }
+        if let Some(g) = self.glass.replace(new) {
+            g.view.removeFromSuperview();
+        }
+        self.show();
     }
 
     /// Where it is in the view it's in, at its biggest. (There's room round it, for how far it goes over.)
@@ -419,7 +447,17 @@ impl Paper {
         }
         self.pond.set(p);
         self.since.set(CACurrentMediaTime());
-        self.shape.play(&p.frames(self.round, FRAMES), None);
+        self.show();
+    }
+
+    /// It goes on from how it is.
+    fn show(&self) {
+        let (round, p) = (glass::round(self.round), self.pond.get());
+        let all = p.frames(round, FRAMES);
+        match &*self.glass.borrow() {
+            Some(g) => glass::slide(&g.view, Some(&g.inner), all.iter().map(|o| rect(o[18][0], o[0][1], o[6][0] - o[18][0], o[12][1] - o[0][1])).collect(), round),
+            None => self.shape.play(&all, None),
+        }
     }
 
     /// It pours out of `from`, to be as big as `to`: both as its body has it.

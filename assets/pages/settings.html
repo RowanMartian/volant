@@ -70,7 +70,7 @@ h2 + .says{margin:-5px 0 9px 14px}
 .toast.on{opacity:1}
 </style>
 </head>
-<body>
+<body class="airy">
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { engines: [['duckduckgo','DuckDuckGo'],['google','Google'],['brave','Brave Search'],['kagi','Kagi'],['bing','Bing'],['ecosia','Ecosia']], settings: { engine: 'duckduckgo', ublock: true, appearance: 'system', restore_session: true, suspend_minutes: 20, memory_limit: 'auto', instant: true, canard: true, top: false }, blocker: { on: true, network: 239737, scriptlets: 10361, cosmetic: 30200, status: '', error: '', updated: Date.now()/1000 - 7200 }, isDefault: false, version: '0.1.0', commit: 'abc1234', dataDir: '~/Library/Application Support/Volant', historyCount: 1832, spaces: [[0,'Personal'],[5,'Work']] };</script>
 <script src="volant://app/volant.js"></script>
@@ -87,6 +87,8 @@ h2 + .says{margin:-5px 0 9px 14px}
 
   <section class="pane" data-part="look">
   <header><b>Look</b><small>Make Volant yours</small></header>
+  <h2>STYLE</h2>
+  <div class="group"><div id="styles"></div></div>
   <h2>TABS</h2>
   <div class="group"><div id="looks"></div></div>
   <div class="says">⌥ ⌘ S switches at any time. ⌘ S hides them, for a page and nothing else.</div>
@@ -223,6 +225,7 @@ $('#engine').innerHTML = (V.engines || []).map(([id, name]) => `<option value="$
 $('#engine').onchange = (e) => { volant.send('set', 'engine=' + e.target.value); toast('Search engine changed'); };
 const windows = shades($('#shades'), S.appearance || 'system', !!S.top);
 looks($('#looks'), S.top, windows);
+styles($('#styles'), S.glass, S.liquid);
 $$('#tabs button').forEach((b) => b.prepend(el(icon(b.dataset.i))));
 $('#haves').innerHTML = [['mail', 'Mail', 'mail'], ['notes', 'Notes', 'note'], ['vault', 'Vault', 'vault']].map(([k, name, i]) => `<button class="have" data-k="bar_${k}">${svg(i)}<b>${name}</b><small></small></button>`).join('');
 const have = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); $('small', b).textContent = on ? 'Shown' : 'Hidden'; };

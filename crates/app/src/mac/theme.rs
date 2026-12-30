@@ -51,7 +51,7 @@ pub fn apply(b: &mut Browser, a: Appearance) {
 
 /// Private tabs look different: the space in front may have changed.
 pub fn follow(b: &mut Browser) {
-    if (current() == PRIVATE) == b.tabs.is_private() {
+    if is_private(&current()) == b.tabs.is_private() {
         return;
     }
     // The system's own parts, and pages, are dark along with it.
@@ -71,10 +71,23 @@ pub fn apply_motion(b: &mut Browser) {
     crate::shared::flights::look(b);
 }
 
+/// Whether those are private tabs' colours, whatever they lie on.
+pub fn is_private(t: &Theme) -> bool {
+    t.side == PRIVATE.side
+}
+
+/// The Mac's own look, or Volant's.
+pub fn apply_glass(b: &mut Browser) {
+    // (A menu that's open is made of the other.)
+    super::sheet::close();
+    super::glass::refresh(b);
+    refresh(b);
+}
+
 /// Recomputes the theme from the current appearance and repaints everything.
 pub fn refresh(b: &mut Browser) {
     let t = if b.tabs.is_private() { PRIVATE } else if is_dark(b.mtm) { DARK } else { LIGHT };
-    CURRENT.with(|c| c.set(t));
+    CURRENT.with(|c| c.set(super::glass::colors(t)));
     ui::repaint(b);
     super::sheet::repaint(b);
 }

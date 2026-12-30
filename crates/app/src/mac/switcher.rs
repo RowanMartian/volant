@@ -73,6 +73,12 @@ impl Switcher {
     }
 }
 
+impl Switcher {
+    pub fn surfaces(&self) -> [&objc2_app_kit::NSView; 3] {
+        [&self.track, &self.naming, &self.plus.hit]
+    }
+}
+
 pub fn attach(b: &Browser) {
     unsafe { b.ui.switcher.field.setDelegate(Some(ProtocolObject::from_ref(&*b.delegate))) };
 }

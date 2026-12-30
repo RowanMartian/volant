@@ -82,6 +82,9 @@ pub struct Settings {
     pub flyby: bool,
     /// Whether things in the window move into place, or are just there.
     pub motion: bool,
+    /// The Mac's own look instead of Volant's: glass, blur, rounder corners and Apple's springs.
+    /// (Only the Mac app has it.)
+    pub glass: bool,
     /// Which of Volant's own places are in the holder at the bottom.
     pub bar_mail: bool,
     pub bar_notes: bool,
@@ -129,6 +132,7 @@ impl Default for Settings {
             jet: true,
             flyby: true,
             motion: true,
+            glass: false,
             bar_mail: true,
             bar_notes: true,
             bar_vault: true,
@@ -183,6 +187,7 @@ impl Settings {
                 "jet" => s.jet = v == "1",
                 "flyby" => s.flyby = v == "1",
                 "motion" => s.motion = v == "1",
+                "glass" => s.glass = v == "1",
                 "bar_mail" => s.bar_mail = v == "1",
                 "bar_notes" => s.bar_notes = v == "1",
                 "bar_vault" => s.bar_vault = v == "1",
@@ -205,7 +210,7 @@ impl Settings {
     pub fn serialize(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\ntabs={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nbar_mail={}\nbar_notes={}\nbar_vault={}\nlock_minutes={}\npass_offered={}\nmail_pictures={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
+            "engine={}\nublock={}\nublock_lists={}\nublock_cosmetic={}\nublock_fonts={}\nublock_noscript={}\nublock_pings={}\nublock_webrtc={}\nappearance={}\nonboarded={}\nrestore_session={}\nsidebar={}\ntabs={}\nsuspend_minutes={}\nmemory_limit={}\ninstant={}\nembeds={}\nclean_links={}\npasswords={}\npasswords_never={}\nlists_updated={}\nreader_size={}\nreader_font={}\ncanard={}\njet={}\nflyby={}\nmotion={}\nglass={}\nbar_mail={}\nbar_notes={}\nbar_vault={}\nlock_minutes={}\npass_offered={}\nmail_pictures={}\nweather={}\nweather_place={}\nweather_at={}\nweather_unit={}\n",
             self.engine,
             b(self.ublock),
             self.ublock_lists.join(","),
@@ -233,6 +238,7 @@ impl Settings {
             b(self.jet),
             b(self.flyby),
             b(self.motion),
+            b(self.glass),
             b(self.bar_mail),
             b(self.bar_notes),
             b(self.bar_vault),
@@ -260,7 +266,7 @@ impl Settings {
         *self = Self::parse(&format!("{}{key}={value}\n", self.serialize()));
         *self != before
             || key.starts_with("ublock")
-            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "tabs" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "bar_mail" | "bar_notes" | "bar_vault" | "lock_minutes" | "pass_offered" | "mail_pictures" | "weather" | "weather_place" | "weather_at" | "weather_unit")
+            || matches!(key, "engine" | "blocking" | "appearance" | "onboarded" | "restore_session" | "sidebar" | "tabs" | "suspend_minutes" | "memory_limit" | "instant" | "passwords" | "embeds" | "clean_links" | "reader_size" | "reader_font" | "canard" | "jet" | "flyby" | "motion" | "glass" | "bar_mail" | "bar_notes" | "bar_vault" | "lock_minutes" | "pass_offered" | "mail_pictures" | "weather" | "weather_place" | "weather_at" | "weather_unit")
     }
 }
 

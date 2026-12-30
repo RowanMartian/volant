@@ -39,6 +39,9 @@ pub enum News<'a> {
     Blocker,
     /// The jet, whether things move, or light and dark.
     Motion,
+    /// The Mac's own look, or Volant's.
+    #[cfg(target_os = "macos")]
+    Glass,
     /// Light, dark, or as the system is.
     Look,
     /// What's in the holder with Mail, Notes and the Vault.
@@ -127,6 +130,11 @@ pub fn handle(b: &mut Browser, tab: Option<TabId>, cmd: &str, value: &str) {
                 "appearance" => {
                     theme::apply(b, b.settings.appearance);
                     tell(b, News::Look);
+                }
+                #[cfg(target_os = "macos")]
+                "glass" => {
+                    theme::apply_glass(b);
+                    tell(b, News::Glass);
                 }
                 // Switches that change what's compiled.
                 "ublock" | "ublock_cosmetic" | "ublock_fonts" | "ublock_pings" => blocking::rebuild(b),

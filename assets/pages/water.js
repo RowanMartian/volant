@@ -5,6 +5,9 @@
    and only while something moves. */
 
 (() => {
+/* The Mac's own look: Apple's springs, and corners as round as glass.rs has them. */
+const apple = () => document.documentElement.classList.contains('glass');
+const rounder = (r) => (!apple() ? r : r < 10 ? 99 : r * 1.4);
 const still = () => document.documentElement.classList.contains('still') || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* Something on a spring; `w` is how hard it pulls and `z` how soon it's quiet. */
@@ -38,8 +41,9 @@ class Drop {
   dry() { if (this.light && this.seen.to) this.stays = 0.09; this.seen.to = 0; }
   settle() { this.stays = 0; for (const s of [...this.e, ...this.tail, this.seen]) Object.assign(s, spring(s.to)); }
   step(dt) {
-    for (const s of this.e) pull(s, dt, this.light ? 40 : 30, 0.999);
-    for (const s of this.tail) pull(s, dt, this.light ? 26 : 19, 0.999);
+    const [all, after] = apple() ? (this.light ? [31, 29] : [22, 18.5]) : this.light ? [40, 26] : [30, 19];
+    for (const s of this.e) pull(s, dt, all, 0.999);
+    for (const s of this.tail) pull(s, dt, after, 0.999);
     this.stays -= dt;
     if (this.stays <= 0) pull(this.seen, dt, 26, 0.999);
     const done = this.stays <= 0 && [...this.e, ...this.tail].every((s) => quiet(s, 0.12)) && quiet(this.seen, 0.01);
@@ -72,7 +76,7 @@ class Pond {
   flow([x, y, w, h]) { [x, x + w, y, y + h].forEach((to, i) => { this.e[i].to = to; }); }
   settle() { this.e = this.e.map((s) => spring(s.to)); }
   step(dt) {
-    this.e.forEach((s, i) => (i < 2 ? pull(s, dt, 25, 0.78) : pull(s, dt, 21, 0.7)));
+    this.e.forEach((s, i) => (apple() ? pull(s, dt, i < 2 ? 20 : 17, 0.76) : i < 2 ? pull(s, dt, 25, 0.78) : pull(s, dt, 21, 0.7)));
     const done = this.e.every((s) => quiet(s, 0.12));
     if (done) this.settle();
     return !done;
@@ -81,6 +85,7 @@ class Pond {
   path(r) {
     const [l, rt, t, b] = this.at, w = Math.max(rt - l, 1), h = Math.max(b - t, 1);
     const [bl, br, bt, bb] = this.e.map((s, i) => {
+      if (apple()) return 0;
       const out = i % 2 ? 1 : -1, long = i < 2 ? h : w, most = Math.min(0.16 * long, 0.2 * Math.max(long - 2 * r, 0)), past = Math.max((s.at - s.to) * out, 0);
       const ahead = Math.min(Math.max(-9, Math.min(9, s.v * 0.011)) * out, Math.max(BANK - 2 - past, 0));
       return Math.max(-most, Math.min(most, ahead)) * out * 4 / 3;
@@ -136,7 +141,7 @@ function water(box, { round = 7, over = ':scope > button', on = ':scope > .on' }
     for (let e = x; e && e !== box; e = e.offsetParent) { l += e.offsetLeft; t += e.offsetTop; }
     return [l, t, x.offsetWidth, x.offsetHeight];
   };
-  const show = () => drops.forEach(([d, p]) => { p.setAttribute('d', d.seen.at > 0.01 ? d.path(round) : ''); p.style.opacity = Math.max(0, Math.min(1, d.seen.at)); if (p === plate) { const there = d.seen.at > 0.5; hole.setAttribute('d', there ? d.path(round) : ''); if (there) hover.setAttribute('mask', `url(#${mask.id})`); else hover.removeAttribute('mask'); } });
+  const show = () => drops.forEach(([d, p]) => { p.setAttribute('d', d.seen.at > 0.01 ? d.path(rounder(round)) : ''); p.style.opacity = Math.max(0, Math.min(1, d.seen.at)); if (p === plate) { const there = d.seen.at > 0.5; hole.setAttribute('d', there ? d.path(rounder(round)) : ''); if (there) hover.setAttribute('mask', `url(#${mask.id})`); else hover.removeAttribute('mask'); } });
   const flow = (dt) => {
     let more = false;
     for (const [d] of drops) more = d.step(dt) || more;
@@ -169,9 +174,10 @@ function pour(box, inner, { x = 0, w = 60, up = false, round = 15 } = {}) {
   box.prepend(s);
   const size = () => { const h = inner.offsetHeight; return [0, up ? -h : 0, inner.offsetWidth, h]; };
   const show = (done) => {
-    p.setAttribute('d', pond.path(round));
+    const corner = rounder(round);
+    p.setAttribute('d', pond.path(corner));
     const [l, r, t, b] = pond.at, [, y, wide, high] = size();
-    inner.style.clipPath = done ? '' : `inset(${n1(t - y)}px ${n1(wide - r)}px ${n1(y + high - b)}px ${n1(l)}px round ${round}px)`;
+    inner.style.clipPath = done ? '' : `inset(${n1(t - y)}px ${n1(wide - r)}px ${n1(y + high - b)}px ${n1(l)}px round ${corner}px)`;
   };
   const flow = (dt) => { const more = pond.step(dt); show(!more); return more; };
   const to = size(), from = Math.max(0, Math.min(x, to[2] - w));

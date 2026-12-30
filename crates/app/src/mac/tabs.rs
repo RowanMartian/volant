@@ -4,7 +4,7 @@
 use super::theme;
 use super::ui::{SiteIcon, CLOSE_ALL, FOOTER_H, LIST_TOP, SIDEBAR_W};
 use super::views::{self, label, set_text, symbol, Hit, Kind, Scroller, Weight};
-use super::{anim, bar, ns, rect, sheet, switcher, ui, Browser};
+use super::{anim, bar, glass, ns, rect, sheet, switcher, ui, Browser};
 use crate::shared::spaces;
 use crate::shared::suggest::tab_title;
 use objc2::rc::Retained;
@@ -164,6 +164,7 @@ pub fn layout_rows(b: &Browser) {
     if top {
         ui.new_tab.setFrame(rect(frame.origin.x + frame.size.width + 4.0, bar::LEVEL, bar::PLUS, bar::PLUS));
     }
+    glass::fit(b);
     // Somewhere else altogether, it's just there.
     let moved = s.from.replace(from) != from;
     point(b);
@@ -260,7 +261,7 @@ fn make_row(b: &Browser, id: TabId) -> Row {
     let title = label("", 13.0, Weight::Regular, t.text, mtm);
     let close = Hit::new(Kind::CloseTab, id, rect(0.0, 6.0, 22.0, 22.0), true, mtm);
     if let Some(l) = close.layer() {
-        l.setCornerRadius(6.0);
+        l.setCornerRadius(glass::corner(6.0, 22.0));
     }
     hit.wet(&b.ui.pools[2]);
     let close_img = views::image_view(symbol("xmark", 10.0, Weight::Semibold).as_deref(), rect(0.0, 0.0, 22.0, 22.0), Some(t.text2), mtm);
@@ -418,6 +419,9 @@ pub fn repaint(b: &Browser) {
         views::tint(&r.pin, t.text3);
         r.hit.restyle();
         r.close.restyle();
+        if let Some(l) = r.close.layer() {
+            l.setCornerRadius(glass::corner(6.0, 22.0));
+        }
         fill_row(b, r);
     }
 }

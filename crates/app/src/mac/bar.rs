@@ -82,6 +82,7 @@ pub fn place(b: &Browser) {
     for (i, p) in [&ui.back, &ui.forward, &ui.reload].into_iter().enumerate() {
         p.hit.setFrame(rect(nav.0 + 30.0 * i as f64, nav.1, 28.0, 28.0));
     }
+    ui.nav.setFrame(rect(nav.0, nav.1, 88.0, 28.0));
     ui.settings.hit.setFrame(if top { rect(w - EDGE - 28.0, ROW, 28.0, 28.0) } else { rect(10.0, h - 38.0, 28.0, 28.0) });
     ui.toggle.hit.setFrame(rect(SIDEBAR_W - 38.0, h - 38.0, 28.0, 28.0));
     ui.toggle.hit.setHidden(top && !flies);
@@ -205,6 +206,7 @@ fn movers(b: &Browser) -> Vec<(Retained<NSView>, f64)> {
     }
     all.push((ui.address.retain().into_super(), 0.03));
     all.push((switcher::track(b), 0.02));
+    all.push((ui.nav.retain().into_super(), 0.012));
     all
 }
 

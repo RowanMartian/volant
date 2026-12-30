@@ -1,6 +1,6 @@
 //! Volant's own pages on the Mac: HTML, with their data filled in.
 
-use super::{system, theme, ui, updater, web, Browser};
+use super::{anim, glass, system, theme, ui, updater, web, Browser};
 use crate::shared::pages::{asset, real_page, News};
 use crate::shared::mail::{self, SERVICES};
 use crate::shared::{favicons, import, places, weather};
@@ -42,6 +42,8 @@ fn settings_json(b: &Browser) -> String {
         .bool("flyby", s.flyby)
         .bool("motion", s.motion)
         .bool("top", s.top)
+        .bool("glass", s.glass)
+        .bool("liquid", glass::is_liquid())
         .bool("bar_mail", s.bar_mail)
         .bool("bar_notes", s.bar_notes)
         .bool("bar_vault", s.bar_vault)
@@ -111,10 +113,24 @@ fn spaces_json(b: &Browser) -> String {
 }
 
 /// A page with its data in.
-fn fill(b: &Browser, template: &str, data: &str) -> Vec<u8> {
+fn fill(template: &str, data: &str) -> Vec<u8> {
     let page = template.replacen("__VOLANT_DATA__", data, 1);
-    // (See "still" in style.css.)
-    if b.settings.motion { page } else { page.replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"still\">", 1) }.into_bytes()
+    dress(page).into_bytes()
+}
+
+/// How a page is to look: see "still" in style.css, and glass.css.
+fn dress(page: String) -> String {
+    let class = [(!anim::wanted(), "still"), (glass::on(), "glass")].iter().filter(|c| c.0).map(|c| c.1).collect::<Vec<_>>().join(" ");
+    if class.is_empty() { page } else { page.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" class=\"{class}\" style=\"{}\">", accent()), 1) }
+}
+
+/// The accent that's chosen in System Settings, in the look that has it.
+fn accent() -> String {
+    glass::accent().map_or(String::new(), |c| {
+        let [r, g, b] = [c.0, c.1, c.2].map(|x| (x * 255.0).round());
+        let darker = [r, g, b].map(|x| (x * 0.86).round());
+        format!("--accent:rgb({r},{g},{b});--accent-hover:rgb({},{},{});--accent-soft:rgba({r},{g},{b},.16)", darker[0], darker[1], darker[2])
+    })
 }
 
 /// Answers a request for a volant:// URL.
@@ -130,31 +146,31 @@ pub fn serve(b: &Browser, url: &str, private: bool) -> (&'static str, Vec<u8>) {
         return (kind, text.into_bytes());
     }
     match path {
-        "welcome" => ("text/html", fill(b, WELCOME, &page_data(b, "welcome", private))),
+        "welcome" => ("text/html", fill(WELCOME, &page_data(b, "welcome", private))),
         "newtab" | "" => {
             favicons::ensure(b);
-            ("text/html", fill(b, NEWTAB, &page_data(b, "newtab", private)))
+            ("text/html", fill(NEWTAB, &page_data(b, "newtab", private)))
         }
-        "settings" => ("text/html", fill(b, SETTINGS, &page_data(b, "settings", private))),
-        "history" => ("text/html", fill(b, HISTORY, &page_data(b, "history", private))),
-        "bookmarks" => ("text/html", fill(b, BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
-        "import" => ("text/html", fill(b, IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
-        "passwords" => ("text/html", fill(b, PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
+        "settings" => ("text/html", fill(SETTINGS, &page_data(b, "settings", private))),
+        "history" => ("text/html", fill(HISTORY, &page_data(b, "history", private))),
+        "bookmarks" => ("text/html", fill(BOOKMARKS, &Obj::new().raw("bookmarks", &bookmarks_json(b)).done())),
+        "import" => ("text/html", fill(IMPORT, &Obj::new().raw("sources", &sources_json()).done())),
+        "passwords" => ("text/html", fill(PASSWORDS, &Obj::new().str("store", system::PASSWORD_STORE).done())),
         "mail" => {
             let services = json::array(SERVICES.iter().map(|s| json::array([s.id, s.name, s.domains, s.how, s.at].map(json::string))));
-            ("text/html", fill(b, MAIL, &Obj::new().raw("services", &services).done()))
+            ("text/html", fill(MAIL, &Obj::new().raw("services", &services).done()))
         }
-        "notes" => ("text/html", fill(b, NOTES, "{}")),
-        "vault" => ("text/html", fill(b, VAULT, "{}")),
-        "blocker" => ("text/html", fill(b, BLOCKER, &b.blocking.shield.page_data(&b.settings))),
+        "notes" => ("text/html", fill(NOTES, "{}")),
+        "vault" => ("text/html", fill(VAULT, "{}")),
+        "blocker" => ("text/html", fill(BLOCKER, &b.blocking.shield.page_data(&b.settings))),
         "error" | "reader" => ("text/html", real_page(url)),
-        _ => ("text/html", fill(b, ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
+        _ => ("text/html", fill(ERROR, &Obj::new().str("message", "Volant has no page here.").num("code", 404).done())),
     }
 }
 
 pub fn error_page(url: &str, message: &str, code: isize) -> String {
     let data = Obj::new().str("url", url).str("host", volant_core::omnibox::host(url)).str("message", message).num("code", code).done();
-    ERROR.replacen("__VOLANT_DATA__", &data, 1)
+    dress(ERROR.replacen("__VOLANT_DATA__", &data, 1))
 }
 
 /// Runs a script in every open Volant page.
@@ -274,6 +290,7 @@ pub fn tell(b: &Browser, news: News) {
         News::DefaultBrowser(yes) => format!("window.volantDefaultChanged && volantDefaultChanged({yes})"),
         News::Tabs => format!("window.volantTabs && volantTabs({})", b.settings.top),
         News::Look => format!("window.volantLook && volantLook({})", json::string(b.settings.appearance.as_str())),
+        News::Glass => format!("window.volantGlass && volantGlass({}, {})", glass::on(), json::string(&accent())),
         News::Motion => format!("window.volantMotion && volantMotion({})", b.settings.motion),
         News::Blocker => format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)),
     };
@@ -282,5 +299,5 @@ pub fn tell(b: &Browser, news: News) {
 
 /// (The style sheet they share is as the Mac likes it.)
 pub fn look() -> String {
-    String::new()
+    include_str!("../../../../assets/pages/glass.css").into()
 }

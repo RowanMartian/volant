@@ -267,9 +267,14 @@ pub fn smoke_test(b: &Browser) {
         return plan.go(report);
     }
     // Or only the menus, or the tabs.
-    if let Some(part) = std::env::var("VOLANT_SMOKE_PART").ok().filter(|p| p == "fluid" || p == "tabs") {
+    if let Some(part) = std::env::var("VOLANT_SMOKE_PART").ok().filter(|p| p == "fluid" || p == "tabs" || p == "glass") {
         step(0.5, Box::new(|b| super::anim::insist(b)));
-        let took = if part == "tabs" { super::smoke::tabs(3.0, tale, &plan) } else { super::smoke::menus(3.0, tale, &plan) };
+        let run = match part.as_str() {
+            "tabs" => super::smoke::tabs,
+            "glass" => super::smoke::glass,
+            _ => super::smoke::menus,
+        };
+        let took = run(3.0, tale, &plan);
         step(took + 5.0, Box::new(finish));
         return plan.go(report);
     }

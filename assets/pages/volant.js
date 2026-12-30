@@ -76,6 +76,15 @@ const volant = {
 /* Settings' "Animate the window" was switched. */
 window.volantMotion = (on) => document.documentElement.classList.toggle('still', !on);
 
+/* The Mac's own look, or Volant's; and the accent that's chosen in System Settings. */
+window.volantGlass = (on, accent) => {
+  document.documentElement.classList.toggle('glass', on);
+  document.documentElement.style.cssText = accent;
+  window.volantStyle?.(on);
+  // (What's behind things is as round as they are.)
+  $$('.wet').forEach((x) => x.pool?.stir());
+};
+
 /* What's at the top of a page comes into place, one thing after another. */
 function arrive(els, from = 0) {
   els.forEach((el, i) => {

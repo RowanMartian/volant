@@ -8,7 +8,7 @@ use super::theme::{self, Rgba};
 use super::ui::SiteIcon;
 use super::views::{self, fill, label, plate, set_text, symbol, Flipped, Hit, Weight};
 use super::water::{Paper, Pool, Switch, SWITCH};
-use super::{after, anim, ns, rect, with, Browser};
+use super::{after, anim, glass, ns, rect, with, Browser};
 use crate::shared::menus::{Act, Head, Icon, Item, Line, Menu};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -31,6 +31,8 @@ const TILE: f64 = 56.0;
 /// Between lines that don't belong together.
 const APART: f64 = 9.0;
 const ROUND: f64 = 17.0;
+/// How round an answer is, and what flows from one to another.
+const ANSWER: f64 = 10.0;
 /// Where a line's words begin.
 const WORDS: f64 = 38.0;
 
@@ -654,7 +656,7 @@ impl<'a> Writer<'a> {
     /// Makes a page of these lines. Those of lines of lines are made with it.
     fn page(&mut self, head: Option<Head>, parts: Vec<Vec<Line>>, from: Option<(usize, usize, &str)>) {
         let me = self.pages.len();
-        self.blank(from.map(|f| (f.0, f.1)));
+        self.blank(from.map(|f| (f.0, f.1)), 10.0);
         if let Some(h) = head {
             let l = self.head(h);
             self.pages[me].lines.push(l);
@@ -693,10 +695,10 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn blank(&mut self, from: Option<(usize, usize)>) {
+    fn blank(&mut self, from: Option<(usize, usize)>, round: f64) {
         let view = Flipped::new(rect(0.0, 0.0, 10.0, 10.0), self.b.mtm);
         view.setAccessibilityRole(Some(unsafe { NSAccessibilityMenuRole }));
-        let pool = Pool::new(&view, 10.0);
+        let pool = Pool::new(&view, round);
         self.pages.push(Page { view, pool, stops: Vec::new(), at: Cell::new(None), from, lines: Vec::new() });
     }
 
@@ -827,7 +829,7 @@ impl<'a> Writer<'a> {
             let v = Spot::line(&i.words, mtm);
             let on = i.ticked == Some(true);
             if let Some(l) = v.layer() {
-                l.setCornerRadius(10.0);
+                l.setCornerRadius(glass::corner(10.0, TILE));
                 views::set_continuous(&l);
             }
             fill(&v, if on { t.accent_soft } else { t.hover });
@@ -869,7 +871,7 @@ impl<'a> Writer<'a> {
 
     fn dial(&mut self, page: usize, words: &str, icon: Icon, now: Rc<dyn Fn(&Browser) -> String>, acts: [Act; 3]) -> Made {
         let (t, mtm) = (theme::current(), self.b.mtm);
-        let turn = plate(rect(0.0, 0.0, 112.0, 25.0), 9.0, mtm);
+        let turn = plate(rect(0.0, 0.0, 112.0, 25.0), glass::corner(9.0, 25.0), mtm);
         fill(&turn, t.hover);
         let says = label(&now(self.b), 12.0, Weight::Medium, t.text, mtm);
         says.setAlignment(NSTextAlignment::Center);
@@ -897,7 +899,7 @@ impl<'a> Writer<'a> {
 
     fn pick(&mut self, page: usize, words: &str, icon: Icon, all: &[&'static str], now: usize, set: Rc<dyn Fn(&mut Browser, usize)>) -> Made {
         let (t, mtm) = (theme::current(), self.b.mtm);
-        let track = plate(rect(0.0, 0.0, 10.0, 25.0), 9.0, mtm);
+        let track = plate(rect(0.0, 0.0, 10.0, 25.0), glass::corner(9.0, 25.0), mtm);
         fill(&track, t.hover);
         let pool = Pool::new(&track, 7.0);
         pool.paint(if t.dark { t.text3 } else { t.raised }, t.hover);
@@ -960,7 +962,9 @@ impl<'a> Writer<'a> {
         const ROOM: f64 = 15.0;
         let (t, mtm) = (theme::current(), self.b.mtm);
         (self.least, self.most, self.round) = (340.0, 420.0, 22.0);
-        self.blank(None);
+        // (Round all along their ends, as Apple's are, in that look.)
+        let answer = if glass::on() { 9.0 } else { ANSWER };
+        self.blank(None, answer);
         // What it's about first, and then the rest.
         let end = ["? ", ". "].iter().filter_map(|e| text.find(e)).min().map_or(text.len(), |i| i + 1);
         let (first, rest) = (text[..end].trim_end_matches('.'), text[end..].trim());
@@ -986,7 +990,7 @@ impl<'a> Writer<'a> {
         for (i, word) in words.iter().enumerate() {
             let v = Spot::new(word, unsafe { NSAccessibilityButtonRole }, mtm);
             if let Some(l) = v.layer() {
-                l.setCornerRadius(10.0);
+                l.setCornerRadius(glass::corner(answer, 36.0));
                 views::set_continuous(&l);
             }
             fill(&v, t.hover);
@@ -1014,7 +1018,7 @@ impl<'a> Writer<'a> {
         const EACH: f64 = 25.0;
         let (t, mtm) = (theme::current(), self.b.mtm);
         (self.least, self.most, self.round) = (720.0, 760.0, 22.0);
-        self.blank(None);
+        self.blank(None, 10.0);
         let v = Flipped::new(rect(0.0, 0.0, 10.0, 10.0), mtm);
         let l = label(title, 17.0, Weight::Bold, t.text, mtm);
         l.setFrame(rect(15.0, 0.0, 400.0, 22.0));
@@ -1036,7 +1040,7 @@ impl<'a> Writer<'a> {
                 for (what, key) in part {
                     let l = label(what, 12.5, Weight::Regular, t.text, mtm);
                     l.setFrame(rect(15.0, y, 160.0, 17.0));
-                    let cap = plate(rect(0.0, y - 2.0, 10.0, 21.0), 7.0, mtm);
+                    let cap = plate(rect(0.0, y - 2.0, 10.0, 21.0), glass::corner(7.0, 21.0), mtm);
                     fill(&cap, t.mark);
                     let k = label(key, 12.0, Weight::Medium, t.text, mtm);
                     k.setAlignment(NSTextAlignment::Center);

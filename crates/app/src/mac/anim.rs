@@ -19,6 +19,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The smoke test wants to see things move, on machines that are set not to.
     static INSISTED: Cell<bool> = const { Cell::new(false) };
+    /// What Volant's own setting says.
+    static WANTED: Cell<bool> = const { Cell::new(true) };
     static CALM: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -26,6 +28,7 @@ thread_local! {
 pub fn refresh(b: &Browser) {
     let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() && !INSISTED.with(|i| i.get());
     CALM.with(|c| c.set(calm));
+    WANTED.with(|w| w.set(b.settings.motion));
     ON.with(|o| o.set(b.settings.motion && !calm));
 }
 
@@ -33,6 +36,11 @@ pub fn refresh(b: &Browser) {
 pub fn insist(b: &Browser) {
     INSISTED.with(|i| i.set(true));
     refresh(b);
+}
+
+/// Whether the person wants things to move, whatever the system asks. (Pages hear that from it themselves.)
+pub fn wanted() -> bool {
+    WANTED.with(|w| w.get())
 }
 
 /// Whether the system asks for things not to move.
@@ -167,11 +175,9 @@ pub fn travel(v: &NSView, x: f64, y: f64, wait: f64) {
 pub fn stretch(v: &NSView, from: f64, pull: Pull, wait: f64) {
     let to = v.bounds().size.width;
     let Some(layer) = v.layer().filter(|_| on() && (from - to).abs() > 0.5) else { return };
-    let steps: Vec<Retained<AnyObject>> = std::iter::repeat(0.0)
-        .take((wait * 60.0).round() as usize)
-        .chain(water::pour(pull, 60.0))
-        .map(|k| NSNumber::new_f64((from + (to - from) * k).max(0.0)).into_super().into_super().into_super())
-        .collect();
+    let wide = std::iter::repeat(0.0).take((wait * 60.0).round() as usize).chain(water::pour(pull, 60.0)).map(|k| (from + (to - from) * k).max(0.0));
+    super::glass::stretch(v, wide.clone());
+    let steps: Vec<Retained<AnyObject>> = wide.map(|w| NSNumber::new_f64(w).into_super().into_super().into_super()).collect();
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("bounds.size.width")));
     unsafe { a.setValues(Some(&NSArray::from_retained_slice(&steps))) };
     a.setDuration((steps.len().max(2) - 1) as f64 / 60.0);
@@ -341,6 +347,8 @@ pub fn press(v: &NSView, how: Press) {
         Press::Round => play(v, 0.5, |t| Off { turn: std::f64::consts::TAU * smooth(t), ..RIGHT_THERE }),
         Press::Quarter => flow(v, OPEN, 0.0, |k| Off { turn: -std::f64::consts::FRAC_PI_2 * (1.0 - k), ..RIGHT_THERE }),
         Press::Dip => flow(v, BACK, 0.0, |k| Off { size: 0.78 + 0.22 * k, ..RIGHT_THERE }),
+        // (Glass swells where it's pressed, and gives back.)
+        Press::Give if super::glass::on() => flow(v, BACK, 0.0, |k| Off { size: 1.05 - 0.05 * k, ..RIGHT_THERE }),
         Press::Give => flow(v, BACK, 0.0, |k| Off { size: 0.95 + 0.05 * k, ..RIGHT_THERE }),
     }
 }

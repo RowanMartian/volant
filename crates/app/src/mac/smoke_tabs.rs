@@ -38,6 +38,13 @@ fn on_screen(b: &Browser, x: f64, y: f64) -> (f64, f64) {
     (o.origin.x + x, high - o.origin.y - o.size.height + y)
 }
 
+/// The pointer rests on that tab.
+pub fn rest_on(b: &Browser, i: usize) {
+    if let Some(at) = tabs::tab_at(b, i) {
+        hand(at, Hand::Over);
+    }
+}
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1.0
 }

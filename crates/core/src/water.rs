@@ -14,6 +14,8 @@
 //!
 //! The same on every system, which only has to fill the outline.
 
+use std::cell::Cell;
+
 /// Something on a spring: where it is, where it belongs and how fast it goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spring {
@@ -36,6 +38,37 @@ const SEEN: Pull = Pull(26.0, 1.0);
 const STAYS: f64 = 0.09;
 /// How a side panel comes and goes, and the page with it. (Never too far: there's nothing behind it.)
 pub const PANEL: Pull = Pull(22.0, 1.0);
+
+thread_local! {
+    /// Things move as the Mac's own do, not as water: see [`Pull::now`].
+    static AS_APPLE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn as_apple(on: bool) {
+    AS_APPLE.with(|a| a.set(on));
+}
+
+fn is_apple() -> bool {
+    AS_APPLE.with(|a| a.get())
+}
+
+impl Pull {
+    /// The same in Apple's words: how many seconds it takes, about, and how much it bounces.
+    /// ("Animate with springs", WWDC23: the stiffness is (2π / seconds)² and the damping 4π (1 - bounce) / seconds.)
+    pub const fn apple(secs: f64, bounce: f64) -> Self {
+        Self(std::f64::consts::TAU / secs, 1.0 - bounce)
+    }
+
+    /// As it is in the look that's chosen. What didn't go too far doesn't there either (`smooth`),
+    /// and the rest is between Apple's `snappy` and `bouncy`, which bounce by 0.15 and 0.3.
+    pub fn now(self) -> Self {
+        match self {
+            p if !is_apple() => p,
+            Pull(w, z) if z >= 1.0 => Pull(w * 0.84, 1.0),
+            Pull(w, _) => Pull(w * 0.8, 0.76),
+        }
+    }
+}
 
 impl Spring {
     pub fn new(at: f64) -> Self {
@@ -186,7 +219,12 @@ impl Drop {
     pub fn step(&mut self, dt: f64) -> bool {
         // (A frame that was very late isn't made up for.)
         let dt = dt.clamp(0.0, 0.05);
-        let [pull, after] = if self.light { LIGHT } else { MOVE };
+        // (Apple's plates are drawn out less: like a gel, not like a drop.)
+        let [pull, after] = match (self.light, is_apple()) {
+            (false, false) => MOVE,
+            (true, false) => LIGHT,
+            (light, true) => [Pull::apple(if light { 0.2 } else { 0.28 }, 0.0), Pull::apple(if light { 0.22 } else { 0.34 }, 0.0)],
+        };
         self.body.iter_mut().for_each(|s| s.step(dt, pull));
         self.tail.iter_mut().for_each(|s| s.step(dt, after));
         self.stays -= dt;
@@ -362,7 +400,7 @@ impl Pond {
     /// Lets `dt` seconds go by. False once it's still.
     pub fn step(&mut self, dt: f64) -> bool {
         for (i, e) in self.edges.iter_mut().enumerate() {
-            e.step(dt.clamp(0.0, 0.05), if i < 2 { ACROSS } else { DOWN });
+            e.step(dt.clamp(0.0, 0.05), if i < 2 { ACROSS.now() } else { DOWN.now() });
         }
         let still = self.edges.iter().all(|e| e.is_still(0.12));
         if still {
@@ -382,6 +420,9 @@ impl Pond {
         let [l, r0, t, b] = p.edges();
         // How far the middle of each edge is ahead of its ends, or behind.
         let bow = |i: usize| {
+            if is_apple() {
+                return 0.0;
+            }
             let e = &self.edges[i];
             let (out, ahead) = (if i % 2 == 0 { -1.0 } else { 1.0 }, (e.speed * 0.011).clamp(-9.0, 9.0));
             // Never further out than there's room for.
@@ -451,7 +492,7 @@ pub fn pour(pull: Pull, a_second: f64) -> Vec<f64> {
     let mut s = Spring { at: 0.0, to: 1.0, speed: 0.0 };
     let mut all = vec![0.0];
     while all.len() < (a_second * 2.0) as usize {
-        s.step(1.0 / a_second, pull);
+        s.step(1.0 / a_second, pull.now());
         if s.is_still(0.002) {
             break;
         }
@@ -469,6 +510,33 @@ pub const BACK: Pull = Pull(28.0, 0.5);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as_apple_has_it_nothing_bows_and_little_goes_too_far() {
+        as_apple(true);
+        // Apple's own `snappy` and `bouncy`, half a second long.
+        let p = Pull::apple(0.5, 0.15);
+        assert!((p.0 * p.0 - (std::f64::consts::TAU / 0.5).powi(2)).abs() < 1e-9 && (p.1 - 0.85).abs() < 1e-9);
+        let (over, long) = [OPEN, BACK, PANEL].map(|p| pour(p, 60.0)).iter().fold((0.0f64, 0), |(m, n), all| (all.iter().fold(m, |m, x| m.max(*x)), n.max(all.len())));
+        assert!(over > 1.0 && over < 1.04 && long < 45, "{over} {long}");
+        // A sheet is a rounded box all the way.
+        let mut p = Pond::default();
+        p.put(Place::new(40.0, 0.0, 60.0, 12.0));
+        p.flow(Place::new(0.0, 0.0, 280.0, 320.0));
+        for o in p.frames(24.0, 60.0) {
+            assert!(o[0][1] == o[1][1] && o[1][1] == o[3][1] && o[6][0] == o[7][0], "{o:?}");
+        }
+        // And what's chosen gets there once, hardly drawn out.
+        let mut d = Drop::default();
+        d.put(Place::new(0.0, 0.0, 100.0, 26.0));
+        d.flow(Place::new(300.0, 0.0, 100.0, 26.0));
+        let mut far = 0.0;
+        while d.step(1.0 / 60.0) {
+            assert!(d.at().x >= far - 1e-9 && d.at().x <= 300.01);
+            far = d.at().x;
+        }
+        assert_eq!(d.at(), Place::new(300.0, 0.0, 100.0, 26.0));
+    }
 
     #[test]
     fn a_pond_pours_out_and_stays_on_its_banks() {

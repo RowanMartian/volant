@@ -47,7 +47,7 @@ impl Tale {
     }
 }
 
-fn js(b: &Browser, code: &str) {
+pub fn js(b: &Browser, code: &str) {
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
         web::eval(w, code);
     }
@@ -684,6 +684,11 @@ pub fn menus(from: f64, tale: Tale, plan: &Plan) -> f64 {
 /// The same for the tabs, at the side and along the top.
 pub fn tabs(from: f64, tale: Tale, plan: &Plan) -> f64 {
     all(from, super::smoke_tabs::steps(), tale, plan)
+}
+
+/// The same for the Mac's own look.
+pub fn glass(from: f64, tale: Tale, plan: &Plan) -> f64 {
+    all(from, super::smoke_glass::steps(), tale, plan)
 }
 
 fn all(from: f64, steps: Vec<Step>, tale: Tale, plan: &Plan) -> f64 {

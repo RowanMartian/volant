@@ -3,7 +3,7 @@
 
 use super::theme::{self, Rgba};
 use super::water::Pool;
-use super::{actions, anim, ns, rect, sheet, tabs};
+use super::{actions, anim, glass, ns, rect, sheet, tabs};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::NSObjectProtocol;
@@ -296,6 +296,12 @@ impl Hit {
 
     /// Held over the others beside it: they can't be seen through it.
     pub fn lift(&self, c: Option<Rgba>) {
+        if glass::on() {
+            // It's lifted up into glass.
+            glass::behind(self, c.is_some(), glass::corner(8.0, self.bounds().size.height));
+            self.ivars().lifted.set(c.map(|_| Rgba(0.0, 0.0, 0.0, 0.0)));
+            return self.restyle();
+        }
         self.ivars().lifted.set(c);
         self.restyle();
     }
@@ -349,6 +355,9 @@ impl Hit {
 
 /// `over` drawn on top of `base`.
 pub fn blend(base: Rgba, over: Rgba) -> Rgba {
+    if base.3 == 0.0 {
+        return over;
+    }
     let a = over.3;
     Rgba(base.0 * (1.0 - a) + over.0 * a, base.1 * (1.0 - a) + over.1 * a, base.2 * (1.0 - a) + over.2 * a, base.3.max(a))
 }

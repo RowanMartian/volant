@@ -1,0 +1,89 @@
+
+/* The Mac's own look (`glass` on <html>): what things are made of, and nothing else. No box
+   here is another size or somewhere else. Glass is for what floats and what's pressed; what's
+   read lies on the page, as Apple has it. The springs are Apple's: 0.35 s with a bounce of
+   0.15 (`snappy`) and 0.3 (`bouncy`). */
+html.glass{
+  --r-sm:16px; --r-md:18px; --r-lg:22px; --r-xl:26px;
+  --bg:#fff; --fill:rgba(118,118,128,.14); --fill-hover:rgba(118,118,128,.24); --fill-soft:rgba(118,118,128,.08);
+  --text2:rgba(0,0,0,.58); --text3:rgba(0,0,0,.42);
+  --pane:rgba(255,255,255,.62); --pane-over:rgba(255,255,255,.86);
+  --rim:inset 0 .5px 0 rgba(255,255,255,.95),inset 0 0 0 .5px rgba(255,255,255,.55),0 0 0 .5px rgba(0,0,0,.07),0 4px 18px rgba(0,0,0,.09);
+  --rise:0 0 0 .5px rgba(0,0,0,.04),0 1px 5px rgba(0,0,0,.12);
+  --blur:blur(22px) saturate(1.8); --sheet:transparent; --sheet-over:rgba(0,0,0,.08);
+  --snappy:cubic-bezier(.3,1.12,.4,1); --bouncy:cubic-bezier(.3,1.4,.45,1);
+}
+@supports (transition-timing-function:linear(0,1)){html.glass{
+  --snappy:linear(0,.068,.214,.382,.54,.674,.78,.859,.915,.953,.978,.993,1.001,1.005,1.006,1.006,1.005,1.004,1.003,1.002,1.002,1.001,1);
+  --bouncy:linear(0,.07,.229,.417,.597,.749,.867,.95,1.003,1.032,1.044,1.045,1.04,1.032,1.024,1.016,1.009,1.005,1.001,.999,.998,.998,1)}}
+@media (prefers-color-scheme:dark){html.glass{
+  --bg:#1c1c1e; --fill:rgba(118,118,128,.28); --fill-hover:rgba(130,130,142,.42); --fill-soft:rgba(118,118,128,.17);
+  --text2:rgba(255,255,255,.66); --text3:rgba(255,255,255,.45);
+  --pane:rgba(58,58,64,.5); --pane-over:rgba(82,82,90,.62);
+  --rim:inset 0 .5px 0 rgba(255,255,255,.32),inset 0 0 0 .5px rgba(255,255,255,.12),0 0 0 .5px rgba(0,0,0,.4),0 4px 20px rgba(0,0,0,.3);
+  --rise:0 0 0 .5px rgba(0,0,0,.2),0 1px 5px rgba(0,0,0,.3);
+  --sheet-over:rgba(255,255,255,.14)}}
+/* Asked for less to be seen through, or more to be told apart, it's all but solid. */
+@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){html.glass{--pane:var(--bg);--pane-over:var(--bg);--blur:none}}
+
+/* Buttons and fields: round along their ends. */
+.glass :is(.btn,.field,.btn.big,.lock .field,.lock .btn,.fields .field){border-radius:99px}
+.glass :is(.btn,.choice,.field,.ico,.look,.have){transition:background .2s,color .2s,box-shadow .2s,transform .5s var(--bouncy)}
+.glass .btn:active:not(:disabled),.glass .ico:active:not(:disabled){transform:scale(1.045);transition-duration:.2s,.2s,.2s,.12s}
+.glass .btn.primary{box-shadow:inset 0 .5px 0 rgba(255,255,255,.45),inset 0 0 0 .5px rgba(255,255,255,.14)}
+.glass :is(.ico,.edit,.arrow,.fav .x,.item .x){border-radius:50%}
+.glass kbd{border-radius:9px}
+
+/* Panes: what floats over the page. */
+.glass :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow){
+  background:var(--pane);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--rim)}
+.glass :is(form.search:focus-within,.edit:hover,.edit.on){background:var(--pane-over)}
+.glass form.search{border-radius:25px}
+.glass .weather{border-radius:24px}
+.glass .edit{border-radius:20px}
+.glass .pots{border-radius:20px}
+.glass .pop .inner{border-radius:28px}
+.glass :is(.menu,.leaving) .inner{border-radius:21px}
+.glass :is(.menu,.leaving,.pop) .paper{fill:none}
+.glass :is(.menu,.leaving) button{border-radius:15px}
+.glass .ask{border-radius:28px;animation:pop .5s var(--bouncy)}
+.glass .toast{color:var(--text)}
+@keyframes pop{from{opacity:0;transform:scale(1.08)}}
+.glass .veil{background:rgba(0,0,0,.16)}
+
+/* A few to choose one of: a trough, and a plate in it. */
+.glass :is(.seg,.hold,.tabs){--plate:#fff;--over:rgba(118,118,128,.14);border-radius:99px}
+.glass :is(.seg,.hold,.tabs) button{border-radius:99px}
+.glass :is(.seg,.hold,.tabs) .plate{filter:drop-shadow(0 .5px 2px rgba(0,0,0,.16))}
+.glass .beside .tabs button{border-radius:17px}
+.glass .beside .tabs{border-radius:19px}
+@media (min-width:720px){.glass .beside .tabs{--plate:var(--fill)}.glass .beside .tabs .plate{filter:none}}
+@media (prefers-color-scheme:dark){.glass :is(.seg,.hold,.tabs){--plate:rgba(150,150,160,.5)}}
+
+/* A switch's knob swells into glass while it's held. */
+.glass .switch i{transition:background .3s}
+.glass .switch i::after,.glass .switch input:checked + i::after{box-shadow:var(--rise);transition:left .45s var(--snappy),right .45s var(--snappy),transform .45s var(--bouncy),background .2s,box-shadow .2s}
+.glass .switch input:active + i::after{transform:scale(1.3);background:rgba(255,255,255,.5);box-shadow:var(--rim)}
+.glass .switch:is(.flip,.flop) i::after{animation:none}
+
+/* What's on the page: rounder, and each corner goes along with the one round it. */
+.glass :is(.group,.kind,.chip,.offer,.pick,.stage,.sheet,.row,.item,.site,.look,.have,.choice,.default-card,.fact,.key,.detail,.none .big,.lock .big){border-radius:var(--r-md)}
+.glass :is(.group,.default-card){border-radius:var(--r-lg)}
+.glass :is(.pick,.chip){border-radius:99px}
+.glass .fav{border-radius:15px}
+.glass .choice .ic{border-radius:12px}
+.glass #viewer .stage{border-radius:0}
+.glass .pop :is(.fav,.row,.field,.seg){background:var(--fill)}
+.glass .row :is(.field,.picker){background:var(--fill)}
+.glass .pop .field:focus{background:var(--fill-hover)}
+.glass .row .picker:hover{background:var(--fill-hover)}
+.glass :is(.pane,.step,.menu .inner > *,.arrive){animation-timing-function:var(--snappy)}
+/* There's some colour for the glass to take on where there's nothing but the page. */
+.glass .airy{background:radial-gradient(60vw 70vh at 12% 0%,var(--accent-soft),transparent 70%),radial-gradient(60vw 80vh at 95% 100%,rgba(175,82,222,.13),transparent 70%),radial-gradient(50vw 50vh at 70% 10%,rgba(90,200,250,.13),transparent 70%),var(--bg);background-attachment:fixed}
+
+/* The small windows to choose between: as Volant has it, and as the Mac does. */
+.small-window.mac{background:linear-gradient(135deg,#9ad0ff,#c7b8ff 55%,#ffc6d9)}
+.small-window.mac i{border-radius:5px;background:#fff;opacity:.62;box-shadow:0 .5px 2px rgba(0,0,0,.14)}
+.small-window.mac .leaf{opacity:1;border-radius:9px;background:var(--bg)}
+.small-window.mac .lit{opacity:.95}
+@media (prefers-color-scheme:dark){.small-window.mac{background:linear-gradient(135deg,#1d4b78,#443a86 55%,#7a3557)}.small-window.mac i{opacity:.26}.small-window.mac .lit{opacity:.5}}

@@ -10,14 +10,14 @@ use super::bar::{self, Bar, TOP_H};
 pub use super::bar::turn;
 use super::tabs::{self, Row, Strip};
 pub use super::tabs::{is_tab_lit, point_at_tab, scroll_to_active, sync_tabs, tab_at, tabs_on_screen, update_row};
-use super::{anim, ns, rect, sheet, Browser};
+use super::{anim, glass, ns, rect, sheet, Browser};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use std::cell::Cell;
 use std::rc::Rc;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSImage, NSImageView, NSScrollerStyle, NSTextField, NSView,
     NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSSize};
@@ -32,6 +32,8 @@ use volant_core::water::{Spring, PANEL};
 
 pub const SIDEBAR_W: f64 = 252.0;
 pub const INSET: f64 = 8.0;
+/// How round the page's corners are in Volant's own look.
+pub const PAGE_ROUND: f64 = 10.0;
 /// With the sidebar hidden, a slim strip above the page holds the window
 /// buttons and the button that brings the sidebar back.
 /// The window buttons stay exactly where they are with the sidebar shown, and
@@ -117,6 +119,8 @@ pub struct Ui {
     pub back: IconButton,
     pub forward: IconButton,
     pub reload: IconButton,
+    /// The glass those are on, in the Mac's own look.
+    pub nav: Retained<Flipped>,
     pub address: Retained<Hit>,
     pub address_icon: Retained<NSImageView>,
     pub address_text: Retained<NSTextField>,
@@ -203,6 +207,9 @@ impl Ui {
         let back = IconButton::new(Kind::Back, "chevron.left", 14.0, rect(nav_x, 13.0, 28.0, 28.0), "Back (⌘[)", mtm);
         let forward = IconButton::new(Kind::Forward, "chevron.right", 14.0, rect(nav_x + 30.0, 13.0, 28.0, 28.0), "Forward (⌘])", mtm);
         let reload = IconButton::new(Kind::Reload, "arrow.clockwise", 13.0, rect(nav_x + 60.0, 13.0, 28.0, 28.0), "Reload (⌘R)", mtm);
+        let glass = Flipped::new(rect(nav_x, 13.0, 88.0, 28.0), mtm);
+        glass.setHidden(true);
+        sidebar.addSubview(&glass);
         for b in [&back, &forward, &reload] {
             sidebar.addSubview(&b.hit);
         }
@@ -292,7 +299,7 @@ impl Ui {
         places[0].hit.addSubview(&news);
         sidebar.addSubview(&holder);
 
-        let content = plate(rect(SIDEBAR_W, INSET, w - SIDEBAR_W - INSET, h - INSET * 2.0), 10.0, mtm);
+        let content = plate(rect(SIDEBAR_W, INSET, w - SIDEBAR_W - INSET, h - INSET * 2.0), PAGE_ROUND, mtm);
         if let Some(l) = content.layer() {
             l.setMasksToBounds(true);
         }
@@ -309,6 +316,7 @@ impl Ui {
             back,
             forward,
             reload,
+            nav: glass,
             address,
             address_icon,
             address_text,
@@ -374,7 +382,7 @@ impl Panel {
         if s.to == to || s.to < 0.0 {
             return false;
         }
-        s.step(if self.moves.get() { CACurrentMediaTime() - self.since.get() } else { 0.0 }, PANEL);
+        s.step(if self.moves.get() { CACurrentMediaTime() - self.since.get() } else { 0.0 }, PANEL.now());
         s.to = to;
         self.there.set(s);
         self.moves.set(true);
@@ -387,7 +395,7 @@ impl Panel {
         let mut s = self.there.get();
         let mut all = vec![s.at];
         while all.len() < 90 && !s.is_still(0.003) {
-            s.step(1.0 / 60.0, PANEL);
+            s.step(1.0 / 60.0, PANEL.now());
             all.push(s.at);
         }
         all.push(s.to);
@@ -417,8 +425,8 @@ impl Panel {
             anim::carry(&ui.content, all.iter().map(|p| ((SIDEBAR_W - INSET) * p, (INSET - STRIP_H) * p)));
         }
         // The window's own buttons stay where they are: these are gone before they'd be under them.
-        for b in [&ui.back, &ui.forward, &ui.reload] {
-            anim::veil(&b.hit, all.iter().map(|p| ((p - 0.74) / 0.26).clamp(0.0, 1.0)));
+        for v in ui.navs() {
+            anim::veil(v, all.iter().map(|p| ((p - 0.74) / 0.26).clamp(0.0, 1.0)));
         }
     }
 
@@ -428,8 +436,8 @@ impl Panel {
         self.moves.set(false);
         anim::release(&ui.sidebar);
         anim::release(&ui.content);
-        for b in [&ui.back, &ui.forward, &ui.reload] {
-            anim::release(&b.hit);
+        for v in ui.navs() {
+            anim::release(v);
         }
     }
 }
@@ -445,6 +453,18 @@ pub fn hold_sidebar(b: &mut Browser, p: Option<f64>) {
 }
 
 impl Ui {
+    /// Back, Forward and Reload, and what's behind them.
+    pub fn navs(&self) -> [&NSView; 4] {
+        [&self.back.hit, &self.forward.hit, &self.reload.hit, &self.nav]
+    }
+
+    /// What's of glass in the Mac's own look: how round it is in Volant's, and how high.
+    pub fn surfaces(&self) -> [(&NSView, f64, f64); 10] {
+        let [track, naming, plus] = self.switcher.surfaces();
+        [(&self.nav, 0.0, 28.0), (&self.address, 10.0, 36.0), (&self.close_private, 7.0, 24.0), (track, 9.0, switcher::H), (naming, 8.0, switcher::H), (plus, 7.0, 28.0),
+            (&self.holder, 9.0, 28.0), (&self.settings.hit, 7.0, 28.0), (&self.toggle.hit, 7.0, 28.0), (&self.show_sidebar.hit, 7.0, 28.0)]
+    }
+
     /// The panel's there, and doesn't move: something else does.
     pub fn stop_panel(&self) {
         self.panel.turn.set(self.panel.turn.get() + 1);
@@ -747,11 +767,12 @@ pub fn repaint(b: &mut Browser) {
     b.window.setBackgroundColor(Some(&theme::ns(t.side)));
     let ui = &b.ui;
     fill(&ui.root, t.side);
+    glass::dress(b);
     fill(&ui.content, t.content);
     fill(&ui.progress, t.accent);
     ui.address.set_fill(Some(t.fill));
     for (p, plate) in ui.pools.iter().zip([t.active, t.active, t.active, t.raised]) {
-        p.paint(views::blend(t.side, plate), t.hover);
+        p.paint(if glass::on() { plate } else { views::blend(t.side, plate) }, t.hover);
     }
     for btn in [&ui.back, &ui.forward, &ui.reload, &ui.settings, &ui.toggle, &ui.reader, &ui.show_sidebar, &ui.shield, &ui.key] {
         views::tint(&btn.img, t.text2);
