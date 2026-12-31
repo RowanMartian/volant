@@ -21,7 +21,9 @@ let w = NSWindow(contentRect: NSRect(x: 20, y: 40, width: 1140, height: 600), st
 w.appearance = NSAppearance(named: name.contains("dark") ? .darkAqua : .aqua)
 let root = F(frame: NSRect(x: 0, y: 0, width: 1140, height: 600)); root.wantsLayer = true; w.contentView = root
 let a = web(NSRect(x: 0, y: 0, width: 370, height: 600), sys: true), b = web(NSRect(x: 380, y: 0, width: 370, height: 600), sys: false), c = web(NSRect(x: 760, y: 0, width: 370, height: 600), sys: false)
-for v in [a, b, c] { root.addSubview(v) }
+let stripes = F(frame: c.frame); stripes.wantsLayer = true; let gr = CAGradientLayer(); gr.frame = stripes.bounds; gr.colors = [NSColor.systemOrange, .systemRed, .systemTeal, .white].map { $0.cgColor }; gr.startPoint = .zero; gr.endPoint = CGPoint(x: 1, y: 1); stripes.layer!.addSublayer(gr)
+for i in 0..<20 { let t = NSTextField(labelWithString: String(repeating: "The quick brown fox jumps ", count: 3)); t.font = .systemFont(ofSize: 20); t.textColor = .white; t.frame = NSRect(x: 0, y: CGFloat(i) * 28, width: 370, height: 26); stripes.addSubview(t) }
+b.isHidden = true; c.isHidden = true; a.frame.origin.x = 380; for v in [a, b, c, stripes] { root.addSubview(v) }
 let over = F(frame: c.frame); root.addSubview(over)
 over.addSubview(glass(20, "native regular")); over.addSubview(glass(90, "native clear", clear: true)); over.addSubview(glass(160, "native tint", tint: NSColor.white.withAlphaComponent(0.6))); over.addSubview(glass(230, "native accent", tint: .controlAccentColor))
 let v = NSVisualEffectView(frame: NSRect(x: 20, y: 300, width: 220, height: 50)); v.material = .popover; v.blendingMode = .withinWindow; v.state = .active; over.addSubview(v)
@@ -29,11 +31,12 @@ w.makeKeyAndOrderFront(nil)
 func shot(_ n: String) { let p = Process(); p.launchPath = "/usr/sbin/screencapture"; p.arguments = ["-x", out + "/" + n + ".png"]; try! p.run(); p.waitUntilExit() }
 func go(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
 if live { DistributedNotificationCenter.default().addObserver(forName: nil, object: nil, queue: .main) { print("note:", $0.name.rawValue) } }
-go(3) {
+print("interactive:", NSGlassEffectView.instancesRespond(to: Selector(("setEffectIsInteractive:"))))
+go(6) {
   a.evaluateJavaScript("report()") { r, e in print(name, "sys:", r ?? e!) }
   b.evaluateJavaScript("report()") { r, e in print(name, "plain:", r ?? e!) }
   shot(name)
-  if live { print("ready"); fflush(stdout); go(6) { shot(name + "-live"); exit(0) } } else { go(0.5) { exit(0) } }
+  if live { print("ready"); fflush(stdout); go(5) { shot(name + "-live"); exit(0) } } else { go(0.5) { exit(0) } }
 }
 app.activate(ignoringOtherApps: true)
 app.run()
