@@ -77,17 +77,26 @@ const volant = {
 window.volantMotion = (on) => document.documentElement.classList.toggle('still', !on);
 
 /* The Mac's own look, or Volant's; and the accent that's chosen in System Settings. */
-window.volantGlass = (on, accent) => {
+window.volantGlass = (on, accent, slider) => {
   /* (Read again: only now can it have the glass that WebKit gives.) */
   const sheet = $('link[rel=stylesheet]');
   if (on && sheet && volant.live) { const again = sheet.cloneNode(); again.onload = () => sheet.remove(); sheet.after(again); }
   document.documentElement.classList.toggle('glass', on);
   const at = document.documentElement.style;
   ['--accent', '--accent-hover', '--accent-soft'].forEach((k, i) => { at.setProperty(k, accent.split(';')[i]?.split(':')[1] || ''); });
+  volantSlider(slider);
   window.volantStyle?.(on);
   own();
   // (What's behind things is as round as they are.)
   $$('.wet').forEach((x) => x.pool?.stir());
+};
+
+/* The slider for Liquid Glass in System Settings, from clear at 0 to tinted at 1. */
+window.volantSlider = (at) => {
+  const { classList, style } = document.documentElement;
+  classList.toggle('clearer', at < 0.5);
+  classList.toggle('tinted', at > 0.5);
+  style.setProperty('--slider', at);
 };
 
 /* What's only in Volant's own look can't be set in the Mac's. */

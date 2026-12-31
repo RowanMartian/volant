@@ -120,8 +120,10 @@ fn fill(template: &str, data: &str) -> Vec<u8> {
 
 /// How a page is to look: see "still" in style.css, and glass.css.
 pub fn dress(page: String) -> String {
-    let class = [(!anim::wanted(), "still"), (glass::on(), "glass")].iter().filter(|c| c.0).map(|c| c.1).collect::<Vec<_>>().join(" ");
-    if class.is_empty() { page } else { page.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" class=\"{class}\" style=\"{}\">", accent()), 1) }
+    let a = glass::slider();
+    let class = [(!anim::wanted(), "still"), (glass::on(), "glass"), (glass::on() && a < 0.5, "clearer"), (glass::on() && a > 0.5, "tinted")];
+    let class = class.iter().filter(|c| c.0).map(|c| c.1).collect::<Vec<_>>().join(" ");
+    if class.is_empty() { page } else { page.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" class=\"{class}\" style=\"--slider:{a};{}\">", accent()), 1) }
 }
 
 /// The accent that's chosen in System Settings, in the look that has it.
@@ -294,11 +296,16 @@ pub fn tell(b: &Browser, news: News) {
         News::DefaultBrowser(yes) => format!("window.volantDefaultChanged && volantDefaultChanged({yes})"),
         News::Tabs => format!("window.volantTabs && volantTabs({})", b.settings.top),
         News::Look => format!("window.volantLook && volantLook({})", json::string(b.settings.appearance.as_str())),
-        News::Glass => format!("window.volantGlass && volantGlass({}, {})", glass::on(), json::string(&accent())),
+        News::Glass => format!("window.volantGlass && volantGlass({}, {}, {})", glass::on(), json::string(&accent()), glass::slider()),
         News::Motion => format!("window.volantMotion && volantMotion({})", b.settings.motion),
         News::Blocker => format!("window.volantBlocker && volantBlocker({})", b.blocking.shield.status_json(&b.settings)),
     };
     notify(b, &js);
+}
+
+/// The slider for Liquid Glass has been moved: WebKit's own glass doesn't go by it, so the pages do.
+pub fn slid(b: &Browser) {
+    notify(b, &format!("window.volantSlider && volantSlider({})", glass::slider()));
 }
 
 /// (The style sheet they share is as the Mac likes it.)

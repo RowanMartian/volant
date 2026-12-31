@@ -124,5 +124,12 @@ html.glass:has(.home),.glass .home{background:none}
 @supports (-apple-visual-effect:-apple-system-glass-material){
 .glass :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site){
   background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;-apple-visual-effect:-apple-system-glass-material}
+/* That glass doesn't go by the slider in System Settings (macOS 27), so it's helped to: past the
+   middle there's something on it, and before it the glass lies in a layer that's thinner. */
+.glass.tinted :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site){background:color-mix(in srgb,var(--bg) calc((var(--slider) - .5) * 100%),transparent)}
+.glass.clearer :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site){-apple-visual-effect:none;will-change:transform}
+.glass.clearer :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site)::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;
+  -apple-visual-effect:-apple-system-glass-material;opacity:calc(.6 + var(--slider) * .8)}
+@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.glass.clearer *::before{opacity:1!important}}
 .glass :is(form.search:focus-within,.edit:hover,.edit.on,.airy .site:hover){background:var(--pane-over)}
 }

@@ -36,7 +36,8 @@ const ENDS: f64 = 99.0;
 const PAGE: f64 = 12.0;
 
 /// What the slider for Liquid Glass in System Settings is kept as (macOS 27), from clear at 0 to
-/// tinted at 1. The system's own glass follows it by itself; what Volant puts on it or behind it does here.
+/// tinted at 1. The window's glass follows it by itself; what Volant puts on it or behind it does here,
+/// and the glass in its pages does by glass.css.
 pub const SLIDER: &str = "NSGlassTintAmount";
 
 thread_local! {
@@ -63,7 +64,7 @@ pub fn refresh(b: &Browser) {
     volant_core::water::as_apple(b.settings.glass);
 }
 
-fn amount() -> f64 {
+pub fn amount() -> f64 {
     let kept = NSUserDefaults::standardUserDefaults().objectForKey(&ns(SLIDER)).and_then(|n| n.downcast::<NSNumber>().ok());
     kept.map_or(0.5, |n| n.doubleValue().clamp(0.0, 1.0))
 }
@@ -73,6 +74,7 @@ pub fn follow(b: &mut Browser) {
     let now = amount();
     if on() && AMOUNT.with(|a| a.replace(now)) != now {
         theme::refresh(b);
+        super::pages::slid(b);
     }
 }
 

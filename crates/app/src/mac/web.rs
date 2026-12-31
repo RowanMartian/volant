@@ -68,6 +68,7 @@ define_class!(
             let (Some(key), Some(obj)) = (key, object) else { return };
             let key = key.to_string();
             if key == super::glass::SLIDER {
+                eprintln!("the slider was moved");
                 return super::later(|| with(super::glass::follow));
             }
             let ptr = obj as *const AnyObject as usize;

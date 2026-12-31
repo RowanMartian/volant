@@ -56,6 +56,9 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
             let off: Vec<_> = was.iter().filter(|p| now.iter().position(|q| q == *p).map(|i| now.swap_remove(i)).is_none()).collect();
             t.check(&format!("{when}: all {} parts are where they were, and as large ({} aren't {:?})", was.len(), off.len(), off.iter().take(6).collect::<Vec<_>>()), off.is_empty() && was.len() > 60);
             if !off.is_empty() {
+                let all = places(b);
+                let times: Vec<_> = off.iter().take(6).map(|o| (was.iter().filter(|p| p == o).count(), all.iter().filter(|p| p == o).count())).collect();
+                t.say(&format!("{when}: how often each was there, and is now: {times:?}; the bar's field: hidden {}, alpha {}, {:?}", b.command.field.isHidden(), b.command.field.alphaValue(), b.command.field.frame()));
                 let like: Vec<_> = now.iter().filter(|p| off.iter().any(|o| o.0 == p.0)).take(6).collect();
                 t.say(&format!("{when}: there are {like:?} instead; the keys go to the find bar: {}", b.find.field.currentEditor().is_some()));
             }
@@ -99,15 +102,15 @@ fn go(secs: f64, url: &'static str) -> Step {
     (secs, Box::new(move |b, _| actions::open_or_switch(b, url)))
 }
 
-fn has_slider() -> bool {
-    objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 27
+/// Moves the slider from outside, as System Settings does. (Not on a Mac that's somebody's.)
+fn slide(to: &'static str) {
+    if can_slide() {
+        std::thread::spawn(move || eprintln!("the slider to {to}: {:?}", std::process::Command::new("/usr/bin/defaults").args(["write", "-g", glass::SLIDER, "-float", to]).output()));
+    }
 }
 
-/// Moves it from outside, as System Settings does.
-fn slide(to: &'static str) {
-    if has_slider() {
-        std::thread::spawn(move || std::process::Command::new("/usr/bin/defaults").args(["write", "-g", glass::SLIDER, "-float", to]).status());
-    }
+fn can_slide() -> bool {
+    std::env::var_os("CI").is_some()
 }
 
 /// A new tab page with everything on it, and what it's made of.
@@ -198,12 +201,12 @@ pub fn steps() -> Vec<Step> {
     all.push(shot(0.8, "g24-newtab-off"));
     all.push((0.1, Box::new(|b, _| turn(b, true))));
     all.push(shot(1.2, "g25-newtab-on"));
-    // The slider in System Settings is moved while Volant's there (where there is one).
+    // The slider in System Settings is moved while Volant's there.
     for (to, name) in [("0", "g26-slider-clear"), ("1", "g27-slider-tinted"), ("0.5", "g28-slider-middle")] {
         all.push((0.1, Box::new(move |_, _| slide(to))));
         all.push((1.4, Box::new(move |_, t| {
-            if has_slider() {
-                t.check(&format!("it goes by the slider at {to} ({})", glass::slider()), glass::slider() == to.parse::<f64>().unwrap());
+            if can_slide() {
+                t.check(&format!("it goes by the slider at {to} ({}, and it's at {})", glass::slider(), glass::amount()), glass::slider() == to.parse::<f64>().unwrap());
                 (t.shot)(name);
             }
         })));
