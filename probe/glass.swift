@@ -39,7 +39,14 @@ NotificationCenter.default.addObserver(forName: nil, object: nil, queue: .main) 
 if live {
   DistributedNotificationCenter.default().addObserver(forName: nil, object: nil, queue: .main) { print("note from elsewhere:", $0.name.rawValue) }
   go(6) { say(name + "-a"); print("ready"); fflush(stdout) }
-  go(26) { say(name + "-b"); exit(0) }
+  go(26) { say(name + "-b behind Settings") }
+  go(34) { app.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil) }
+  go(37) { print("active:", app.isActive, "key:", w.isKeyWindow); say(name + "-c in front") }
+  go(39) { for v in over.subviews where v is NSGlassEffectView { let g = v as! NSGlassEffectView; let t = g.tintColor; g.tintColor = .white; g.tintColor = t } }
+  go(41) { say(name + "-d tint set again") }
+  go(42) { for v in over.subviews { v.removeFromSuperview() }
+    over.addSubview(glass(20, "native regular")); over.addSubview(glass(90, "native clear", clear: true)); over.addSubview(glass(160, "native tint", tint: NSColor.white.withAlphaComponent(0.6))) }
+  go(44) { say(name + "-e made anew"); exit(0) }
 } else {
   // Until the page has been painted, or it's clear it won't be.
   func again(_ n: Int) { let r = look(name); if pixel(720, 600, r).contains("255,255,255") && n < 6 { go(1) { again(n + 1) } } else { say(name); exit(0) } }
