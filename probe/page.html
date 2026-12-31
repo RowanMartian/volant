@@ -1,0 +1,12 @@
+<!doctype html><meta name=color-scheme content="light dark"><body style="margin:0;height:100vh;font:15px -apple-system;background:linear-gradient(135deg,#ff7a18,#af002d 40%,#319197 70%,#fff)">
+<style>div.g{position:absolute;left:20px;width:220px;height:50px;border-radius:25px;display:flex;align-items:center;justify-content:center;color:#000}</style>
+<div style="position:absolute;inset:0;font-size:20px;line-height:26px;color:#fff;overflow:hidden" id=t></div>
+<div class=g style="top:20px;-apple-visual-effect:-apple-system-glass-material">css glass</div>
+<div class=g style="top:90px;-apple-visual-effect:-apple-system-glass-material-clear">css clear</div>
+<div class=g style="top:160px;-apple-visual-effect:-apple-system-glass-material-subdued">css subdued</div>
+<div class=g style="top:230px;background:rgba(0,122,255,.6);-apple-visual-effect:-apple-system-glass-material">css + background</div>
+<div class=g style="top:300px;-apple-visual-effect:-apple-system-blur-material-thin">css blur thin</div>
+<div class=g style="top:370px;-webkit-backdrop-filter:blur(22px) saturate(1.8);background:rgba(255,255,255,.62)">imitation</div>
+<input style="position:absolute;left:20px;top:440px;width:200px" value="input"><button style="position:absolute;left:240px;top:440px">button</button>
+<script>t.textContent='The quick brown fox jumps over the lazy dog. '.repeat(30);
+window.report=()=>JSON.stringify({visual:CSS.supports('-apple-visual-effect','-apple-system-glass-material'),blur:CSS.supports('-apple-visual-effect','-apple-system-blur-material'),got:[...document.querySelectorAll('.g')].map(e=>getComputedStyle(e).webkitAppleVisualEffect||getComputedStyle(e).getPropertyValue('-apple-visual-effect')),input:getComputedStyle(document.querySelector('input')).font,accent:getComputedStyle(document.querySelector('button')).font,ua:navigator.userAgent})</script>
