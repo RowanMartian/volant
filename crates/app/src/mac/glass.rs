@@ -25,7 +25,7 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNumber, NSRect, NSRunLoop, NSRunLoopCommonModes, NSUserDefaults};
-use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink};
+use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink, CALayer};
 use std::cell::{Cell, RefCell};
 
 /// What the views of it are called, to find them by.
@@ -199,9 +199,7 @@ impl Sheet {
         let dark = theme::current().dark;
         views::fill(&self.inner, Rgba(1.0, 1.0, 1.0, if dark { 0.05 } else { 0.55 }));
         if let Some(l) = self.view.layer() {
-            // (One of the screen's own dots.)
-            l.setBorderWidth(1.0 / NSScreen::mainScreen(self.view.mtm()).map_or(1.0, |s| s.backingScaleFactor()));
-            l.setBorderColor(Some(&theme::cg(if dark { Rgba(1.0, 1.0, 1.0, 0.22) } else { Rgba(0.0, 0.0, 0.0, 0.16) })));
+            rim(&l, if dark { Rgba(1.0, 1.0, 1.0, 0.22) } else { Rgba(0.0, 0.0, 0.0, 0.16) });
         }
     }
 }
@@ -221,6 +219,13 @@ fn blur(what: NSVisualEffectMaterial, how: NSVisualEffectBlendingMode, mtm: Main
 fn as_glass(v: &NSView) -> Option<&NSGlassEffectView> {
     // (Asking for the class where there's none would end Volant.)
     if is_liquid() { v.downcast_ref() } else { None }
+}
+
+/// An edge as thin as one of the screen's own dots, on what it's the edge of.
+fn rim(l: &CALayer, c: Rgba) {
+    let dots = NSScreen::mainScreen(MainThreadMarker::new().expect("main thread")).map_or(1.0, |s| s.backingScaleFactor());
+    l.setBorderWidth(if c.3 > 0.0 { 1.0 / dots } else { 0.0 });
+    l.setBorderColor(Some(&theme::cg(c)));
 }
 
 /// Private tabs' glass is stained. Buttons' is whiter than a light window, as Safari's are; but
@@ -317,8 +322,10 @@ pub fn dress(b: &Browser) {
             v.into_super()
         });
         if let Some(stain) = back.subviews().firstObject() {
-            let t = theme::current();
-            views::fill(&stain, Rgba(t.side.0, t.side.1, t.side.2, if theme::is_private(&t) { 0.62 } else { 0.0 }));
+            // (The clearer the page on it, the more this is of its own shade: see `page`.)
+            let (t, a) = (theme::current(), by_slider(0.05, 0.0, 0.0));
+            let shade = if t.dark { Rgba(1.0, 1.0, 1.0, a) } else { Rgba(0.0, 0.0, 0.0, a) };
+            views::fill(&stain, if theme::is_private(&t) { Rgba(t.side.0, t.side.1, t.side.2, 0.62) } else { shade });
         }
         views::fill(&ui.root, Rgba(0.0, 0.0, 0.0, 0.0));
     } else if let Some(v) = has {
@@ -336,6 +343,8 @@ pub fn dress(b: &Browser) {
 
 /// The new tab page has no paper of its own, as Safari's start page has none: there's a wash over
 /// the window's blur, and its glass has that to bend. Any other page is on paper.
+/// However clear it is, it's told from the window around it: there's always some of the wash, and
+/// it has the edge that a pane has, which shows the more the less there is of that.
 pub fn page(b: &Browser) {
     let sheer = on() && b.tabs.active_tab().is_some_and(|t| t.url == super::actions::NEWTAB);
     if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
@@ -343,7 +352,11 @@ pub fn page(b: &Browser) {
     }
     let t = theme::current();
     let Rgba(r, g, bl, a) = t.content;
-    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { by_slider(0.12, if t.dark { 0.42 } else { 0.5 }, 0.85) } else { a }));
+    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { by_slider(0.34, if t.dark { 0.42 } else { 0.5 }, 0.85) } else { a }));
+    if let Some(l) = b.ui.content.layer() {
+        let ink = if t.dark { Rgba(1.0, 1.0, 1.0, by_slider(0.26, 0.12, 0.1)) } else { Rgba(0.0, 0.0, 0.0, by_slider(0.18, 0.08, 0.06)) };
+        rim(&l, if sheer { ink } else { Rgba(0.0, 0.0, 0.0, 0.0) });
+    }
 }
 
 /// The button for a new tab is one of the tabs at the side, and a button of its own along the top.

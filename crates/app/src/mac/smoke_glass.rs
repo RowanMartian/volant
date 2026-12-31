@@ -117,6 +117,20 @@ fn run(what: &'static str, with: Vec<&'static str>) {
     }
 }
 
+/// Something with colours in it behind the window.
+fn wallpaper(b: &Browser) {
+    let all = std::fs::read_dir("/System/Library/Desktop Pictures").into_iter().flatten().flatten().map(|f| f.path());
+    let mut all: Vec<_> = all.filter(|p| p.extension().is_some_and(|e| e == "heic" || e == "madesktop" || e == "jpg")).collect();
+    all.sort();
+    eprintln!("wallpapers: {all:?}");
+    let some = all.iter().filter(|p| p.extension().is_some_and(|e| e != "madesktop")).next();
+    if let (Some(p), Some(screen)) = (some, objc2_app_kit::NSScreen::mainScreen(b.mtm)) {
+        let url = objc2_foundation::NSURL::fileURLWithPath(&super::ns(&p.to_string_lossy()));
+        let done = unsafe { objc2_app_kit::NSWorkspace::sharedWorkspace().setDesktopImageURL_forScreen_options_error(&url, &screen, &objc2_foundation::NSDictionary::new()) };
+        eprintln!("wallpaper {p:?}: {done:?}");
+    }
+}
+
 fn can_slide() -> bool {
     std::env::var_os("CI").is_some()
 }
@@ -211,7 +225,7 @@ pub fn steps() -> Vec<Step> {
     all.push(shot(1.2, "g25-newtab-on"));
     // The slider is moved while System Settings is in front of Volant, and Volant's in front again.
     all.push((0.1, Box::new(|_, _| run("/usr/bin/open", vec!["-b", "com.apple.systempreferences"]))));
-    all.push((4.0, Box::new(|_, _| {})));
+    all.push((4.0, Box::new(|b, _| if can_slide() { wallpaper(b) })));
     for (to, name) in [("0", "g26-slider-clear"), ("1", "g27-slider-tinted"), ("0.5", "g28-slider-middle")] {
         all.push((0.1, Box::new(move |_, _| slide(to))));
         all.push((1.4, Box::new(move |_, t| {
@@ -220,6 +234,17 @@ pub fn steps() -> Vec<Step> {
                 (t.shot)(name);
             }
         })));
+        // At its clearest the page is still told from the window around it.
+        if to == "0" {
+            all.push(shade(0.1, Appearance::Dark));
+            all.push(shot(0.8, "g29-slider-clear-dark"));
+            all.push((0.1, Box::new(|b, _| handle(b, None, "set", "tabs=top"))));
+            all.push(shot(1.2, "g30-slider-clear-top-dark"));
+            all.push(shade(0.1, Appearance::Light));
+            all.push(shot(0.8, "g31-slider-clear-top"));
+            all.push((0.1, Box::new(|b, _| handle(b, None, "set", "tabs=side"))));
+            all.push((1.0, Box::new(|_, _| {})));
+        }
     }
     all.push((0.1, Box::new(|b, _| {
         run("/usr/bin/killall", vec!["System Settings"]);
