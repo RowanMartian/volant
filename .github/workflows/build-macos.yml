@@ -91,8 +91,8 @@ jobs:
           mkdir -p "$VOLANT_SMOKE_DIR"
           ( dist/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/glass/log.txt 2>&1; echo "exit $?" >> smoke/glass/log.txt ) &
           PID=$!
-          for i in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill -0 $PID 2>/dev/null && { echo "still running after 120s" >> smoke/glass/log.txt; pkill -f "Volant --smoke-test" || true; }
+          for i in $(seq 1 150); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 150s" >> smoke/glass/log.txt; pkill -f "Volant --smoke-test" || true; }
           ls -l dist/*.zip dist/*.dmg dist/Volant.app/Contents/MacOS/Volant >> smoke/glass/log.txt
           cat smoke/glass/log.txt
           { echo '### The Mac'"'"'s own look'; echo '```'; cat smoke/glass/report.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -229,8 +229,8 @@ jobs:
           export VOLANT_DATA_DIR="$RUNNER_TEMP/glass-data" VOLANT_SMOKE_DIR="$PWD/smoke" VOLANT_SMOKE_PART=glass
           ( app/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
           PID=$!
-          for i in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill -0 $PID 2>/dev/null && { echo "still running after 120s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
+          for i in $(seq 1 150); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 150s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
           cat smoke/log.txt
           grep -q "exit 0" smoke/log.txt
           tail -n 1 smoke/report.txt | grep -qx PASS

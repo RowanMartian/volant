@@ -323,7 +323,8 @@ pub fn dress(b: &Browser) {
         });
         if let Some(stain) = back.subviews().firstObject() {
             // (The clearer the page on it, the more this is of its own shade: see `page`.)
-            let (t, a) = (theme::current(), by_slider(0.05, 0.0, 0.0));
+            let t = theme::current();
+            let a = by_slider(if t.dark { 0.09 } else { 0.05 }, 0.0, 0.0);
             let shade = if t.dark { Rgba(1.0, 1.0, 1.0, a) } else { Rgba(0.0, 0.0, 0.0, a) };
             views::fill(&stain, if theme::is_private(&t) { Rgba(t.side.0, t.side.1, t.side.2, 0.62) } else { shade });
         }
@@ -351,10 +352,11 @@ pub fn page(b: &Browser) {
         super::web::set_paper(&w.web, !sheer);
     }
     let t = theme::current();
-    let Rgba(r, g, bl, a) = t.content;
-    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { by_slider(0.34, if t.dark { 0.42 } else { 0.5 }, 0.85) } else { a }));
+    // (In the dark there's little to tell two greys by, so the clear end's wash is black.)
+    let (Rgba(r, g, bl, a), k) = (t.content, if sheer && t.dark { by_slider(0.0, 1.0, 1.0) } else { 1.0 });
+    views::fill(&b.ui.content, Rgba(r * k, g * k, bl * k, if sheer { by_slider(0.34, if t.dark { 0.42 } else { 0.5 }, 0.85) } else { a }));
     if let Some(l) = b.ui.content.layer() {
-        let ink = if t.dark { Rgba(1.0, 1.0, 1.0, by_slider(0.26, 0.12, 0.1)) } else { Rgba(0.0, 0.0, 0.0, by_slider(0.18, 0.08, 0.06)) };
+        let ink = if t.dark { Rgba(1.0, 1.0, 1.0, by_slider(0.17, 0.1, 0.08)) } else { Rgba(0.0, 0.0, 0.0, by_slider(0.11, 0.06, 0.05)) };
         rim(&l, if sheer { ink } else { Rgba(0.0, 0.0, 0.0, 0.0) });
     }
 }

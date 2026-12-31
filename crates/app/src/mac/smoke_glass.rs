@@ -117,13 +117,23 @@ fn run(what: &'static str, with: Vec<&'static str>) {
     }
 }
 
+fn screen(secs: f64, name: &'static str) -> Step {
+    (secs, Box::new(move |_, _| {
+        if let (true, Ok(dir)) = (can_slide(), std::env::var("VOLANT_SMOKE_DIR")) {
+            std::thread::spawn(move || std::process::Command::new("/usr/sbin/screencapture").args(["-x", &format!("{dir}/{name}.png")]).status());
+        }
+    }))
+}
+
 /// Something with colours in it behind the window.
 fn wallpaper(b: &Browser) {
     let all = std::fs::read_dir("/System/Library/Desktop Pictures").into_iter().flatten().flatten().map(|f| f.path());
     let mut all: Vec<_> = all.filter(|p| p.extension().is_some_and(|e| e == "heic" || e == "madesktop" || e == "jpg")).collect();
     all.sort();
+    all.retain(|p| p.extension().is_some_and(|e| e != "madesktop"));
     eprintln!("wallpapers: {all:?}");
-    let some = all.iter().filter(|p| p.extension().is_some_and(|e| e != "madesktop")).next();
+    // (The largest file is of the most colours.)
+    let some = all.iter().max_by_key(|p| p.metadata().map_or(0, |m| m.len()));
     if let (Some(p), Some(screen)) = (some, objc2_app_kit::NSScreen::mainScreen(b.mtm)) {
         let url = objc2_foundation::NSURL::fileURLWithPath(&super::ns(&p.to_string_lossy()));
         let done = unsafe { objc2_app_kit::NSWorkspace::sharedWorkspace().setDesktopImageURL_forScreen_options_error(&url, &screen, &objc2_foundation::NSDictionary::new()) };
@@ -246,7 +256,8 @@ pub fn steps() -> Vec<Step> {
             all.push((1.0, Box::new(|_, _| {})));
         }
     }
-    all.push((0.1, Box::new(|b, _| {
+    all.push((0.1, Box::new(|_, _| slide("0"))));
+    all.push((1.0, Box::new(|b, _| {
         run("/usr/bin/killall", vec!["System Settings"]);
         if can_slide() {
             #[allow(deprecated)]
@@ -254,6 +265,15 @@ pub fn steps() -> Vec<Step> {
             b.window.makeKeyAndOrderFront(None);
         }
     })));
+    // In front, what's behind the window is seen in it: so that's of the whole screen.
+    all.push(screen(2.0, "g32-screen-clear"));
+    all.push(shade(0.1, Appearance::Dark));
+    all.push(screen(1.5, "g33-screen-clear-dark"));
+    all.push((1.0, Box::new(|_, _| slide("0.5"))));
+    all.push((1.0, Box::new(|b, _| glass::follow(b))));
+    all.push(screen(1.0, "g34-screen-middle-dark"));
+    all.push(shade(1.0, Appearance::Light));
+    all.push(screen(1.5, "g35-screen-middle"));
     all.push((0.1, Box::new(|b, _| actions::open_or_switch(b, "https://example.com/"))));
     all.push((1.0, Box::new(|b, _| super::smoke::js(b, SITE))));
     all.push((0.4, Box::new(|b, t| {
