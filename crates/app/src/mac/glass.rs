@@ -136,7 +136,16 @@ impl Sheet {
     }
 
     pub fn paint(&self) {
-        tint(&self.view, false);
+        if is_liquid() {
+            return tint(&self.view, false);
+        }
+        // Before there was glass, what floats is lighter than what it's over, with a fine line round it.
+        let dark = theme::current().dark;
+        views::fill(&self.inner, Rgba(1.0, 1.0, 1.0, if dark { 0.05 } else { 0.55 }));
+        if let Some(l) = self.view.layer() {
+            l.setBorderWidth(0.5);
+            l.setBorderColor(Some(&theme::cg(if dark { Rgba(1.0, 1.0, 1.0, 0.22) } else { Rgba(0.0, 0.0, 0.0, 0.2) })));
+        }
     }
 }
 

@@ -107,6 +107,8 @@ pub fn steps() -> Vec<Step> {
             theme::apply_appearance(Appearance::Light, b.mtm);
             theme::refresh(b);
             b.settings.onboarded = true;
+            // (Nothing's said of a new Volant halfway through, which would take a row of the tabs'.)
+            b.update.checking = true;
             for u in ["https://example.com/", "volant://history", "volant://bookmarks", "https://www.iana.org/help/example-domains"] {
                 actions::open_tab(b, u, false);
             }

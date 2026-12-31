@@ -431,6 +431,8 @@ impl Paper {
         if let Some(g) = self.glass.replace(new) {
             g.view.removeFromSuperview();
         }
+        self.pond.set(self.now());
+        self.since.set(CACurrentMediaTime());
         self.show();
     }
 
@@ -445,11 +447,17 @@ impl Paper {
         self.body.setFrame(rect(BANK, BANK, r.size.width, r.size.height));
     }
 
-    fn change(&self, to: NSRect, f: impl FnOnce(&mut Pond)) {
+    /// How it is this moment.
+    fn now(&self) -> Pond {
         let (mut p, mut left) = (self.pond.get(), CACurrentMediaTime() - self.since.get());
         while left > 0.0 && p.step(left.min(1.0 / FRAMES)) {
             left -= 1.0 / FRAMES;
         }
+        p
+    }
+
+    fn change(&self, to: NSRect, f: impl FnOnce(&mut Pond)) {
+        let mut p = self.now();
         f(&mut p);
         let to = rect(to.origin.x + BANK, to.origin.y + BANK, to.size.width, to.size.height);
         self.view.ivars().0.set(Some(to));
