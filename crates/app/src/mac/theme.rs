@@ -81,6 +81,7 @@ pub fn apply_glass(b: &mut Browser) {
     // (A menu that's open is made of the other.)
     super::sheet::close();
     super::glass::refresh(b);
+    b.webs.values().filter(|w| super::web::current_is_internal(&w.web)).for_each(|w| super::web::give_glass(&w.web, true));
     refresh(b);
 }
 

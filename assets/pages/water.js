@@ -35,6 +35,8 @@ class Drop {
   put(to) { this.e = Drop.body(to).map(spring); this.tail = Drop.body(to).slice(0, 2).map(spring); this.seen = spring(1); this.stays = 0; }
   flow(to) {
     if (!this.seen.to && this.seen.at < 0.05) { this.put(to); this.seen.at = 0; return; }
+    /* (On a Mac what's pointed at is lit at once: no light goes there.) */
+    if (this.light && apple()) { this.put(to); return; }
     this.seen.to = 1; this.stays = 0;
     Drop.body(to).forEach((n, i) => { this.e[i].to = n; if (i < 2) this.tail[i].to = n; });
   }
@@ -76,7 +78,7 @@ class Pond {
   flow([x, y, w, h]) { [x, x + w, y, y + h].forEach((to, i) => { this.e[i].to = to; }); }
   settle() { this.e = this.e.map((s) => spring(s.to)); }
   step(dt) {
-    this.e.forEach((s, i) => (apple() ? pull(s, dt, i < 2 ? 20 : 17, 0.76) : i < 2 ? pull(s, dt, 25, 0.78) : pull(s, dt, 21, 0.7)));
+    this.e.forEach((s, i) => (apple() ? pull(s, dt, i < 2 ? 20 : 17, 0.85) : i < 2 ? pull(s, dt, 25, 0.78) : pull(s, dt, 21, 0.7)));
     const done = this.e.every((s) => quiet(s, 0.12));
     if (done) this.settle();
     return !done;

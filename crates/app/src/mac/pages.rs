@@ -1,6 +1,6 @@
 //! Volant's own pages on the Mac: HTML, with their data filled in.
 
-use super::{anim, glass, system, theme, ui, updater, web, Browser};
+use super::{anim, glass, images, system, theme, ui, updater, web, Browser};
 use crate::shared::pages::{asset, real_page, News};
 use crate::shared::mail::{self, SERVICES};
 use crate::shared::{favicons, import, places, weather};
@@ -141,6 +141,10 @@ pub fn serve(b: &Browser, url: &str, private: bool) -> (&'static str, Vec<u8>) {
     // A favourite's icon, served from the page's own origin (volant://newtab/site-icon/host).
     if let Some((_, key)) = path.split_once("/site-icon/") {
         return favicons::serve(b, key).unwrap_or(("image/png", Vec::new()));
+    }
+    // One of Apple's symbols, for the Mac's own look.
+    if let Some((_, name)) = path.split_once("/symbol/") {
+        return ("image/png", images::symbol(name).unwrap_or_default());
     }
     if let Some((kind, text)) = asset(path) {
         return (kind, text.into_bytes());

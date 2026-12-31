@@ -35,7 +35,7 @@ html.glass{
 .glass kbd{border-radius:9px}
 
 /* Panes: what floats over the page. */
-.glass :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow){
+.glass :is(form.search,.weather,.edit,.airy .site,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow){
   background:var(--pane);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--rim)}
 .glass :is(form.search:focus-within,.edit:hover,.edit.on){background:var(--pane-over)}
 .glass form.search{border-radius:25px}
@@ -86,9 +86,32 @@ html.glass{
 /* There's some colour for the glass to take on where there's nothing but the page. */
 .glass .airy{background:radial-gradient(60vw 70vh at 12% 0%,var(--accent-soft),transparent 70%),radial-gradient(60vw 80vh at 95% 100%,rgba(175,82,222,.13),transparent 70%),radial-gradient(50vw 50vh at 70% 10%,rgba(90,200,250,.13),transparent 70%),var(--bg);background-attachment:fixed}
 
+/* The new tab page has the window's own blur behind it (glass.rs), and that's from the desktop. */
+html.glass:has(.home),.glass .home{background:none}
+
 /* The small windows to choose between: as Volant has it, and as the Mac does. */
 .small-window.mac{background:linear-gradient(135deg,#9ad0ff,#c7b8ff 55%,#ffc6d9)}
 .small-window.mac i{border-radius:5px;background:#fff;opacity:.62;box-shadow:0 .5px 2px rgba(0,0,0,.14)}
 .small-window.mac .leaf{opacity:1;border-radius:9px;background:var(--bg)}
 .small-window.mac .lit{opacity:.95}
 @media (prefers-color-scheme:dark){.small-window.mac{background:linear-gradient(135deg,#1d4b78,#443a86 55%,#7a3557)}.small-window.mac i{opacity:.26}.small-window.mac .lit{opacity:.5}}
+
+/* All that moves goes as Apple's does: on its springs, everything together, and no more than it
+   needs to. What was Volant's own (what comes in one by one, leans over, or glints) stays still. */
+.glass *,.glass *::before,.glass *::after{transition-timing-function:var(--snappy)!important;animation-timing-function:var(--snappy)!important}
+.glass :is(.btn,.choice,.ico,.look,.have,.kind,.pick,.site,.edit,.shot,.arrow,.pots i),.glass .choice .dot::after,.glass .check svg{transition-timing-function:var(--bouncy)!important}
+.glass .spin{animation-timing-function:linear!important}
+.glass :is(.arrive,.menu .inner > *,.menu .tick svg,.pop section){animation-delay:0s!important}
+.glass .small-window .t{transition-delay:0s!important}
+.glass .glitter,.glass .glitter *{animation:none;opacity:0}
+.glass :is(.site .site-ic,.edit svg,.beside .tabs svg:not(.water),.have svg){transform:none!important}
+@keyframes come{from{opacity:0;transform:scale(.96)}}
+.glass .arrive{animation:come .4s backwards}
+.glass .menu .inner > *,.glass .pop section{animation-name:fade}
+
+/* Where WebKit has the system's own glass to give (macOS 26, and only to Volant's own pages),
+   the panes are of that: it's drawn by the system, and does as System Settings say. */
+@supports (-apple-visual-effect:-apple-system-glass-material){
+.glass :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site){
+  background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;-apple-visual-effect:-apple-system-glass-material}
+}

@@ -59,13 +59,17 @@ impl Pull {
         Self(std::f64::consts::TAU / secs, 1.0 - bounce)
     }
 
-    /// As it is in the look that's chosen. What didn't go too far doesn't there either (`smooth`),
-    /// and the rest is between Apple's `snappy` and `bouncy`, which bounce by 0.15 and 0.3.
+    /// As it is in the look that's chosen. In Apple's it's one of the three springs Apple has:
+    /// what never went too far is `smooth`, what opens is `snappy`, and what comes back from
+    /// being pressed is `bouncy`. Each takes about as long as it did.
     pub fn now(self) -> Self {
-        match self {
-            p if !is_apple() => p,
-            Pull(w, z) if z >= 1.0 => Pull(w * 0.84, 1.0),
-            Pull(w, _) => Pull(w * 0.8, 0.76),
+        let Pull(w, z) = self;
+        let secs = std::f64::consts::TAU / w;
+        match z {
+            _ if !is_apple() => self,
+            z if z >= 1.0 => Self::apple(secs * 1.2, 0.0),
+            z if z >= 0.6 => Self::apple(secs * 1.25, 0.15),
+            _ => Self::apple(secs * 1.25, 0.3),
         }
     }
 }
@@ -187,6 +191,10 @@ impl Drop {
     pub fn flow(&mut self, to: Place) {
         if self.seen.to == 0.0 && self.seen.at < 0.05 {
             return self.come(to, 0.0);
+        }
+        // (On a Mac what's pointed at is lit at once: no light goes there.)
+        if self.light && is_apple() {
+            return self.come(to, 1.0);
         }
         self.seen.to = 1.0;
         self.stays = 0.0;
@@ -518,7 +526,7 @@ mod tests {
         let p = Pull::apple(0.5, 0.15);
         assert!((p.0 * p.0 - (std::f64::consts::TAU / 0.5).powi(2)).abs() < 1e-9 && (p.1 - 0.85).abs() < 1e-9);
         let (over, long) = [OPEN, BACK, PANEL].map(|p| pour(p, 60.0)).iter().fold((0.0f64, 0), |(m, n), all| (all.iter().fold(m, |m, x| m.max(*x)), n.max(all.len())));
-        assert!(over > 1.0 && over < 1.04 && long < 45, "{over} {long}");
+        assert!(over > 1.0 && over < 1.05 && long < 45, "{over} {long}");
         // A sheet is a rounded box all the way.
         let mut p = Pond::default();
         p.put(Place::new(40.0, 0.0, 60.0, 12.0));

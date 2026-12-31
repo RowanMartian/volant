@@ -31,11 +31,17 @@ form.search input:focus,form.search input:focus-visible{outline:none}
 .brand,.sites,.private,form.search{transition:opacity .16s,transform .16s cubic-bezier(.4,0,.8,.4),background .16s}
 .off .brand,.off .sites,.off .private{opacity:0;transform:translateY(10px)}
 .off form.search{opacity:.5}
+/* The Mac's own look has Apple's symbols (only a Mac has them to give). */
+.glass form.search > svg,.glass .edit svg{background:currentColor;-webkit-mask:url(/symbol/magnifyingglass) center/contain no-repeat;mask:url(/symbol/magnifyingglass) center/contain no-repeat}
+.glass .edit svg{-webkit-mask-image:url(/symbol/pencil);mask-image:url(/symbol/pencil)}
+.glass form.search > svg *,.glass .edit svg *,.glass .weather .ic svg{display:none}
 
 /* weather */
 .weather{position:fixed;top:20px;right:20px;display:flex;align-items:center;gap:12px;background:var(--fill-soft);border-radius:16px;padding:12px 18px 12px 12px}
 .weather .ic{width:40px;height:40px;flex:none}
 .weather .ic svg{width:100%;height:100%;display:block}
+.weather .ic .sym{display:none;width:100%;height:100%;background:center/contain no-repeat}
+.glass .weather .ic .sym{display:block}
 .weather .t{font-size:26px;font-weight:650;letter-spacing:-.02em;line-height:1}
 .weather .d{font-size:12px;color:var(--text2);margin-top:4px;white-space:nowrap}
 .weather .p{font-size:11.5px;color:var(--text3);white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis}
@@ -92,7 +98,7 @@ form.search input:focus,form.search input:focus-visible{outline:none}
 .note{font-size:11px;color:var(--text3);margin:0 2px}
 </style>
 </head>
-<body class="airy">
+<body class="airy home">
 <script id="volant-data" type="application/json">__VOLANT_DATA__</script>
 <script>window.VOLANT_SAMPLE = { favorites: [['https://github.com/','GitHub'],['https://news.ycombinator.com/','Hacker News'],['https://en.wikipedia.org/','Wikipedia'],['https://www.youtube.com/','YouTube'],['https://www.apple.com/','Apple']], engineName: 'DuckDuckGo',
   weather: { on: true, place: 'Toronto, Ontario', unit: 'c', data: JSON.stringify({ current: { temperature_2m: 7.4, weather_code: 2, is_day: 1 }, daily: { temperature_2m_max: [9.1], temperature_2m_min: [2.3] } }) } };</script>
@@ -226,6 +232,8 @@ const WX = {
   storm: '<svg viewBox="0 0 40 40"><path d="M11 24h19a7 7 0 0 0 0-14 9 9 0 0 0-17 2 6 6 0 0 0-2 12z" fill="var(--wx-cloud)"/><path class="flash" d="M21 25l-4 7h4l-2 6 7-9h-4l2-4z" fill="#ffb800"/></svg>',
   fog: '<svg viewBox="0 0 40 40"><g stroke="var(--wx-cloud)" stroke-width="3" stroke-linecap="round"><path class="drift" d="M8 15h24M8 27h22"/><path d="M11 21h20"/></g></svg>',
 };
+// What Apple calls its own.
+const APPLE = { sun: 'sun.max', moon: 'moon.stars', part: 'cloud.sun', night: 'cloud.moon', cloud: 'cloud', drizzle: 'cloud.drizzle', rain: 'cloud.rain', snow: 'cloud.snow', storm: 'cloud.bolt', fog: 'cloud.fog' };
 // WMO weather codes, as Open-Meteo reports them.
 function describe(code, day) {
   if (code === 0) return ['Clear', day ? 'sun' : 'moon'];
@@ -248,7 +256,7 @@ function renderWeather(raw) {
   const daily = d.daily || {};
   const hi = daily.temperature_2m_max ? r(daily.temperature_2m_max[0]) : null;
   const lo = daily.temperature_2m_min ? r(daily.temperature_2m_min[0]) : null;
-  el.innerHTML = `<div class="ic">${WX[icon]}</div><div><div class="t">${r(d.current.temperature_2m)}°</div>
+  el.innerHTML = `<div class="ic">${WX[icon]}<i class="sym" style="background-image:url(/symbol/${APPLE[icon === 'cloud' && /ly c/.test(label) ? 'night' : label === 'Drizzle' ? 'drizzle' : icon]}.fill)"></i></div><div><div class="t">${r(d.current.temperature_2m)}°</div>
     <div class="d">${esc(label)}${hi !== null ? ` · H ${hi}° L ${lo}°` : ''}</div><div class="p">${esc(W.place)}</div></div>`;
   el.hidden = false;
 }

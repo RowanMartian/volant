@@ -269,6 +269,18 @@ pub fn dress(b: &Browser) {
     }
 }
 
+/// The new tab page has no paper of its own, as Safari's start page has none: there's a wash over
+/// the window's blur, and its glass has that to bend. Any other page is on paper.
+pub fn page(b: &Browser) {
+    let sheer = on() && b.tabs.active_tab().is_some_and(|t| t.url == super::actions::NEWTAB);
+    if let Some(w) = b.tabs.active.and_then(|id| b.webs.get(&id)) {
+        super::web::set_paper(&w.web, !sheer);
+    }
+    let t = theme::current();
+    let Rgba(r, g, bl, a) = t.content;
+    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { if t.dark { 0.42 } else { 0.5 } } else { a }));
+}
+
 /// The button for a new tab is one of the tabs at the side, and a button of its own along the top.
 pub fn fit(b: &Browser) {
     let high = b.ui.new_tab.frame().size.height;

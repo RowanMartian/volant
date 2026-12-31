@@ -78,6 +78,9 @@ window.volantMotion = (on) => document.documentElement.classList.toggle('still',
 
 /* The Mac's own look, or Volant's; and the accent that's chosen in System Settings. */
 window.volantGlass = (on, accent) => {
+  /* (Read again: only now can it have the glass that WebKit gives.) */
+  const sheet = $('link[rel=stylesheet]');
+  if (on && sheet && volant.live) { const again = sheet.cloneNode(); again.onload = () => sheet.remove(); sheet.after(again); }
   document.documentElement.classList.toggle('glass', on);
   const at = document.documentElement.style;
   ['--accent', '--accent-hover', '--accent-soft'].forEach((k, i) => { at.setProperty(k, accent.split(';')[i]?.split(':')[1] || ''); });

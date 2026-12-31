@@ -19,7 +19,7 @@ use objc2_web_kit::{
     WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler,
     WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKPreferences, WKWebsiteDataStore, WKWindowFeatures,
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -86,6 +86,10 @@ define_class!(
             let policy = if stay { WKNavigationActionPolicy::Cancel } else { decide_navigation(web, action) };
             if policy == WKNavigationActionPolicy::Allow {
                 prepare_page(web, action, prefs);
+                if unsafe { action.targetFrame() }.is_some_and(|f| unsafe { f.isMainFrame() }) {
+                    let own = unsafe { action.request() }.URL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() == "volant");
+                    give_glass(web, own);
+                }
             }
             handler.call((policy, NonNull::from(prefs)));
         }
@@ -612,11 +616,34 @@ pub fn make_config(del: &WebDelegate, mtm: MainThreadMarker) -> Retained<WKWebVi
         let config = WKWebViewConfiguration::new(mtm);
         config.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(del)), &ns("volant"));
         config.setApplicationNameForUserAgent(Some(&ns(UA_SUFFIX)));
-        let prefs = config.preferences();
+        config.setPreferences(&preferences(mtm));
+        config
+    }
+}
+
+fn preferences(mtm: MainThreadMarker) -> Retained<WKPreferences> {
+    unsafe {
+        let prefs = WKPreferences::new(mtm);
         if prefs.respondsToSelector(sel!(setElementFullscreenEnabled:)) {
             prefs.setElementFullscreenEnabled(true);
         }
-        config
+        prefs
+    }
+}
+
+/// Whether what's in `web` may be of the system's own glass, as WebKit has it for Apple's apps
+/// (`-apple-visual-effect` in glass.css). Only Volant's own pages may, in the Mac's own look: a site
+/// never hears of it. Where WebKit has no such thing they're of what CSS has.
+pub fn give_glass(web: &WKWebView, own: bool) {
+    let on = own && super::glass::on() && super::glass::is_liquid();
+    if web.respondsToSelector(sel!(_setUseSystemAppearance:)) && web.respondsToSelector(sel!(_useSystemAppearance)) {
+        // SAFETY: it's there, and it's a yes or no.
+        unsafe {
+            let is: bool = msg_send![web, _useSystemAppearance];
+            if is != on {
+                let _: () = msg_send![web, _setUseSystemAppearance: on];
+            }
+        }
     }
 }
 
@@ -624,6 +651,19 @@ pub fn paint_background(web: &WKWebView) {
     unsafe {
         if web.respondsToSelector(sel!(setUnderPageBackgroundColor:)) {
             web.setUnderPageBackgroundColor(Some(&theme::ns(theme::current().content)));
+        }
+    }
+}
+
+/// Whether a page lies on paper where it says nothing about it, or lets through what's behind it.
+pub fn set_paper(web: &WKWebView, on: bool) {
+    if web.respondsToSelector(sel!(_setDrawsBackground:)) && web.respondsToSelector(sel!(_drawsBackground)) {
+        // SAFETY: it's there, and it's a yes or no.
+        unsafe {
+            let is: bool = msg_send![web, _drawsBackground];
+            if is != on {
+                let _: () = msg_send![web, _setDrawsBackground: on];
+            }
         }
     }
 }
@@ -683,7 +723,11 @@ pub fn create(b: &mut Browser, id: TabId, config: Option<&WKWebViewConfiguration
             let space = b.tabs.get(id).map_or(b.tabs.space(), |t| t.space);
             let own = b.config.copy();
             let store = store(b, space);
-            unsafe { own.setWebsiteDataStore(&store) };
+            unsafe {
+                own.setWebsiteDataStore(&store);
+                // (Its own, for `give_glass` to be about this tab and no other.)
+                own.setPreferences(&preferences(b.mtm));
+            }
             own
         }
     };
@@ -954,7 +998,7 @@ fn prepare_page(web: &WKWebView, action: &WKNavigationAction, prefs: &WKWebpageP
     });
 }
 
-fn current_is_internal(web: &WKWebView) -> bool {
+pub fn current_is_internal(web: &WKWebView) -> bool {
     unsafe { web.URL() }.and_then(|u| u.scheme()).map(|s| s.to_string() == "volant").unwrap_or(false)
 }
 

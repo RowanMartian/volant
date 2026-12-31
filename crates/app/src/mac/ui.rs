@@ -591,6 +591,7 @@ pub fn update_chrome(b: &Browser) {
         suggest::Mark::Page => "doc",
     };
     let reading = b.tabs.active.map(|id| super::actions::in_reader(b, id)).unwrap_or(false);
+    super::glass::page(b);
     let reader_shown = reading || on_web;
     ui.reader.hit.setHidden(!reader_shown);
     // The shield (Powered by uBlock): on, or off for this site.
@@ -623,9 +624,10 @@ pub fn update_chrome(b: &Browser) {
     ui.back.set_enabled(web.map(|w| unsafe { w.web.canGoBack() }).unwrap_or(false));
     ui.forward.set_enabled(web.map(|w| unsafe { w.web.canGoForward() }).unwrap_or(false));
     let loading = web.map(|w| unsafe { w.web.isLoading() }).unwrap_or(false);
-    ui.reload.img.setImage(symbol(if loading { "xmark" } else { "arrow.clockwise" }, if loading { 12.0 } else { 13.0 }, Weight::Medium).as_deref());
     if ui.stops.replace(loading) != loading {
-        anim::press(&ui.reload.img, anim::Press::Quarter);
+        if let Some(i) = symbol(if loading { "xmark" } else { "arrow.clockwise" }, if loading { 12.0 } else { 13.0 }, Weight::Medium) {
+            anim::become_symbol(&ui.reload.img, &i);
+        }
     }
     ui.reload.hit.setToolTip(Some(&ns(if loading { "Stop (⌘.)" } else { "Reload (⌘R)" })));
     let private = b.tabs.is_private();
@@ -768,7 +770,6 @@ pub fn repaint(b: &mut Browser) {
     let ui = &b.ui;
     fill(&ui.root, t.side);
     glass::dress(b);
-    fill(&ui.content, t.content);
     fill(&ui.progress, t.accent);
     ui.address.set_fill(Some(t.fill));
     for (p, plate) in ui.pools.iter().zip([t.active, t.active, t.active, t.raised]) {

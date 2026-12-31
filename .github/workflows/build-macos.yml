@@ -205,17 +205,24 @@ jobs:
             dist/Volant-mac.zip
 
   # Macs from before Liquid Glass have the blur there was.
-  older:
-    name: An older Mac
+  others:
+    name: ${{ matrix.name }}
     needs: mac
     if: ${{ !cancelled() }}
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: An older Mac, os: macos-15, kept: older-mac }
+          # (GitHub's macOS 27 goes by its Xcode.)
+          - { name: The newest Mac, os: xcode-27, kept: newest-mac }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: Volant-mac
-      - name: The Mac's own look, before macOS 26
+      - name: The Mac's own look, on another macOS
         run: |
           sw_vers -productVersion
           mkdir -p app smoke && ditto -x -k "$(find . -name Volant-mac.zip | head -1)" app
@@ -231,7 +238,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: older-mac
+          name: ${{ matrix.kept }}
           path: smoke
 
   linux:

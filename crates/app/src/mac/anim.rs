@@ -5,9 +5,9 @@
 
 use super::{after, ns, Browser};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::Message;
-use objc2_app_kit::{NSView, NSWorkspace};
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
+use objc2::{msg_send, sel, Message};
+use objc2_app_kit::{NSImage, NSImageView, NSView, NSWorkspace};
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, NSRect, NSString, NSValue};
 use objc2_quartz_core::{CABasicAnimation, CAKeyframeAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
@@ -240,7 +240,8 @@ pub fn arrive(v: &NSView, from: f64) {
 /// `v` is one of a few that come up after each other, the `i`th: from that far to the right and down.
 pub fn rise(v: &NSView, i: usize, x: f64, y: f64) {
     let Some(layer) = v.layer().filter(|_| on()) else { return };
-    let wait = 0.03 + 0.018 * i.min(11) as f64;
+    // (Apple's come up together.)
+    let wait = if super::glass::on() { 0.0 } else { 0.03 + 0.018 * i.min(11) as f64 };
     flow(v, OPEN, wait, |k| Off { x: x * (1.0 - k), y: y * (1.0 - k), ..RIGHT_THERE });
     // Not there at all till then, and quickly there.
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns("opacity")));
@@ -339,6 +340,9 @@ pub enum Press {
 }
 
 pub fn press(v: &NSView, how: Press) {
+    if symbol_effect(v, how) {
+        return;
+    }
     match how {
         Press::Left | Press::Right => {
             let way = if how == Press::Left { -5.0 } else { 5.0 };
@@ -350,5 +354,49 @@ pub fn press(v: &NSView, how: Press) {
         // (Glass swells where it's pressed, and gives back.)
         Press::Give if super::glass::on() => flow(v, BACK, 0.0, |k| Off { size: 1.05 - 0.05 * k, ..RIGHT_THERE }),
         Press::Give => flow(v, BACK, 0.0, |k| Off { size: 0.95 + 0.05 * k, ..RIGHT_THERE }),
+    }
+}
+
+/// In the Mac's own look a symbol moves as Apple has its symbols move ("SF Symbols" in the
+/// Human Interface Guidelines): they bounce, turn or lean by their own parts, drawn by the
+/// system. False where that isn't so: it's another look, no symbol, or a Mac that can't yet.
+fn symbol_effect(v: &NSView, how: Press) -> bool {
+    let Some(v) = v.downcast_ref::<NSImageView>().filter(|_| super::glass::on() && on()) else { return false };
+    if !v.respondsToSelector(sel!(addSymbolEffect:options:)) {
+        return false;
+    }
+    let bounce = (c"NSSymbolBounceEffect", sel!(bounceUpEffect));
+    // (What leans and turns came a year after what bounces.)
+    let all = match how {
+        Press::Left => [(c"NSSymbolWiggleEffect", sel!(wiggleLeftEffect)), bounce],
+        Press::Right => [(c"NSSymbolWiggleEffect", sel!(wiggleRightEffect)), bounce],
+        Press::Round | Press::Quarter => [(c"NSSymbolRotateEffect", sel!(rotateClockwiseEffect)), bounce],
+        Press::Dip | Press::Give => [bounce, bounce],
+    };
+    let Some((effect, make)) = all.into_iter().find_map(|(name, make)| AnyClass::get(name).filter(|c| c.metaclass().responds_to(make)).map(|c| (c, make))) else { return false };
+    let Some(options) = AnyClass::get(c"NSSymbolEffectOptions").filter(|c| c.metaclass().responds_to(sel!(optionsWithRepeatCount:))) else { return false };
+    // SAFETY: both are made by what makes them, as Apple's documentation has it, and it was looked whether they're there.
+    unsafe {
+        let effect: Option<Retained<AnyObject>> = msg_send![effect, performSelector: make];
+        let once: Retained<AnyObject> = msg_send![options, optionsWithRepeatCount: 1isize];
+        let Some(effect) = effect else { return false };
+        let _: () = msg_send![v, addSymbolEffect: &*effect, options: &*once];
+    }
+    true
+}
+
+/// Has a symbol turn into another, as Apple has them do it where that can be.
+pub fn become_symbol(v: &NSImageView, to: &NSImage) {
+    let can = super::glass::on() && on() && v.respondsToSelector(sel!(setSymbolImage:withContentTransition:));
+    match AnyClass::get(c"NSSymbolReplaceContentTransition").filter(|c| can && c.metaclass().responds_to(sel!(replaceDownUpTransition))) {
+        // SAFETY: as above.
+        Some(c) => unsafe {
+            let how: Retained<AnyObject> = msg_send![c, replaceDownUpTransition];
+            let _: () = msg_send![v, setSymbolImage: to, withContentTransition: &*how];
+        },
+        None => {
+            v.setImage(Some(to));
+            press(v, Press::Quarter);
+        }
     }
 }

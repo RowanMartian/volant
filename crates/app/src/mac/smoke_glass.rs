@@ -99,6 +99,13 @@ fn go(secs: f64, url: &'static str) -> Step {
     (secs, Box::new(move |b, _| actions::open_or_switch(b, url)))
 }
 
+/// A new tab page with everything on it, and what it's made of.
+const HOME: &str = r#"Object.assign(W, {on: true, place: 'Toronto, Ontario'});
+volantFavorites([['https://github.com/','GitHub'],['https://news.ycombinator.com/','Hacker News'],['https://en.wikipedia.org/','Wikipedia'],['https://www.youtube.com/','YouTube'],['https://www.apple.com/','Apple']]);
+renderWeather(JSON.stringify({current:{temperature_2m:7.4,weather_code:2,is_day:1},daily:{temperature_2m_max:[9.1],temperature_2m_min:[2.3]}}));
+document.title = `glass: ${CSS.supports('-apple-visual-effect', '-apple-system-glass-material')}, blur: ${CSS.supports('-apple-visual-effect', '-apple-system-blur-material')}, search: ${getComputedStyle($('#search')).getPropertyValue('-apple-visual-effect')}`;"#;
+const SITE: &str = "document.title = String(CSS.supports('-apple-visual-effect', '-apple-system-blur-material'));";
+
 pub fn steps() -> Vec<Step> {
     let mut all: Vec<Step> = vec![
         (0.3, Box::new(|b, t| {
@@ -161,7 +168,31 @@ pub fn steps() -> Vec<Step> {
     all.push(go(0.2, "volant://settings"));
     all.push(shot(1.8, "g08-settings"));
     all.push(go(0.2, "volant://newtab"));
-    all.push(shot(1.8, "g09-newtab"));
+    all.push((0.8, Box::new(|b, _| super::smoke::js(b, HOME))));
+    all.push(shot(1.4, "g09-newtab"));
+    all.push((0.1, Box::new(|b, t| {
+        let says = b.tabs.active_tab().map(|t| t.title.clone()).unwrap_or_default();
+        t.say(&format!("the new tab page: {says}"));
+        t.check("its panes are of the system's glass where there is any", says.contains("glass: true") == glass::is_liquid());
+        super::smoke::js(b, "openPop(true)");
+    })));
+    all.push(shot(0.15, "g21-newtab-edit-early"));
+    all.push(shot(0.8, "g22-newtab-edit"));
+    all.push((0.1, Box::new(|b, _| super::smoke::js(b, "openPop(false)"))));
+    all.push(shade(0.1, Appearance::Dark));
+    all.push(shot(1.0, "g23-newtab-dark"));
+    all.push(shade(0.1, Appearance::Light));
+    // Turned on while it's there, it's of the same; and a site has never heard of it.
+    all.push((0.3, Box::new(|b, _| turn(b, false))));
+    all.push(shot(0.8, "g24-newtab-off"));
+    all.push((0.1, Box::new(|b, _| turn(b, true))));
+    all.push(shot(1.2, "g25-newtab-on"));
+    all.push((0.1, Box::new(|b, _| actions::open_or_switch(b, "https://example.com/"))));
+    all.push((1.0, Box::new(|b, _| super::smoke::js(b, SITE))));
+    all.push((0.4, Box::new(|b, t| {
+        let says = b.tabs.active_tab().map(|t| t.title.clone()).unwrap_or_default();
+        t.check(&format!("a site isn't given it ({says})"), says == "false");
+    })));
     all.push(go(0.2, "volant://welcome"));
     all.push((1.2, Box::new(|b, _| super::smoke::js(b, "show(steps.findIndex((x) => x.dataset.step === 'style'))"))));
     all.push(shot(1.0, "g10-welcome"));

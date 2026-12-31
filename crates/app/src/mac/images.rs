@@ -7,7 +7,9 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{class, msg_send};
 use objc2_core_foundation::{CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
-use objc2_foundation::NSURL;
+use objc2_app_kit::{NSColor, NSFontWeightMedium, NSImage, NSImageSymbolConfiguration};
+use objc2_foundation::{NSArray, NSURL};
+use super::ns;
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::NonNull;
@@ -263,4 +265,51 @@ mod tests {
         assert_eq!((small.wide, small.high), (400, 600));
         assert!(super::page(body.as_bytes(), 2, 400.0).is_none() && super::pages(b"no").is_none());
     }
+}
+
+/// The symbols of Apple's that a page of Volant's may show in the Mac's own look, and the colour of
+/// what's beside or below the cloud in the weather's. (A cloud is grey: white wouldn't show on glass.)
+const SYMBOLS: [(&str, Option<Symbol>); 13] = [
+    ("magnifyingglass", None),
+    ("pencil", None),
+    ("sun.max.fill", Some(Symbol::Sun)),
+    ("moon.stars.fill", Some(Symbol::Moon)),
+    ("cloud.sun.fill", Some(Symbol::Sun)),
+    ("cloud.moon.fill", Some(Symbol::Moon)),
+    ("cloud.fill", Some(Symbol::Rain)),
+    ("cloud.drizzle.fill", Some(Symbol::Rain)),
+    ("cloud.rain.fill", Some(Symbol::Rain)),
+    ("cloud.snow.fill", Some(Symbol::Rain)),
+    ("cloud.bolt.fill", Some(Symbol::Sun)),
+    ("cloud.fog.fill", Some(Symbol::Fog)),
+    ("plus", None),
+];
+
+#[derive(Clone, Copy)]
+enum Symbol {
+    Sun,
+    Moon,
+    Rain,
+    Fog,
+}
+
+/// One of those as a PNG, large enough for any screen. What has no colours is black: it's for a mask.
+pub fn symbol(name: &str) -> Option<Vec<u8>> {
+    let (name, colors) = SYMBOLS.iter().find(|s| s.0 == name)?;
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)?;
+    let mut how = NSImageSymbolConfiguration::configurationWithPointSize_weight(96.0, unsafe { NSFontWeightMedium });
+    if let Some(c) = colors {
+        let own = match c {
+            Symbol::Sun => NSColor::systemYellowColor(),
+            Symbol::Moon => NSColor::systemIndigoColor(),
+            Symbol::Rain => NSColor::systemCyanColor(),
+            Symbol::Fog => NSColor::systemGrayColor(),
+        };
+        let first = if name.starts_with("cloud") { NSColor::systemGrayColor() } else { own.clone() };
+        how = how.configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_retained_slice(&[first, own])));
+    }
+    let image = image.imageWithSymbolConfiguration(&how)?;
+    // SAFETY: there's nothing in particular to draw it for.
+    let drawn = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    saved(&drawn)
 }
