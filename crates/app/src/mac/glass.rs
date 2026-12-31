@@ -21,7 +21,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSGlassEffectView, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSGlassEffectView, NSScreen, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
     NSVisualEffectView, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSRect, NSRunLoop, NSRunLoopCommonModes};
@@ -143,8 +143,9 @@ impl Sheet {
         let dark = theme::current().dark;
         views::fill(&self.inner, Rgba(1.0, 1.0, 1.0, if dark { 0.05 } else { 0.55 }));
         if let Some(l) = self.view.layer() {
-            l.setBorderWidth(0.5);
-            l.setBorderColor(Some(&theme::cg(if dark { Rgba(1.0, 1.0, 1.0, 0.22) } else { Rgba(0.0, 0.0, 0.0, 0.2) })));
+            // (One of the screen's own dots.)
+            l.setBorderWidth(1.0 / NSScreen::mainScreen(self.view.mtm()).map_or(1.0, |s| s.backingScaleFactor()));
+            l.setBorderColor(Some(&theme::cg(if dark { Rgba(1.0, 1.0, 1.0, 0.22) } else { Rgba(0.0, 0.0, 0.0, 0.16) })));
         }
     }
 }
