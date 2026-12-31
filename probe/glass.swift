@@ -30,13 +30,20 @@ let v = NSVisualEffectView(frame: NSRect(x: 20, y: 300, width: 220, height: 50))
 w.makeKeyAndOrderFront(nil)
 func shot(_ n: String) { let p = Process(); p.launchPath = "/usr/sbin/screencapture"; p.arguments = ["-x", out + "/" + n + ".png"]; try! p.run(); p.waitUntilExit() }
 func go(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
-if live { DistributedNotificationCenter.default().addObserver(forName: nil, object: nil, queue: .main) { print("note:", $0.name.rawValue) } }
-print("interactive:", NSGlassEffectView.instancesRespond(to: Selector(("setEffectIsInteractive:"))))
-go(6) {
-  a.evaluateJavaScript("report()") { r, e in print(name, "sys:", r ?? e!) }
-  b.evaluateJavaScript("report()") { r, e in print(name, "plain:", r ?? e!) }
-  shot(name)
-  if live { print("ready"); fflush(stdout); go(5) { shot(name + "-live"); exit(0) } } else { go(0.5) { exit(0) } }
+
+func pixel(_ x: Int, _ y: Int, _ rep: NSBitmapImageRep) -> String { let k = rep.pixelsWide / 1024; let c = rep.colorAt(x: x * k, y: y * k)!; return "(\(Int(c.redComponent * 255)),\(Int(c.greenComponent * 255)),\(Int(c.blueComponent * 255)))" }
+func look(_ n: String) -> NSBitmapImageRep { shot(n); return NSBitmapImageRep(data: try! Data(contentsOf: URL(fileURLWithPath: out + "/" + n + ".png")))! }
+let from = Date()
+func say(_ n: String) { let r = look(n); print(n, String(format: "%.1fs", Date().timeIntervalSince(from)), "page:", pixel(720, 600, r), "page glass:", pixel(580, 135, r), "page clear:", pixel(580, 205, r), "regular:", pixel(970, 135, r), "clear:", pixel(970, 205, r), "tinted:", pixel(970, 275, r)); fflush(stdout) }
+NotificationCenter.default.addObserver(forName: nil, object: nil, queue: .main) { n in if n.name.rawValue.localizedCaseInsensitiveContains("glass") { print("note here:", n.name.rawValue) } }
+if live {
+  DistributedNotificationCenter.default().addObserver(forName: nil, object: nil, queue: .main) { print("note from elsewhere:", $0.name.rawValue) }
+  go(6) { say(name + "-a"); print("ready"); fflush(stdout) }
+  go(26) { say(name + "-b"); exit(0) }
+} else {
+  // Until the page has been painted, or it's clear it won't be.
+  func again(_ n: Int) { let r = look(name); if pixel(720, 600, r).contains("255,255,255") && n < 6 { go(1) { again(n + 1) } } else { say(name); exit(0) } }
+  go(2.5) { again(0) }
 }
 app.activate(ignoringOtherApps: true)
 app.run()
