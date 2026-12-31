@@ -44,12 +44,21 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
             t.say(&format!("{when}: Volant's footprint is {} without it", super::delegate::footprint()));
             turn(b, true);
         })),
-        (0.3, Box::new(move |b, _| open(b))),
+        (0.3, Box::new(move |b, t| {
+            open(b);
+            if b.find.open {
+                t.say(&format!("{when}: the keys go to the find bar as it's asked for: {}", b.find.field.currentEditor().is_some()));
+            }
+        })),
         (1.0, Box::new(move |b, t| {
             // (There's more with it, for the glass: but each that was there is still.)
             let (was, mut now, n) = (c.lock().unwrap(), places(b), glass::count(b));
             let off: Vec<_> = was.iter().filter(|p| now.iter().position(|q| q == *p).map(|i| now.swap_remove(i)).is_none()).collect();
             t.check(&format!("{when}: all {} parts are where they were, and as large ({} aren't {:?})", was.len(), off.len(), off.iter().take(6).collect::<Vec<_>>()), off.is_empty() && was.len() > 60);
+            if !off.is_empty() {
+                let like: Vec<_> = now.iter().filter(|p| off.iter().any(|o| o.0 == p.0)).take(6).collect();
+                t.say(&format!("{when}: there are {like:?} instead; the keys go to the find bar: {}", b.find.field.currentEditor().is_some()));
+            }
             t.check(&format!("{when}: it's of glass {n:?}"), n.1 > 0 && (n.0 > 4 || !glass::is_liquid()));
             (t.shot)(name);
             t.say(&format!("{when}: and {} with it", super::delegate::footprint()));

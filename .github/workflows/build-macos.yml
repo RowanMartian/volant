@@ -196,6 +196,7 @@ jobs:
           path: smoke
 
       - name: Keep a copy with this run
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: Volant-mac

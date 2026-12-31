@@ -21,7 +21,7 @@ pub struct FindBar {
     prev: IconButton,
     next: IconButton,
     close: IconButton,
-    open: bool,
+    pub open: bool,
 }
 
 const W: f64 = 330.0;
