@@ -130,6 +130,7 @@ pub fn open(b: &mut Browser, mode: Mode, text: &str) {
             anim::rise(&r.hit, i, 0.0, -14.0);
         }
     }
+    b.command.paper.settle();
     b.window.makeFirstResponder(Some(&b.command.field));
     if let Some(ed) = b.command.field.currentEditor() {
         unsafe { ed.selectAll(None) };

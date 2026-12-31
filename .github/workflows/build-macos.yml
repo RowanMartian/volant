@@ -203,6 +203,36 @@ jobs:
             dist/Volant.dmg
             dist/Volant-mac.zip
 
+  # Macs from before Liquid Glass have the blur there was.
+  older:
+    name: An older Mac
+    needs: mac
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Volant-mac
+      - name: The Mac's own look, before macOS 26
+        run: |
+          sw_vers -productVersion
+          mkdir -p app smoke && ditto -x -k "$(find . -name Volant-mac.zip | head -1)" app
+          export VOLANT_DATA_DIR="$RUNNER_TEMP/glass-data" VOLANT_SMOKE_DIR="$PWD/smoke" VOLANT_SMOKE_PART=glass
+          ( app/Volant.app/Contents/MacOS/Volant --smoke-test > smoke/log.txt 2>&1; echo "exit $?" >> smoke/log.txt ) &
+          PID=$!
+          for i in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill -0 $PID 2>/dev/null && { echo "still running after 120s" >> smoke/log.txt; pkill -f "Volant --smoke-test" || true; }
+          cat smoke/log.txt
+          grep -q "exit 0" smoke/log.txt
+          tail -n 1 smoke/report.txt | grep -qx PASS
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: older-mac
+          path: smoke
+
   linux:
     name: Linux (${{ matrix.machine }})
     if: ${{ !inputs.quick }}

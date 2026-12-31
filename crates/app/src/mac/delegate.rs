@@ -222,6 +222,13 @@ fn check_lights(b: &Browser, when: &str, report: &std::sync::Arc<std::sync::Mute
     report.lock().unwrap().push_str(&line);
 }
 
+/// Memory footprint, the figure Activity Monitor shows (RSS overcounts shared system libraries).
+pub fn footprint() -> String {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("/usr/bin/top").args(["-l", "1", "-pid", &pid, "-stats", "mem"]).output().ok();
+    out.and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.lines().last().map(|l| l.trim().to_string())).unwrap_or_default()
+}
+
 /// `--smoke-test`: drives the real app through its main screens, saves
 /// screenshots and a short report to $VOLANT_SMOKE_DIR, then quits. CI runs this.
 pub fn smoke_test(b: &Browser) {
@@ -240,10 +247,7 @@ pub fn smoke_test(b: &Browser) {
     };
     let r = report.clone();
     let mem = move |label: &str| {
-        // Memory footprint, the figure Activity Monitor shows (RSS overcounts shared system libraries).
-        let pid = std::process::id().to_string();
-        let out = std::process::Command::new("/usr/bin/top").args(["-l", "1", "-pid", &pid, "-stats", "mem"]).output().ok();
-        let foot = out.and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.lines().last().map(|l| l.trim().to_string())).unwrap_or_default();
+        let foot = footprint();
         let line = format!("{label}: Volant app process footprint {foot}\n");
         r.lock().unwrap().push_str(&line);
         eprint!("{line}");

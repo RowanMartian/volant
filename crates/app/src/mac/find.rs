@@ -92,9 +92,9 @@ pub fn open(b: &mut Browser) {
     let again = std::mem::replace(&mut b.find.open, true);
     b.find.paper.view.setAlphaValue(1.0);
     b.find.paper.view.setHidden(false);
-    b.ui.root.addSubview(&b.find.paper.view);
     layout(b);
     if !again {
+        b.ui.root.addSubview(&b.find.paper.view);
         // Out of the corner, towards the page.
         let f = &b.find;
         f.paper.pour(rect(W - 90.0, 0.0, 90.0, 12.0), rect(0.0, 0.0, W, H));
@@ -102,6 +102,7 @@ pub fn open(b: &mut Browser) {
             anim::rise(v, 3 - i, 24.0, 0.0);
         }
     }
+    b.find.paper.settle();
     b.window.makeFirstResponder(Some(&b.find.field));
     if let Some(ed) = b.find.field.currentEditor() {
         unsafe { ed.selectAll(None) };

@@ -434,6 +434,11 @@ impl Paper {
         self.show();
     }
 
+    /// What's on it is where it stays. (Glass takes in what's on it only as it's laid out, and what's typed in would lose the keys to that.)
+    pub fn settle(&self) {
+        self.view.layoutSubtreeIfNeeded();
+    }
+
     /// Where it is in the view it's in, at its biggest. (There's room round it, for how far it goes over.)
     pub fn set_frame(&self, r: NSRect) {
         self.view.setFrame(rect(r.origin.x - BANK, r.origin.y - BANK, r.size.width + BANK * 2.0, r.size.height + BANK * 2.0));

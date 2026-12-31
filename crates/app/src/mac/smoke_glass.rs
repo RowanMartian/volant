@@ -41,6 +41,7 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
             *a.lock().unwrap() = places(b);
             t.check(&format!("{when}: there's no glass before it's asked for {:?}", glass::count(b)), glass::count(b) == (0, 0));
             (t.shot)(&format!("{name}-0"));
+            t.say(&format!("{when}: Volant's footprint is {} without it", super::delegate::footprint()));
             turn(b, true);
         })),
         (0.3, Box::new(move |b, _| open(b))),
@@ -51,6 +52,7 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
             t.check(&format!("{when}: all {} parts are where they were, and as large ({} aren't {:?})", was.len(), off.len(), off.iter().take(6).collect::<Vec<_>>()), off.is_empty() && was.len() > 60);
             t.check(&format!("{when}: it's of glass {n:?}"), n.1 > 0 && (n.0 > 4 || !glass::is_liquid()));
             (t.shot)(name);
+            t.say(&format!("{when}: and {} with it", super::delegate::footprint()));
         })),
     ]
 }
@@ -109,7 +111,18 @@ pub fn steps() -> Vec<Step> {
     all.extend(same(0.1, "the command bar", "g19-command", |b| super::command::open(b, super::command::Mode::NewTab, "exa")));
     all.extend(off("g19-command-2"));
     all.extend(same(0.1, "the find bar", "g20-find", find::open));
-    all.push((0.1, Box::new(|b, _| find::close(b))));
+    // Asked for again while it's there, it's still where the keys go.
+    all.push((0.1, Box::new(|b, _| find::open(b))));
+    all.push((0.6, Box::new(|b, t| {
+        t.check("the find bar has the keys", b.find.field.currentEditor().is_some());
+        find::close(b);
+        super::command::open(b, super::command::Mode::Current, "");
+    })));
+    all.push((0.6, Box::new(|b, _| super::command::open(b, super::command::Mode::NewTab, "a"))));
+    all.push((0.6, Box::new(|b, t| {
+        t.check("the command bar has the keys", b.command.field.currentEditor().is_some());
+        super::command::close(b);
+    })));
     all.push((0.1, Box::new(|b, _| super::smoke_tabs::rest_on(b, 1))));
     all.push(shot(0.6, "g02-side-over"));
     all.push((0.1, Box::new(|b, _| {
