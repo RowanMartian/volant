@@ -16,7 +16,8 @@ fn places(b: &Browser) -> Vec<(String, [i64; 4])> {
             return;
         }
         let r = v.convertRect_toView(v.bounds(), Some(root));
-        all.push((v.class().to_string(), [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|n| (n * 10.0).round() as i64)));
+        // (While something of macOS's own follows a view, it goes by another name.)
+        all.push((v.class().to_string().replace("NSKVONotifying_", ""), [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|n| (n * 10.0).round() as i64)));
         v.subviews().iter().for_each(|v| go(&v, root, all));
     }
     let mut all = Vec::new();
@@ -59,8 +60,11 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
                 let all = places(b);
                 let times: Vec<_> = off.iter().take(6).map(|o| (was.iter().filter(|p| p == o).count(), all.iter().filter(|p| p == o).count())).collect();
                 t.say(&format!("{when}: how often each was there, and is now: {times:?}; the bar's field: hidden {}, alpha {}, {:?}", b.command.field.isHidden(), b.command.field.alphaValue(), b.command.field.frame()));
-                let like: Vec<_> = now.iter().filter(|p| off.iter().any(|o| o.0 == p.0)).take(6).collect();
+                let like: Vec<_> = now.iter().filter(|p| off.iter().any(|o| o.0 == p.0 || o.1 == p.1)).take(6).collect();
                 t.say(&format!("{when}: there are {like:?} instead; the keys go to the find bar: {}", b.find.field.currentEditor().is_some()));
+            }
+            if b.command.open {
+                t.say(&format!("{when}: its field is of {}", b.command.field.class()));
             }
             t.check(&format!("{when}: it's of glass {n:?}"), n.1 > 0 && (n.0 > 4 || !glass::is_liquid()));
             (t.shot)(name);
