@@ -38,8 +38,6 @@ const PAGE: f64 = 12.0;
 /// What the slider for Liquid Glass in System Settings is kept as (macOS 27), from clear at 0 to
 /// tinted at 1. The system's own glass follows it by itself; what Volant puts on it or behind it does here.
 pub const SLIDER: &str = "NSGlassTintAmount";
-/// Before that there were only the two to choose from (macOS 26.1).
-const TINTED: &str = "NSGlassDiffusionSetting";
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -66,13 +64,14 @@ pub fn refresh(b: &Browser) {
 }
 
 fn amount() -> f64 {
-    let kept = |key: &str| NSUserDefaults::standardUserDefaults().objectForKey(&ns(key)).and_then(|n| n.downcast::<NSNumber>().ok()).map(|n| n.doubleValue());
-    kept(SLIDER).or_else(|| kept(TINTED).filter(|t| *t > 0.0)).map_or(0.5, |a| a.clamp(0.0, 1.0))
+    let kept = NSUserDefaults::standardUserDefaults().objectForKey(&ns(SLIDER)).and_then(|n| n.downcast::<NSNumber>().ok());
+    kept.map_or(0.5, |n| n.doubleValue().clamp(0.0, 1.0))
 }
 
 /// The slider may have been moved: what goes by it does now.
 pub fn follow(b: &mut Browser) {
-    if on() && AMOUNT.with(|a| a.replace(amount())) != amount() {
+    let now = amount();
+    if on() && AMOUNT.with(|a| a.replace(now)) != now {
         theme::refresh(b);
     }
 }

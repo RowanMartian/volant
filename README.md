@@ -81,6 +81,10 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   first start): Apple's Liquid Glass through `NSGlassEffectView`, blur of what's behind the window, rounder corners, Apple's springs
   and your Mac's accent colour. It's only what things are made of: nothing is moved or resized, and a test on a Mac compares the place
   and size of every part of the window with it and without it. Before macOS 26 there's no Liquid Glass, so it's Apple's earlier blur.
+  The new tab page has the window's own blur behind it, and its search bar, weather and favourites are panes of the system's glass
+  too: WebKit has that for Apple's own apps (`-apple-visual-effect`), Volant turns it on for `volant://` pages only, and where it
+  isn't there CSS has something like it. What moves is Apple's as well: its three springs, SF Symbols' own effects on the buttons,
+  and symbols from the system on the page. The jet and the wordmark's glitter rest meanwhile.
 - **The sidebar** (`linux/panel.rs`, `mac/ui.rs`): it and the page are pushed along as one sheet when it's hidden or shown. The
   website's width changes once, not at every step, so it isn't laid out over and over on the way.
 - **Menus** (`shared/menus.rs`): what's on each is written once, and drawn by `mac/sheet.rs` and `linux/menu.rs`. A menu pours out
