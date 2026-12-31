@@ -104,8 +104,12 @@ fn go(secs: f64, url: &'static str) -> Step {
 
 /// Moves the slider from outside, as System Settings does. (Not on a Mac that's somebody's.)
 fn slide(to: &'static str) {
+    run("/usr/bin/defaults", vec!["write", "-g", glass::SLIDER, "-float", to]);
+}
+
+fn run(what: &'static str, with: Vec<&'static str>) {
     if can_slide() {
-        std::thread::spawn(move || eprintln!("the slider to {to}: {:?}", std::process::Command::new("/usr/bin/defaults").args(["write", "-g", glass::SLIDER, "-float", to]).output()));
+        std::thread::spawn(move || std::process::Command::new(what).args(with).status());
     }
 }
 
@@ -201,7 +205,9 @@ pub fn steps() -> Vec<Step> {
     all.push(shot(0.8, "g24-newtab-off"));
     all.push((0.1, Box::new(|b, _| turn(b, true))));
     all.push(shot(1.2, "g25-newtab-on"));
-    // The slider in System Settings is moved while Volant's there.
+    // The slider is moved while System Settings is in front of Volant, and Volant's in front again.
+    all.push((0.1, Box::new(|_, _| run("/usr/bin/open", vec!["-b", "com.apple.systempreferences"]))));
+    all.push((4.0, Box::new(|_, _| {})));
     for (to, name) in [("0", "g26-slider-clear"), ("1", "g27-slider-tinted"), ("0.5", "g28-slider-middle")] {
         all.push((0.1, Box::new(move |_, _| slide(to))));
         all.push((1.4, Box::new(move |_, t| {
@@ -211,6 +217,13 @@ pub fn steps() -> Vec<Step> {
             }
         })));
     }
+    all.push((0.1, Box::new(|b, _| {
+        run("/usr/bin/killall", vec!["System Settings"]);
+        if can_slide() {
+            objc2_app_kit::NSApplication::sharedApplication(b.mtm).activateIgnoringOtherApps(true);
+            b.window.makeKeyAndOrderFront(None);
+        }
+    })));
     all.push((0.1, Box::new(|b, _| actions::open_or_switch(b, "https://example.com/"))));
     all.push((1.0, Box::new(|b, _| super::smoke::js(b, SITE))));
     all.push((0.4, Box::new(|b, t| {

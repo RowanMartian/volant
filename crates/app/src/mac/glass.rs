@@ -22,7 +22,7 @@ use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSGlassEffectView, NSScreen, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindowOrderingMode,
+    NSVisualEffectView, NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNumber, NSRect, NSRunLoop, NSRunLoopCommonModes, NSUserDefaults};
 use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink};
@@ -42,6 +42,7 @@ pub const SLIDER: &str = "NSGlassTintAmount";
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
     /// Where the slider is. It starts in the middle, and that's what the look is made for.
     static AMOUNT: Cell<f64> = const { Cell::new(0.5) };
     static MOVING: RefCell<Vec<Slide>> = const { RefCell::new(Vec::new()) };
@@ -76,6 +77,28 @@ pub fn follow(b: &mut Browser) {
         theme::refresh(b);
         super::pages::slid(b);
     }
+}
+
+/// Has Volant told which app's in front, for `watch`. (A change to what's kept isn't told of by
+/// macOS until it's read again.)
+pub fn attend(b: &Browser) {
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: the delegate has it, and is there as long as Volant is.
+    unsafe { center.addObserver_selector_name_object(&b.delegate, sel!(otherAppInFront:), Some(NSWorkspaceDidActivateApplicationNotification), None) };
+}
+
+/// While System Settings is in front, the slider's looked at a few times a second.
+pub fn watch() {
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|a| a.bundleIdentifier());
+    if !on() || WATCHING.with(|w| w.get()) || front().is_none_or(|id| id.to_string() != "com.apple.systempreferences") {
+        return;
+    }
+    WATCHING.with(|w| w.set(true));
+    super::after(0.25, || {
+        WATCHING.with(|w| w.set(false));
+        super::with(follow);
+        watch();
+    });
 }
 
 /// Where it's been seen to be (for the smoke test).

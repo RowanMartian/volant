@@ -67,10 +67,6 @@ define_class!(
         fn observe(&self, key: Option<&NSString>, object: Option<&AnyObject>, _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>, _ctx: *mut c_void) {
             let (Some(key), Some(obj)) = (key, object) else { return };
             let key = key.to_string();
-            if key == super::glass::SLIDER {
-                eprintln!("the slider was moved");
-                return super::later(|| with(super::glass::follow));
-            }
             let ptr = obj as *const AnyObject as usize;
             with(move |b| changed(b, ptr, &key));
         }
@@ -670,12 +666,6 @@ pub fn set_paper(web: &WKWebView, on: bool) {
             }
         }
     }
-}
-
-/// Has the look follow the slider in System Settings while it's moved.
-pub fn watch_slider(b: &Browser) {
-    let all = objc2_foundation::NSUserDefaults::standardUserDefaults();
-    unsafe { all.addObserver_forKeyPath_options_context(&b.web_delegate, &ns(super::glass::SLIDER), NSKeyValueObservingOptions::New, std::ptr::null_mut()) };
 }
 
 /// Whether this macOS can keep sign-ins apart (from macOS 14).

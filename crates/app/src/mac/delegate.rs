@@ -92,6 +92,11 @@ define_class!(
             });
         }
 
+        #[unsafe(method(otherAppInFront:))]
+        fn other_app_in_front(&self, _n: &NSNotification) {
+            super::glass::watch();
+        }
+
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn did_change_occlusion(&self, _n: &NSNotification) {
             with(flights::look);
