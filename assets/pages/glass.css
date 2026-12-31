@@ -37,7 +37,7 @@ html.glass{
 /* Panes: what floats over the page. */
 .glass :is(form.search,.weather,.edit,.airy .site,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow){
   background:var(--pane);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--rim)}
-.glass :is(form.search:focus-within,.edit:hover,.edit.on){background:var(--pane-over)}
+.glass :is(form.search:focus-within,.edit:hover,.edit.on,.airy .site:hover){background:var(--pane-over)}
 .glass form.search{border-radius:25px}
 .glass .weather{border-radius:24px}
 .glass .edit{border-radius:20px}
@@ -109,9 +109,20 @@ html.glass:has(.home),.glass .home{background:none}
 .glass .arrive{animation:come .4s backwards}
 .glass .menu .inner > *,.glass .pop section{animation-name:fade}
 
+.glass .own,html:not(.glass) .rests{display:none}
+.glass .switch:has(input:disabled){opacity:.4}
+
+/* A favourite is a pane of its own, lit where it's pointed at and swelling where it's pressed; its
+   icon is on white, as in Safari. (What's lit elsewhere by a light behind it isn't here.) */
+.glass .sites .water{display:none}
+.glass .site-ic.has-img:not(.full){background:#fff}
+.glass .airy .site{transition:transform .5s,background .2s}
+.glass .airy .site:active{transform:scale(1.045);transition-duration:.12s}
+
 /* Where WebKit has the system's own glass to give (macOS 26, and only to Volant's own pages),
    the panes are of that: it's drawn by the system, and does as System Settings say. */
 @supports (-apple-visual-effect:-apple-system-glass-material){
 .glass :is(form.search,.weather,.edit,.pop .inner,.menu .inner,.leaving .inner,.ask,.toast,.pots,.arrow,.bar .tools,.airy .site){
   background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;-apple-visual-effect:-apple-system-glass-material}
+.glass :is(form.search:focus-within,.edit:hover,.edit.on,.airy .site:hover){background:var(--pane-over)}
 }

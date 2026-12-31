@@ -85,9 +85,14 @@ window.volantGlass = (on, accent) => {
   const at = document.documentElement.style;
   ['--accent', '--accent-hover', '--accent-soft'].forEach((k, i) => { at.setProperty(k, accent.split(';')[i]?.split(':')[1] || ''); });
   window.volantStyle?.(on);
+  own();
   // (What's behind things is as round as they are.)
   $$('.wet').forEach((x) => x.pool?.stir());
 };
+
+/* What's only in Volant's own look can't be set in the Mac's. */
+const own = () => $$('[data-own]').forEach((x) => { x.disabled = document.documentElement.classList.contains('glass'); });
+addEventListener('DOMContentLoaded', own);
 
 /* What's at the top of a page comes into place, one thing after another. */
 function arrive(els, from = 0) {

@@ -83,6 +83,8 @@ pub fn apply_glass(b: &mut Browser) {
     super::glass::refresh(b);
     b.webs.values().filter(|w| super::web::current_is_internal(&w.web)).for_each(|w| super::web::give_glass(&w.web, true));
     refresh(b);
+    // (The jet rests in the one, and flies in the other.)
+    crate::shared::flights::look(b);
 }
 
 /// Recomputes the theme from the current appearance and repaints everything.

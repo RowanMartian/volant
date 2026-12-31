@@ -100,9 +100,9 @@ impl State {
     }
 }
 
-/// Whether anyone would see it, and wants to.
+/// Whether anyone would see it, and wants to. (In the Mac's own look all that moves is Apple's: it rests.)
 pub fn in_view(b: &Browser) -> bool {
-    !anim::calm() && b.window.isKeyWindow() && b.window.occlusionState().contains(NSWindowOcclusionState::Visible)
+    !super::glass::on() && !anim::calm() && b.window.isKeyWindow() && b.window.occlusionState().contains(NSWindowOcclusionState::Visible)
 }
 
 /// Past the page it goes, some way or other.
@@ -112,7 +112,7 @@ pub fn pass(b: &Browser, dice: &mut Dice) {
 
 /// Something was asked for on the new tab page: by it goes, over the page that's coming.
 pub fn fly(b: &Browser) {
-    if b.settings.flyby && !anim::calm() && b.tabs.active_tab().is_some_and(|t| t.url == actions::NEWTAB) {
+    if b.settings.flyby && !super::glass::on() && !anim::calm() && b.tabs.active_tab().is_some_and(|t| t.url == actions::NEWTAB) {
         set_out(b, |s, room| s.dash(room));
     }
 }

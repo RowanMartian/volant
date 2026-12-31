@@ -87,6 +87,7 @@ define_class!(
             lights::moved();
             with(|b| {
                 super::anim::refresh(b);
+                super::glass::follow(b);
                 flights::look(b);
             });
         }

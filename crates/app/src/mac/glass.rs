@@ -24,7 +24,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSGlassEffectView, NSScreen, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
     NSVisualEffectView, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSRect, NSRunLoop, NSRunLoopCommonModes};
+use objc2_foundation::{NSNumber, NSRect, NSRunLoop, NSRunLoopCommonModes, NSUserDefaults};
 use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink};
 use std::cell::{Cell, RefCell};
 
@@ -35,8 +35,16 @@ const ENDS: f64 = 99.0;
 /// The window's own corner is 16, and the page is half that from its edge.
 const PAGE: f64 = 12.0;
 
+/// What the slider for Liquid Glass in System Settings is kept as (macOS 27), from clear at 0 to
+/// tinted at 1. The system's own glass follows it by itself; what Volant puts on it or behind it does here.
+pub const SLIDER: &str = "NSGlassTintAmount";
+/// Before that there were only the two to choose from (macOS 26.1).
+const TINTED: &str = "NSGlassDiffusionSetting";
+
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// Where the slider is. It starts in the middle, and that's what the look is made for.
+    static AMOUNT: Cell<f64> = const { Cell::new(0.5) };
     static MOVING: RefCell<Vec<Slide>> = const { RefCell::new(Vec::new()) };
     static LINK: RefCell<Option<Retained<CADisplayLink>>> = const { RefCell::new(None) };
 }
@@ -53,7 +61,31 @@ pub fn is_liquid() -> bool {
 /// Reads the setting.
 pub fn refresh(b: &Browser) {
     ON.with(|o| o.set(b.settings.glass));
+    AMOUNT.with(|a| a.set(amount()));
     volant_core::water::as_apple(b.settings.glass);
+}
+
+fn amount() -> f64 {
+    let kept = |key: &str| NSUserDefaults::standardUserDefaults().objectForKey(&ns(key)).and_then(|n| n.downcast::<NSNumber>().ok()).map(|n| n.doubleValue());
+    kept(SLIDER).or_else(|| kept(TINTED).filter(|t| *t > 0.0)).map_or(0.5, |a| a.clamp(0.0, 1.0))
+}
+
+/// The slider may have been moved: what goes by it does now.
+pub fn follow(b: &mut Browser) {
+    if on() && AMOUNT.with(|a| a.replace(amount())) != amount() {
+        theme::refresh(b);
+    }
+}
+
+/// Where it's been seen to be (for the smoke test).
+pub fn slider() -> f64 {
+    AMOUNT.with(|a| a.get())
+}
+
+/// How much of something there is at that place of the slider: this at its clear end, in the middle and at its other end.
+fn by_slider(clear: f64, middle: f64, tinted: f64) -> f64 {
+    let a = slider() * 2.0;
+    if a < 1.0 { clear + (middle - clear) * a } else { middle + (tinted - middle) * (a - 1.0) }
 }
 
 // ---------------------------------------------------------------- corners and colours
@@ -174,7 +206,7 @@ fn tint(v: &NSView, button: bool) {
         let stain = if theme::is_private(&t) {
             Some(Rgba(t.side.0, t.side.1, t.side.2, 0.55))
         } else {
-            (button && !t.dark).then_some(Rgba(1.0, 1.0, 1.0, 0.6))
+            (button && !t.dark).then(|| Rgba(1.0, 1.0, 1.0, by_slider(0.1, 0.6, 0.9)))
         };
         g.setTintColor(stain.map(theme::ns).as_deref());
     }
@@ -278,7 +310,7 @@ pub fn page(b: &Browser) {
     }
     let t = theme::current();
     let Rgba(r, g, bl, a) = t.content;
-    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { if t.dark { 0.42 } else { 0.5 } } else { a }));
+    views::fill(&b.ui.content, Rgba(r, g, bl, if sheer { by_slider(0.12, if t.dark { 0.42 } else { 0.5 }, 0.85) } else { a }));
 }
 
 /// The button for a new tab is one of the tabs at the side, and a button of its own along the top.

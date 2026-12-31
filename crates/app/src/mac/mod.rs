@@ -312,6 +312,7 @@ pub fn start(delegate: Retained<delegate::Delegate>, mtm: MainThreadMarker) {
             crate::shared::spaces::tidy(b);
             ui::layout(b);
             delegate::start_timers(b);
+            web::watch_slider(b);
             updater::schedule(b);
             if std::env::args().any(|a| a == "--smoke-test") {
                 delegate::smoke_test(b);

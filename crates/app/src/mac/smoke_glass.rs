@@ -99,6 +99,17 @@ fn go(secs: f64, url: &'static str) -> Step {
     (secs, Box::new(move |b, _| actions::open_or_switch(b, url)))
 }
 
+fn has_slider() -> bool {
+    objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 27
+}
+
+/// Moves it from outside, as System Settings does.
+fn slide(to: &'static str) {
+    if has_slider() {
+        std::thread::spawn(move || std::process::Command::new("/usr/bin/defaults").args(["write", "-g", glass::SLIDER, "-float", to]).status());
+    }
+}
+
 /// A new tab page with everything on it, and what it's made of.
 const HOME: &str = r#"Object.assign(W, {on: true, place: 'Toronto, Ontario'});
 volantFavorites([['https://github.com/','GitHub'],['https://news.ycombinator.com/','Hacker News'],['https://en.wikipedia.org/','Wikipedia'],['https://www.youtube.com/','YouTube'],['https://www.apple.com/','Apple']]);
@@ -187,6 +198,16 @@ pub fn steps() -> Vec<Step> {
     all.push(shot(0.8, "g24-newtab-off"));
     all.push((0.1, Box::new(|b, _| turn(b, true))));
     all.push(shot(1.2, "g25-newtab-on"));
+    // The slider in System Settings is moved while Volant's there (where there is one).
+    for (to, name) in [("0", "g26-slider-clear"), ("1", "g27-slider-tinted"), ("0.5", "g28-slider-middle")] {
+        all.push((0.1, Box::new(move |_, _| slide(to))));
+        all.push((1.4, Box::new(move |_, t| {
+            if has_slider() {
+                t.check(&format!("it goes by the slider at {to} ({})", glass::slider()), glass::slider() == to.parse::<f64>().unwrap());
+                (t.shot)(name);
+            }
+        })));
+    }
     all.push((0.1, Box::new(|b, _| actions::open_or_switch(b, "https://example.com/"))));
     all.push((1.0, Box::new(|b, _| super::smoke::js(b, SITE))));
     all.push((0.4, Box::new(|b, t| {
