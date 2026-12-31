@@ -63,7 +63,7 @@ fn same(secs: f64, when: &'static str, name: &'static str, open: fn(&mut Browser
                 let like: Vec<_> = now.iter().filter(|p| off.iter().any(|o| o.0 == p.0 || o.1 == p.1)).take(6).collect();
                 t.say(&format!("{when}: there are {like:?} instead; the keys go to the find bar: {}", b.find.field.currentEditor().is_some()));
             }
-            if b.command.open {
+            if when == "the command bar" {
                 t.say(&format!("{when}: its field is of {}", b.command.field.class()));
             }
             t.check(&format!("{when}: it's of glass {n:?}"), n.1 > 0 && (n.0 > 4 || !glass::is_liquid()));
