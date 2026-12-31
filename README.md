@@ -85,6 +85,8 @@ assets/        Volant's own pages (volant://) and the scripts Canard gives to pa
   too: WebKit has that for Apple's own apps (`-apple-visual-effect`), Volant turns it on for `volant://` pages only, and where it
   isn't there CSS has something like it. What moves is Apple's as well: its three springs, SF Symbols' own effects on the buttons,
   and symbols from the system on the page. The jet and the wordmark's glitter rest meanwhile.
+  On macOS 27 all of it goes by the Liquid Glass slider in System Settings while it's moved. The window's glass does so by itself;
+  WebKit's doesn't, so the page makes its panes thinner or more solid to match.
 - **The sidebar** (`linux/panel.rs`, `mac/ui.rs`): it and the page are pushed along as one sheet when it's hidden or shown. The
   website's width changes once, not at every step, so it isn't laid out over and over on the way.
 - **Menus** (`shared/menus.rs`): what's on each is written once, and drawn by `mac/sheet.rs` and `linux/menu.rs`. A menu pours out

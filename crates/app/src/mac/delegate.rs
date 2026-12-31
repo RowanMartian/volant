@@ -92,6 +92,16 @@ define_class!(
             });
         }
 
+        #[unsafe(method(windowDidBecomeMain:))]
+        fn did_become_main(&self, _n: &NSNotification) {
+            with(|b| super::glass::front(b));
+        }
+
+        #[unsafe(method(windowDidResignMain:))]
+        fn did_resign_main(&self, _n: &NSNotification) {
+            with(|b| super::glass::front(b));
+        }
+
         #[unsafe(method(otherAppInFront:))]
         fn other_app_in_front(&self, _n: &NSNotification) {
             super::glass::watch();

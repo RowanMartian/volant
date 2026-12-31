@@ -223,16 +223,25 @@ fn as_glass(v: &NSView) -> Option<&NSGlassEffectView> {
     if is_liquid() { v.downcast_ref() } else { None }
 }
 
-/// Private tabs' glass is stained. Buttons' is whiter than a light window, as Safari's are.
+/// Private tabs' glass is stained. Buttons' is whiter than a light window, as Safari's are; but
+/// not in a window that isn't in front, where macOS makes any stain grey.
 fn tint(v: &NSView, button: bool) {
     if let Some(g) = as_glass(v) {
         let t = theme::current();
+        let front = v.window().is_some_and(|w| w.isMainWindow());
         let stain = if theme::is_private(&t) {
             Some(Rgba(t.side.0, t.side.1, t.side.2, 0.55))
         } else {
-            (button && !t.dark).then(|| Rgba(1.0, 1.0, 1.0, by_slider(0.1, 0.6, 0.9)))
+            (button && !t.dark && front).then(|| Rgba(1.0, 1.0, 1.0, by_slider(0.1, 0.6, 0.9)))
         };
         g.setTintColor(stain.map(theme::ns).as_deref());
+    }
+}
+
+/// The window came to the front, or something else did.
+pub fn front(b: &Browser) {
+    if on() {
+        b.ui.surfaces().iter().filter_map(|s| under(s.0)).for_each(|v| tint(&v, true));
     }
 }
 

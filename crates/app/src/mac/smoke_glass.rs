@@ -220,6 +220,7 @@ pub fn steps() -> Vec<Step> {
     all.push((0.1, Box::new(|b, _| {
         run("/usr/bin/killall", vec!["System Settings"]);
         if can_slide() {
+            #[allow(deprecated)]
             objc2_app_kit::NSApplication::sharedApplication(b.mtm).activateIgnoringOtherApps(true);
             b.window.makeKeyAndOrderFront(None);
         }
